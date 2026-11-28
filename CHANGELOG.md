@@ -12,7 +12,7 @@ Nothing yet. 1.1.0 is reserved for the Media Intelligence capabilities being val
 
 ## 1.0.1 — 2026-11-28
 
-Documentation, identity and repository standards, plus one test fix. Editing behaviour is unchanged: references, templates, adapters, the installer and every script's normal operation are the same as in 1.0.0.
+Documentation, identity and repository standards, plus an audio-comparison fix. References, templates, adapters and the installer are unchanged.
 
 ### Added
 - Film Editor identity by Lamadrid Labs: the mark (`docs/branding/mark.svg`, `mark-light.svg`), a social-preview image and its HTML source, and brand notes.
@@ -28,7 +28,8 @@ Documentation, identity and repository standards, plus one test fix. Editing beh
 - The publication scan's email pattern no longer mistakes package versions such as `name@1.2.3` for addresses.
 
 ### Fixed
-- `audio_qa.py --self-test` generated its noise signals without a seed, so it could pass or fail on the same code (seen in CI). All generators are now seeded.
+- `audio_qa.py compare` no longer reports a band (low, low-mid, presence, air) as different when it sits more than 40 dB below the section's loudness in both files. Near the floor a few dB of change is noise, not an audible difference; this was a false "more low end" on Ubuntu's ffmpeg 8.0.
+- `audio_qa.py --self-test` generated its noise signals without a seed, so the same code could pass on one run and fail on the next. All generators are now seeded, and a failing gain-matched comparison prints the notes behind it.
 
 ## 1.0.0 — 2026-11-28
 
