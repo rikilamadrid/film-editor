@@ -33,6 +33,8 @@ jobs:
         run: python3 film-editor/tests/test_smoke.py
       - name: Audio scripts
         run: python3 film-editor/tests/test_audio.py
+      - name: Production capabilities on synthetic media
+        run: python3 film-editor/tests/test_production.py
       - name: Shell syntax
         run: sh -n film-editor/install.sh
 

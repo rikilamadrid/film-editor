@@ -6,7 +6,20 @@ No dates. Things move up when they have been used in a real production, generali
 
 Everything under "What it can do today" in the [README](../README.md#what-it-can-do-today): the 13-stage workflow, native Premiere editing through prmcp, footage and music analysis, motion graphics on macOS, sound mixing with the audio gate, platform versions and verified exports.
 
-## In development (planned for 1.1.0)
+## Released in 1.1.0
+
+Production capabilities from two personal productions: per-window subject verdicts with protected director corrections and a subject QA for whole cuts, whole-shot visibility and subject-aware reframing, sound-event discovery of moments, action montages, eyeline and cutaway search with a polite local VLM client, the intent-to-XML builder with source-duration validation, and shot-by-shot render matching with an edge scan. See the [changelog](../CHANGELOG.md).
+
+## Next (deferred from 1.1.0)
+
+- An intent language for paper edits (lengths in bars of each chapter's cue, fixed structural anchors, date order between anchors, laugh in-points from sound events), generating `edit_build.py` intents.
+- Reverse-mapping an existing edit to its sources (feature-print vote plus a fine correlation refine), so "keep the best of the previous cut" becomes a measured retention number.
+- Shared originals between sibling productions: APFS clones (`cp -c`) of originals another project already fetched, read-only, and importing that production's subject roles for overlapping assets read-only.
+- Placeholder-safe matching of a Finder selection to a photo library by metadata only, so cloud placeholders are never read.
+- An `arc` layer for `motion_render.swift` (progressive circles without line-segment workarounds).
+- Session status that shows holder activity and lease age, warns about a Premiere lease held while Premiere is closed, names the connector's listener and client, records handoff requests and per-project consent scopes, and notices a session started outside the project root.
+
+## In development (planned for the next minor release)
 
 These are being built in a long-form documentary production (a personal film that grows over a year, with long and short companion films):
 

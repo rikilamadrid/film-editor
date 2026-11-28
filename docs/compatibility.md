@@ -27,6 +27,8 @@ Statuses: **Tested** (exercised on real systems), **Supported by design** (meets
 | Python | 3.12 (CI), 3.14 (macOS) | **Tested**; 3.11+ required for `tomllib` |
 | ffmpeg / ffprobe | 8.1 (macOS), 8.0 (Ubuntu CI) | **Tested** |
 | Skills CLI (`npx skills`) | 1.9.1 | **Tested**: global install for Claude Code |
+| llama.cpp `llama-server` + Qwen2.5-VL-7B GGUF | | **Tested** in production (optional); tests use a mock server |
+| Apple Vision / SoundAnalysis detectors | macOS 26 | **Tested** in production (optional); type-checked in local tests, skipped on Linux CI |
 | Apple Photos / iCloud | | **Planned**: in development |
 | whisper.cpp | | **Planned**: in development |
 

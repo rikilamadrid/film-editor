@@ -41,6 +41,8 @@ Film Editor is not a language model, a video generator or a replacement for Prem
 | Colour | Rec.709 SDR delivery, HLG sources conformed with Premiere's SDR Conform, colour-tag checks | Verified on one production's HLG sources |
 | Sound | Tracks organised by function, designed transitions, passage-by-passage loudness, audio gate | Verified (scripts and FCP XML import) |
 | Platform versions | YouTube 16:9 and Reels 9:16 (native portrait footage first) | Verified; square 1:1 specified and checked by QA, not yet produced |
+| People and action | Who is on screen per used window (attributes, never recognition), the director's protected corrections, subject QA for a cut, whole-shot framing and subject-aware reframes, moments found from cheers and laughter, action montages, eyeline and cutaway search | Verified in two personal productions; optional local VLM and macOS detectors |
+| Plan-built cuts | Editorial intent to FCP XML (diptychs and triptychs, J-led sound, delayed picture, peak cap per shot), source ranges validated against the media, render checked shot by shot | Verified in Premiere 26.3 (`edit_build.py`, `render_match.py`) |
 | Delivery | Export presets, `verify_export.py` QA, publication package (thumbnail direction, titles, rights note) | Verified (export QA); publication package documented |
 
 Each Premiere technique's exact status is in [`references/capability-matrix.md`](references/capability-matrix.md). Features in development are listed in the [roadmap](docs/roadmap.md), not here.
@@ -107,7 +109,7 @@ flowchart LR
 ```
 
 - **Agent:** the model and harness you already use. Film Editor does not include a model.
-- **Skill:** `SKILL.md` (always loaded when relevant, under 150 lines) routes to 23 focused [`references/`](references) loaded only when a task needs them.
+- **Skill:** `SKILL.md` (always loaded when relevant, under 150 lines) routes to 24 focused [`references/`](references) loaded only when a task needs them.
 - **Scripts:** standard-library Python, Swift on macOS, and `ffmpeg`. They run on your machine.
 - **Connector:** an MCP server plus a Premiere panel, installed and licensed separately.
 - **Verification:** after every timeline change and every export, the agent re-reads or measures before reporting.
@@ -121,7 +123,8 @@ Details: [Architecture](docs/architecture.md).
 | Adobe Premiere Pro | The editing application | For timeline work | Tested on 26.3 (macOS) |
 | [prmcp](https://github.com/zahediamrei/prmcp) (`premiere-connector`) | MCP tools for Premiere: edit, keyframe, transition, caption, export, export frames | For timeline work | Tested |
 | ffmpeg / ffprobe | Analysis, audio measurement, export QA | Yes | Tested (macOS, Linux CI) |
-| Swift (Xcode CLT) | Motion-graphics renderer, frame OCR | Optional | Tested on macOS |
+| Swift (Xcode CLT) | Motion-graphics renderer, frame OCR, person/face and sound-event detectors | Optional | Tested on macOS |
+| llama.cpp + a local vision model | Attribute and per-frame questions for subject checks, eyelines and cutaways | Optional | Tested in production |
 | Apple Photos, iCloud retrieval | Find and fetch library media on demand | Optional | In development |
 | whisper.cpp | Local multilingual transcription with timestamps | Optional | In development |
 

@@ -96,6 +96,17 @@ If the session dies first (usage limit, crash), step 4 never happens. The next s
 
 The incoming session reads `state.md`, runs `status`, claims, and continues from the recorded stage. It does not redo validated work.
 
+### Lessons from an ownership transfer between two productions
+
+Observed when a second production took the Premiere lease from a session that held it for a day; not yet automated in `session.py`:
+
+- **Live is not active.** A holder's process can be alive for hours while it works on something else entirely. Before asking for a handoff, check the lease age and what the holder is doing (the harness's own session list, the age of its newest transcript). If Premiere is closed and the lease is hours old, say so to the director.
+- **Ask the holder first.** Where the harness offers peer messaging between sessions (in Claude Code, cross-session messages), send the holder a handoff request; it can finish, update `state.md` and run `handoff` while the director confirms in its terminal. In a harness without it, ask the director to do the same by hand. Never take a lease by force.
+- **Releasing the lease does not free the connector.** Port 8095 stays with the holder's prmcp child process until that process stops; a second session's server attaches as a client meanwhile. The outgoing session exits (or stops its own prmcp child) as part of the handoff, and the incoming one checks `get_status` before editing.
+- **The deny list loads only in a session started in the project folder.** A session started in another folder (even another project's subfolder) does not load this project's `.claude/settings.json` or `.codex/config.toml`, so the denied tools are exposed. Start Premiere sessions from the project root, and confirm once that a denied tool is refused.
+- **Kill only what you started.** Never `pkill -f` or wait with `pgrep -f` by pattern when other productions run the same tools; keep a pid file for each background job and stop or wait on that pid only.
+- **Shared local services.** A local model server (for example a llama.cpp VLM) may belong to another session. Use it politely (`scripts/vlm_client.py` waits for idle slots and never caches errors) and never stop or restart it.
+
 ## What the script cannot see
 
 - Scheduled work inside another harness session or in the cloud. That is why the handoff record asks for it.

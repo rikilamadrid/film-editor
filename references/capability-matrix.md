@@ -103,6 +103,24 @@ Checked against the connector's real tool schemas (`add_keyframe`, `set_keyframe
 
 Audio route notes: corrective EQ, de-essing, noise reduction and transient control are done in ffmpeg on local extracts (R), then placed as editable clips with levels and crossfades (X/N). Premiere audio effects (`apply_effect` on audio clips) are callable but their parameter names and results are unverified.
 
+## Subject, framing and action tools (1.1.0)
+
+Validated in two personal productions (Premiere 26.3, macOS). The scripts and their logic are covered by synthetic tests (`tests/test_production.py`); the production evidence stays with those productions.
+
+| Capability | Status | Evidence and limits |
+|---|---|---|
+| Intent → plan → FCP XML with stack tiles, J-led sound, delayed picture, peak cap, music ducking (`edit_build.py`) | **Demonstrated** | full YouTube (about 100 shots) and Reel builds imported and exported; positions applied natively because XML centre is unreliable |
+| Shot-by-shot render match and edge scan (`render_match.py`) | **Demonstrated** | caught a sideways clip that `verify_export.py` passed (r −0.09 against 0.96–0.99); asymmetric crops and keyframed positions modelled |
+| Source-duration validation (`edit_build.py --validate`) | **Demonstrated** | an out-point past the media end had rendered black |
+| Keyframed Position with ease (`set_clip_transform time` + `set_keyframe_interpolation ease`) | **Demonstrated** | reframes with at most four keys; read back with `get_keyframes` |
+| Subject-aware reframing and whole-shot coverage (`frame_track.py`, `vision_dense.swift`) | **Demonstrated** | 16 of 46 portrait-in-landscape crops recomposed after the coverage check |
+| Per-window subject verdicts and cut QA (`subject_qa.py`, `vlm_client.py attrs`) | **Demonstrated** for attributes | identity recognition by VLM or embeddings is **unreliable** and not offered |
+| Audio-event discovery (`sound_events.swift`, `action_events.py`) | **Demonstrated** | hundreds of cheer events in a season of sports clips; events are candidates, verified by picture |
+| Sports montage run, triptych on makes, cheer lift with music dip | **Demonstrated** (craft) | one production; `action_events.py --draft-run` drafts the run |
+| Eyeline and cutaway search (`vlm_client.py scan`) | **Supported** | answers consistent across frames in two clips; always "VLM-supported, director to confirm" |
+| Polite shared VLM client | **Demonstrated** | two productions on one server; error answers retried |
+| `motion_render.swift` arc layer | **Unavailable** | a progressive circle was drawn from many line segments; an `arc` layer is deferred |
+
 ## Promotion rule
 
 Upgrade only the demonstrated scope: record project, sequence ID/version, export, source/spec paths, readback, relevant frame/audio measurement, and reviewer limitations. A pristine export can prove technical execution while leaving motion smoothness, sound quality or emotional effect unassessed. Preserve unsuccessful tests and prior previews in the archive; never advertise documentation as an operational technique.

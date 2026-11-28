@@ -41,6 +41,15 @@ Conversations, real laughter, a reaction, a kiss, a playful gesture and its natu
 - let the action finish (the whole moonwalk, the whole laugh);
 - keep their background: a voice with its street around it reads as real, a voice isolated by heavy noise reduction does not.
 
+### Natural sound emphasis and sound bridges
+
+Validated in two personal productions (see `references/subject-and-action.md` §7 and §10):
+
+- **Lift the room, dip the music.** For a make, a laugh or a cheer, raise the natural sound (about +6 dB) and dip the music (about −6 dB) around it, instead of raising everything. Apply the per-shot peak cap after the lift (`scripts/edit_build.py` does) and check true peak in the export.
+- **Natural-sound intro.** Let a place's own sound (a gym, a whistle, a street) open a sequence before the cue enters.
+- **L-cut under cards.** Keep the outgoing shot's sound running under a chapter card or title, so the card is heard as part of the scene.
+- **J-led sound and delayed picture.** Start the next shot's sound early (`a_lead`) to pull the viewer across the cut, or hold its picture back (`v_delay`) while its sound leads. Fade the lead in over most of its length; never start it on a hard edge.
+
 ## 5. SFX with restraint
 
 Designed sound is welcome only where it has a job:
