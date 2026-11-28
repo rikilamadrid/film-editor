@@ -744,6 +744,10 @@ def section_stats(m, gain, t0, t1, offset=0.0):
     return d
 
 
+BAND_KEYS = ("low", "lowmid", "presence", "air")
+BAND_FLOOR_BELOW = 40.0   # dB: compare() ignores a band more than this far below the section's loudness in both files
+
+
 def compare(ma, mb, pa, pb, ref, sections_file, section_len, offset, out):
     Ia, Ib = ma["summary"]["integrated_lufs"], mb["summary"]["integrated_lufs"]
     if Ia is None or Ib is None:
@@ -759,6 +763,10 @@ def compare(ma, mb, pa, pb, ref, sections_file, section_len, offset, out):
         d = {k: r1(b[k] - a[k]) if a[k] is not None and b[k] is not None else None for k in a}
         notes = []
         for k, th in TH.items():
+            if k in BAND_KEYS and a.get("loudness") is not None and b.get("loudness") is not None and \
+                    max(a[k] if a[k] is not None else -200, b[k] if b[k] is not None else -200) \
+                    < min(a["loudness"], b["loudness"]) - BAND_FLOOR_BELOW:
+                continue    # a band this far under the programme is floor noise in both files: no audible difference
             if d.get(k) is not None and abs(d[k]) >= th:
                 word = {"loudness": "louder" if d[k] > 0 else "quieter", "M_max": "peakier" if d[k] > 0 else "softer peaks",
                         "crest": "more dynamic" if d[k] > 0 else "more compressed", "low": "more low end" if d[k] > 0 else "less low end",
