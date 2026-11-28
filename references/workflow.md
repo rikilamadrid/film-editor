@@ -196,6 +196,18 @@ Every revision builds on the previous version. Improving one aspect (sound, rhyt
 - **Audible, not just present.** For designed SFX and tactile sounds, continuity means perceptible in context (measure the passage), not merely still on the timeline.
 - **Delegated editors** receive the ledger, the list of established strengths and their best versions in their brief, and must report "kept / improved / changed and why" for each.
 
+## New footage for an approved film
+
+When the director brings new material to a film they have approved, the film grows; it is not rebuilt.
+
+1. **Inventory first.** List the new assets with capture date, duration, orientation and source; check them against the film's scope (dates, events, exclusions) exactly as the original selection was checked, from the originals' metadata.
+2. **Find duplicates and near-duplicates** against everything already catalogued (same file under another name, an edited copy, a burst, a second phone at the same moment): by content hash, then by capture time and duration, then by a picture comparison. A duplicate of a shot in the cut is not new material.
+3. **Analyse only what is new** (incremental: cached results for known assets are reused) and place each new moment in the existing structure: which section, which slot, which composition.
+4. **Protect human corrections.** Everything the director changed by hand (a trim, a reframe, a mix move, a replaced shot), and every established strength in `editing/creative-continuity.md`, is fixed. Rebuilding from the plan must not undo them: build the new version as a clone, and diff it against the approved version shot by shot.
+5. **Replace only if better, and say why.** A new moment replaces an approved one only when it serves the same slot better (stronger action, clearer subject, better sound), and the change is listed for the director with both versions. Otherwise it goes into a free slot, extends a section that was thin, or waits in a "new and strong, not used" list.
+6. **Keep the timing system.** New material is cut to the same cells, anchors and markers; if a section has to grow, it grows by whole bars or phrases, and the downstream music edit is checked.
+7. Deliver as the next version with a short change list (added, replaced and why, untouched), and run the full QA (render match, subject QA, audio gate) on the whole film, not only the changed shots.
+
 ## Feedback loop
 
 For every note, decide:

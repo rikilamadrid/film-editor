@@ -36,6 +36,7 @@ relinked projects, and a non-hard-link publication fallback for drives without h
 - Shared originals between sibling productions: APFS clones (`cp -c`) of originals another project already fetched, read-only, and importing that production's subject roles for overlapping assets read-only.
 - Placeholder-safe matching of a Finder selection to a photo library by metadata only, so cloud placeholders are never read.
 - An `arc` layer for `motion_render.swift` (progressive circles without line-segment workarounds).
+- An as-applied manifest written by `edit_build.py`: builder positions, `frame_track.py` reframes and band crops merged into one apply list that `render_match.py` reads directly.
 - Session status that shows holder activity and lease age, warns about a Premiere lease held while Premiere is closed, names the connector's listener and client, records handoff requests and per-project consent scopes, and notices a session started outside the project root.
 
 ## In development (planned for the next minor release)

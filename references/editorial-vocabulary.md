@@ -81,6 +81,7 @@ Defaults for every move: **eased, never linear** (ease in and out, or ease out o
 | Animated contact sheet, layered photo and video | memory, abundance | a day summed up | crammed | R (demonstrated) |
 | Picture-in-picture, frame within frame | a window into another moment | a doorway, a phone, a print | as decoration | N (static demonstrated), R |
 | Compositions that evolve | panels enter, change zoom, release to full frame | staggered entrances on phrases | all at once | R |
+| Counting structure | the picture performs a count: 1, 2, 3, 4 panels, one musical cell each | a short vertical film whose subject has a number (an age, a set) | long films; a count without meaning | N (`layouts.py count_structure` + edit_build); see `creative-structures.md` |
 
 ## 7. Typography and graphics
 

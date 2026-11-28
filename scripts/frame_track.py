@@ -12,7 +12,9 @@ asymmetric top/bottom crop) it follows the subject through the WHOLE used window
   3. target: the subject's box widened to nearby people (the action), with a little headroom; when the
      subject is taller than the visible band, the head and upper body lead instead,
   4. motion: leading gaps hold the first detection (a centre fallback makes an artificial whip), ~1 s
-     smoothing, a speed limit (0.35 visible widths per second), then at most 4 keyframes, to be eased,
+     smoothing, a speed limit (0.35 visible widths per second), then at most 4 keyframes, to be eased; keys are
+     kept --key-margin px (24) inside the crop limit, because Premiere's eased (bezier) interpolation can overshoot
+     between two keys that sit close to the limit and uncover a black edge mid-shot,
   5. visibility: coverage = share of sampled frames with the subject inside the crop. When the subject cannot
      fit, the upper body (top 45 %) must be inside instead. Below --min-coverage (0.8) the shot is marked
      "recompose": use a full-frame or paper composition rather than cropping the subject out.
@@ -24,6 +26,7 @@ asymmetric top/bottom crop) it follows the subject through the WHOLE used window
 
 Usage:
   frame_track.py PLAN.json OUT.json --detections DETS.jsonl [--fps 5] [--seeds SEEDS.json] [--min-coverage 0.8] [--search]
+                 [--key-margin 24]
   frame_track.py PLAN.json OUT.json --detect [--cache DIR] ...      # macOS: runs vision_dense.swift per shot
 
 DETS.jsonl lines: {"clip": "A", "t": 12.4, "w": 540, "h": 960, "humans": [[x, y, w, h], ...], "faces": [[x, y, w, h, q], ...]}
@@ -37,6 +40,7 @@ from pathlib import Path
 
 SPEED = 0.35          # visible widths per second
 UPPER_BODY = 0.45     # share of a person box that is head and torso
+KEY_MARGIN = 24       # px kept between an eased key and the crop limit (bezier ease can overshoot past the keys)
 
 
 def iou(p, q):
@@ -122,6 +126,13 @@ def reduce_keys(points, n=4):
     return [points[i] for i in sorted(keep)]
 
 
+def clamp_keys(keys, centre, limit, margin=KEY_MARGIN):
+    """Keep eased keys at least `margin` px inside the crop limit (centre +/- limit is where the source edge meets the
+    frame edge). Eased interpolation overshoots between keys; a key that touches the limit uncovers black rows."""
+    m = max(0.0, limit - margin)
+    return [[t, round(min(max(v, centre - m), centre + m), 1)] for t, v in keys]
+
+
 def axis_for(shot, W, H, aspect):
     if shot['frame'] == 'band':
         return 'band'
@@ -134,7 +145,7 @@ def axis_for(shot, W, H, aspect):
     return None
 
 
-def analyse(shot, frames, W, H, fps, seed=None, min_cov=0.8):
+def analyse(shot, frames, W, H, fps, seed=None, min_cov=0.8, key_margin=KEY_MARGIN):
     if not frames:
         return None
     aspect = frames[0]['h'] / frames[0]['w']
@@ -203,8 +214,10 @@ def analyse(shot, frames, W, H, fps, seed=None, min_cov=0.8):
         rec['static'] = round(px(sum(pos) / len(pos)), 1)
     else:
         pts = [[round(shot['rec_in'] + (fr['t'] - shot['src_in']), 3), round(px(c), 1)] for fr, c in zip(frames, pos)]
-        rec['keys'] = reduce_keys(pts, 4)
+        rec['keys'] = clamp_keys(reduce_keys(pts, 4), H / 2 if ax == 'y' else W / 2,
+                                 (L - (H if ax == 'y' else W)) / 2, key_margin)
         rec['interpolation'] = 'ease'
+        rec['key_margin'] = key_margin
     return rec
 
 
@@ -270,6 +283,8 @@ def main():
                          'keeps the subject in the crop best, and report it as "suggest": {at, coverage} when it '
                          'beats the current window')
     ap.add_argument('--step', type=float, default=0.5, help='window step for --search (s)')
+    ap.add_argument('--key-margin', type=float, default=KEY_MARGIN,
+                    help='px between an eased key and the crop limit (default 24; 0 = off)')
     a = ap.parse_args()
     if not (a.detections or a.detect):
         ap.error('give --detections FILE or --detect')
@@ -292,7 +307,7 @@ def main():
             frames = sorted((d for d in dets.get(s.get('clip'), []) if s['src_in'] - 1e-3 <= d['t'] <= s['src_out'] + 1e-3),
                             key=lambda d: d['t'])
         key = f"{s.get('clip')}@{s['rec_in']:.3f}"
-        rec = analyse(s, frames, W, H, a.fps, seeds.get(key), a.min_coverage)
+        rec = analyse(s, frames, W, H, a.fps, seeds.get(key), a.min_coverage, a.key_margin)
         if rec:
             if a.search and rec['verdict'] != 'ok':
                 if a.detect:

@@ -43,6 +43,10 @@ Rules it applies:
   should be audible (a warning otherwise). Delayed tiles keep sync: Premiere shifts their source in by the delay.
 - FCP XML Basic Motion "center" is unreliable in Premiere (its vertical offset scales with the source), so the
   XML carries scale only and native.json carries positions/crops for set_clip_transform.
+- Track allocation: Premiere's XML import keeps overlapping clips on the track they were written to, so one hides
+  the other. Every video clip or card that would overlap another on its track moves up to the next free track
+  (reported as a NOTE and in plan "tracks"), and overlapping audible sound (a J-cut's lead, two audible tiles, a
+  music tail) goes on its own stereo lane: sync lanes first, then music lanes.
 
 --scores lines: {"clip": "A", "t": 1.5, "score": 0.8, "salient_y": 0.4}   (salient_y top-down, optional)
 --speech: {"A": [[t0, t1], ...]}     --loudness: {"A": -23.5}  (integrated LUFS of the clip)
@@ -342,6 +346,45 @@ def resolve(intent, data, peaks):
             'warnings': warn}
 
 
+def _free(occ, a, b, eps=1e-6):
+    return all(b <= x0 + eps or a >= x1 - eps for x0, x1 in occ)
+
+
+def allocate_tracks(plan):
+    """Give every overlapping clip its own track (Premiere's XML import stacks overlaps on one track, so one hides
+    the other). Video: shots, then cards, keep their requested track when it is free over their range, otherwise
+    move up to the next free one. Audio: audible shots and music get the first free stereo lane."""
+    CT = plan.get('card_track', 3)
+    occ, moves = {1: [(r[0], r[1]) for r in plan.get('paper_ranges', [])]}, []
+    items = [('shot', x, x['rec_in'] + x.get('v_delay', 0), x['rec_out'], x['track']) for x in plan['shots']]
+    items += [('card', c, c['rec_in'], c['rec_out'], c.get('track') or CT) for c in plan['cards']]
+    for kind, x, a, b, want in items:
+        tr = want
+        while not _free(occ.setdefault(tr, []), a, b):
+            tr += 1
+        occ[tr].append((a, b))
+        if tr != want:
+            name = x.get('clip') if kind == 'shot' else os.path.basename(x['path'])
+            moves.append({'kind': kind, 'name': name, 'rec_in': round(a, 3), 'from': want, 'to': tr})
+        x['track'] = tr
+
+    def lanes(spans):
+        occ = []
+        for x, a, b, key in spans:
+            ln = next((i for i, o in enumerate(occ) if _free(o, a, b)), len(occ))
+            if ln == len(occ):
+                occ.append([])
+            occ[ln].append((a, b))
+            x[key] = ln
+        return max(1, len(occ))
+
+    sync = [(x, x['rec_in'] - x.get('a_lead', 0), x['rec_out'], 'a_lane') for x in plan['shots']
+            if x['audio'] != 'mute' and (x.get('probe') or {}).get('ach', 1)]
+    mus = [(m, m['rec_in'], m['rec_out'], 'lane') for m in plan['music']]
+    plan['tracks'] = {'video_moves': moves, 'sync_lanes': lanes(sync), 'music_lanes': lanes(mus)}
+    return plan
+
+
 def validate_plan(plan, fps=None):
     """Every source range must lie inside its media: an out-point past the end renders black."""
     fps = fps or plan.get('fps', 30)
@@ -445,7 +488,9 @@ def xml(plan):
     CT = plan.get('card_track', 3)
     top = max([CT] + [x['track'] for x in plan['shots']] + [c.get('track') or CT for c in plan['cards']])
     vt = {k: [] for k in range(1, max(4, top + 1))}
-    at = {'sync': ([], []), 'music': ([], [])}
+    tracks = plan.get('tracks') or {}
+    at = {'sync': [([], []) for _ in range(tracks.get('sync_lanes', 1))],
+          'music': [([], []) for _ in range(tracks.get('music_lanes', 1))]}
     for rng in plan.get('paper_ranges', []):
         a, b = rng[0], rng[1]
         g = rng[2] if len(rng) > 2 else plan.get('paper')             # plans written before per-chapter grounds
@@ -470,7 +515,7 @@ def xml(plan):
             keys = [(ain, -60), (ain + fl, s['gain_db']), (s['rec_out'] - fi, s['gain_db']), (s['rec_out'], -60)]
             for side, aid in enumerate(aids):
                 srctrack = 1 if pr['ach'] == 1 else side + 1
-                at['sync'][side].append(f'<clipitem id="{aid}" premiereChannelType="stereo"><name>{escape(str(s["clip"]))}</name>'
+                at['sync'][s.get('a_lane', 0)][side].append(f'<clipitem id="{aid}" premiereChannelType="stereo"><name>{escape(str(s["clip"]))}</name>'
                     f'<enabled>TRUE</enabled><duration>{f(pr["dur"])}</duration>{times(ain, s["rec_out"], asrc)}{file_el(s["path"])}'
                     f'<sourcetrack><mediatype>audio</mediatype><trackindex>{srctrack}</trackindex></sourcetrack>'
                     f'{levels(s["gain_db"], keys, ain, asrc)}{link}</clipitem>')
@@ -485,7 +530,7 @@ def xml(plan):
         ids = [nid('ma'), nid('ma')]
         link = ''.join(f'<link><linkclipref>{x}</linkclipref><mediatype>audio</mediatype></link>' for x in ids)
         for side, aid in enumerate(ids):
-            at['music'][side].append(f'<clipitem id="{aid}" premiereChannelType="stereo"><name>{escape(os.path.basename(m["path"]))}</name>'
+            at['music'][m.get('lane', 0)][side].append(f'<clipitem id="{aid}" premiereChannelType="stereo"><name>{escape(os.path.basename(m["path"]))}</name>'
                 f'<enabled>TRUE</enabled><duration>{f(probe(m["path"])["dur"])}</duration>{times(m["rec_in"], m["rec_out"], m["src_in"])}'
                 f'{file_el(m["path"])}<sourcetrack><mediatype>audio</mediatype><trackindex>{side + 1}</trackindex></sourcetrack>'
                 f'{levels(m["gain_db"], keys, m["rec_in"], m["src_in"])}{link}</clipitem>')
@@ -493,10 +538,11 @@ def xml(plan):
                    '<enabled>TRUE</enabled><locked>FALSE</locked></track>' for k in sorted(vt))
     axml = ''
     for name in ('sync', 'music'):
-        for side in (0, 1):
-            axml += (f'<track PannerCurrentValue="0.5" PannerName="Balance" currentExplodedTrackIndex="{side}" '
-                     f'totalExplodedTrackCount="2" premiereTrackType="Stereo">{"".join(at[name][side])}'
-                     f'<enabled>TRUE</enabled><locked>FALSE</locked><outputchannelindex>{side + 1}</outputchannelindex></track>')
+        for lane in at[name]:
+            for side in (0, 1):
+                axml += (f'<track PannerCurrentValue="0.5" PannerName="Balance" currentExplodedTrackIndex="{side}" '
+                         f'totalExplodedTrackCount="2" premiereTrackType="Stereo">{"".join(lane[side])}'
+                         f'<enabled>TRUE</enabled><locked>FALSE</locked><outputchannelindex>{side + 1}</outputchannelindex></track>')
     return ('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n<xmeml version="4">'
             f'<sequence id="seq-1" explodedTracks="true"><uuid>{uuid.uuid4()}</uuid><duration>{f(plan["duration"])}</duration>'
             f'<rate><timebase>{fps}</timebase><ntsc>FALSE</ntsc></rate><name>{escape(plan["name"])}</name><media>'
@@ -564,9 +610,14 @@ def main():
     intent = json.load(open(a.intent))
     os.makedirs(a.out, exist_ok=True)
     data = Data(intent.get('media', {}), a.scores, a.speech, a.loudness)
-    plan = resolve(intent, data, Peaks(os.path.join(a.out, '.peaks.json')))
+    plan = allocate_tracks(resolve(intent, data, Peaks(os.path.join(a.out, '.peaks.json'))))
     for w in plan['warnings']:
         print('WARN ', w)
+    for mv in plan['tracks']['video_moves']:
+        print(f"NOTE  {mv['kind']} {mv['name']} at {mv['rec_in']:.2f}s overlaps on V{mv['from']}: moved to V{mv['to']}")
+    if plan['tracks']['sync_lanes'] > 1 or plan['tracks']['music_lanes'] > 1:
+        print(f"NOTE  overlapping sound on separate stereo lanes: sync {plan['tracks']['sync_lanes']}, "
+              f"music {plan['tracks']['music_lanes']}")
     probs = validate_plan(plan)
     for p in probs:
         print('FAIL ', p)

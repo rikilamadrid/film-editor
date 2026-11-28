@@ -132,7 +132,14 @@ verified; levels matched predictions within 0.1 dB in the export). **Keyframed v
 at 15.1, 15.3 and 15.9 s making a 30 dB dip measured about 30 dB in the export; checkpoints also restore volume
 keyframes). Track volume, channel volume, mute: unverified. **Duplicate-key quirk (production):**
 `set_clip_volume` with a `time` that already holds a key adds a second key at that time instead of replacing it;
-remove the old key (`remove_keyframe`) and read the list back.
+remove the old key (`remove_keyframe`) and read the list back. The same happens with `set_effect_property` on the
+Volume effect's Level: re-read the keys with `get_keyframes`, then remove the stale one by index, **higher index
+first** (indices shift after each removal), and read back again.
+
+**Clip Level scale (production, Premiere 26.3).** The Level value read through the effect properties is
+**linear gain × 10^(−15/20)** (0 dB reads 0.1778): a plan's +3.0 dB read back as 0.2512 and +7.8 dB as 0.4365.
+So dB = 20·log10(value) + 15. Multiplying a key's value by 10^(Δ/20) changes it by exactly Δ dB, which is the
+safe way to trim existing keys (for example −1.5 dB on the keys of the clips over a true-peak limit).
 
 **Framing.** `set_clip_transform` with pixel x/y and percent scale (verified). Fill scale =
 `100 × max(seqW/srcW, seqH/srcH)` using the clip's *display* size: 1920×1080 into 1080×1920 → 177.78. Reframe
@@ -180,6 +187,8 @@ for slow motion from high-frame-rate clips, test `set_override_frame_rate` on a 
   - Premiere's export reports clips beside a transition with start or end −1 and their in-point at the transition head (half the transition earlier). That is not a sync error.
   - `export_fcp_xml` ignores its sequence argument and exports the active sequence.
 - **SDR Conform:** HLG clips list as Lumetri then SDR Conform in `get_clip_info` even when SDR Conform was applied first. Previously approved clips list the same way.
+- **HLG clips arrive through XML import without tone mapping.** In an SDR sequence they exported washed out (mean luma about 217, peaks at 255, saturation about 17 on a 0–255 scale); `apply_effect` `SDR Conform` with its defaults gave about 189 / 235 / 34, in line with the neighbouring SDR shots. When building a plan, list the HDR sources (ffprobe `color_transfer` `arib-std-b67` for HLG, `smpte2084` for PQ), apply SDR Conform (or the project's auto tone-mapping) to each before export, and in QA compare each HDR shot's luma and saturation with its neighbours.
+- **Overlapping clips on one track stay overlapped.** An XML that puts two overlapping clipitems on one track (two captions with overlapping ranges on the card track; a bed and a sync clip both on A1 in a split screen) imports them that way, and one hides the other. Give each overlapping clip its own track before import (`edit_build.py` allocates video tracks and stereo audio lanes by overlap and reports the moves), or fix after import with `add_tracks` and `move_clip_to_track`, then re-read.
 
 **Positions, keyframes and crops (verified in two productions, Premiere 26.3).**
 - **FCP XML Basic Motion `center` is unreliable.** Horizontal offsets come out as a fraction of the sequence width,
@@ -204,6 +213,13 @@ for slow motion from high-frame-rate clips, test `set_override_frame_rate` on a 
   and read where the audio landed.
 - **Delayed stack tiles:** a tile whose picture starts late (`v_delay`) imports with its source in-point shifted by
   the same delay, so it stays in sync with its sound.
+- **Eased keys can overshoot a crop edge.** Two Position keys 2 px apart next to the crop limit (1699 and 1701
+  against a limit of 1706) gave black top rows mid-shot once eased. Keep keys at least about 25 px inside the limit
+  (`frame_track.py --key-margin`, default 24) and let `render_match.py`'s edge scan confirm.
+- **QA against what was applied.** Positions, crops and keys set natively (builder defaults, `frame_track.py`
+  reframes, band crops, hand corrections) are merged into one apply list before applying; keep that list as the
+  as-applied plan and give it to `render_match.py`, so the export is checked against what Premiere was told, not
+  against the builder's first guess.
 
 **Source ranges must lie inside the media.** A requested out-point past the end of a clip rendered black frames
 (production). Before `overwrite_clip`, `insert_clip` or an XML import, check `sourceOut ≤ media duration − one

@@ -11,14 +11,18 @@ Helpers that return edit_build items, so compositions are chosen for a story rea
   offset(clip, length, side)      a vertical frame off-centre on a ground, leaving negative space for type
   bands([a, b, ...], length)      full-width strips stacked vertically (vertical films: 2 x 960, 3 x 640 ...)
   tiles([a, b, c, d], length)     a 2 x 2 grid of 9:16 tiles (vertical films)
+  count_structure(groups, cues)   a counting film: section k shows k panels (1 single, 2, 3, 4), each section a
+                                  bigger composition and one musical cell long, laid against cue markers
 
 A clip argument is an id or (id, in_point). Panel sizes are fractions of the frame height (fit_h); a 9:16 source at
 fit_h f is f*H tall and f*H*9/16 wide. check() verifies that panels stay inside the frame and do not overlap,
 given each source's display aspect (h/w). Pair compositions with frame_track.py: a band whose subject leaves the
 strip is "recompose", and frame_track --search proposes a better window in the same clip.
 
-Usage (validation of an intent's stacks):
+Usage:
   layouts.py check INTENT.json [--aspect A=1.7778 ...]   # aspects default from ffprobe of the intent's media paths
+  layouts.py count SPEC.json [--out ITEMS.json]          # SPEC: {"size": [W, H], "groups": [["A"], ["B", "C"], ...],
+                                                         #        "cues": [0, 2.4, 4.8, ...], "cards": [...], "beat": 0.25}
 """
 import json, subprocess, sys
 
@@ -83,6 +87,66 @@ def tiles(clips, length, beat=0.25, note=''):
         _sub(c, 2 + i, fit_h=0.5, x=x, y=y, delay=round(i * beat, 3), audio='mute') for i, (c, (x, y)) in enumerate(zip(clips, pos))]}
 
 
+def count_structure(groups, cues, size=(1080, 1920), beat=None, voice=0, cards=None, card_track=None, hold=0.8,
+                    note=''):
+    """A counting structure: one section per count, each a bigger composition and one musical cell long.
+
+    groups: one list of clips per section; its length is the section's panel count (1-4). The idea is that the
+            count grows (1, 2, 3, 4); a count that shrinks or repeats is reported, not refused.
+    cues:   section boundaries in seconds from the cue markers (bar or phrase onsets of the music): len(groups) + 1
+            values, increasing. Lengths are the gaps, so every section lands on its cell.
+    size:   frame size. Vertical (H > W): 2 and 3 are full-width bands, 4 is a 2 x 2 tile grid. Horizontal: 2 is a
+            diptych, 3 a triptych, 4 a quad. 1 is always a full-frame single.
+    beat:   reveal step between panels; default fits the reveals into the first half of each section.
+    voice:  the audible panel (index in the group); the others are muted.
+    cards:  optional card files, one per section (e.g. the count's word), laid over the section's start.
+    hold:   seconds the full composition should hold after its last panel enters (a warning otherwise).
+
+    Returns {'items': edit_build items, 'sections': [{count, start, len, beat}], 'warnings': [...]}. A loop (the end
+    cutting back to the start) is an editorial choice: end the last section on a cue that matches the first."""
+    W, H = size
+    if len(cues) != len(groups) + 1:
+        raise ValueError(f'need {len(groups) + 1} cue times for {len(groups)} sections, got {len(cues)}')
+    if any(b <= a for a, b in zip(cues, cues[1:])):
+        raise ValueError('cue times must increase')
+    if cards is not None and len(cards) != len(groups):
+        raise ValueError('give one card per section')
+    items, sections, warns = [], [], []
+    for k, (g, a, b) in enumerate(zip(groups, cues, cues[1:])):
+        n, L = len(g), round(b - a, 3)
+        if not 1 <= n <= 4:
+            raise ValueError(f'section {k + 1}: {n} panels; a count section has 1 to 4')
+        if k and n <= len(groups[k - 1]):
+            warns.append(f'section {k + 1}: {n} panels after {len(groups[k - 1])}; the count does not grow here')
+        bt = beat if beat is not None else round(min(0.5, L / 2 / max(1, n - 1)) if n > 1 else 0.0, 3)
+        if L - (n - 1) * bt < hold:
+            warns.append(f'section {k + 1}: the full {n}-panel composition holds {L - (n - 1) * bt:.2f}s '
+                         f'(< {hold}s); lengthen the cell or shorten the beat')
+        v = min(voice, n - 1)
+        if n == 1:
+            cid, at = _clip(g[0])
+            it = {'clip': cid, 'len': L, 'frame': 'fill', 'audio': 'sync', 'note': note or 'count 1'}
+            if at is not None:
+                it['at'] = at
+        elif H > W:
+            it = bands(g, L, H=H, beat=bt, voice=v, note=note) if n < 4 else tiles(g, L, beat=bt, note=note)
+        else:
+            it = (diptych(g[0], g[1], L, beat=bt, voice=v, note=note) if n == 2 else
+                  triptych(g, L, beat=bt, voice=v, note=note) if n == 3 else quad(g, L, beat=bt, note=note))
+        if 'stack' in it:
+            for i, sub in enumerate(it['stack']):
+                sub['audio'] = 'sync' if i == v else 'mute'
+            it['note'] = note or f'count {n}'
+        if cards:
+            c = {'card': cards[k], 'len': L, 'over': True}
+            if card_track:
+                c['track'] = card_track
+            items.append(c)
+        items.append(it)
+        sections.append({'count': n, 'start': round(a, 3), 'len': L, 'beat': bt})
+    return {'items': items, 'sections': sections, 'warnings': warns}
+
+
 def _id(s):
     return s.get('clip', s.get('path'))          # edit_build accepts a media id or a direct path per panel
 
@@ -103,7 +167,8 @@ def rects(stack, W, H, aspects):
 
 
 def check(stack, W, H, aspects, tol=1.0):
-    """Problems with a composition: panels outside the frame, overlapping panels, more than one audible panel."""
+    """Problems with a composition: panels outside the frame, overlapping panels, more than one audible panel,
+    two panels on one track."""
     probs = []
     R = rects(stack, W, H, aspects)
     for s, (x0, y0, x1, y1) in zip(stack, R):
@@ -116,6 +181,9 @@ def check(stack, W, H, aspects, tol=1.0):
                 probs.append(f"{_id(stack[i])} / {_id(stack[j])}: panels overlap")
     if sum(1 for s in stack if s.get('audio') == 'sync') > 1:
         probs.append('more than one audible panel')
+    tracks = [s.get('track') for s in stack]
+    if len(set(tracks)) < len(tracks):
+        probs.append('two panels share a video track (they would hide each other; edit_build moves one up)')
     return probs
 
 
@@ -134,6 +202,17 @@ def _aspect(path):
 def main():
     if len(sys.argv) > 1 and sys.argv[1] in ('-h', '--help'):
         print(__doc__); sys.exit(0)
+    if len(sys.argv) >= 3 and sys.argv[1] == 'count':
+        spec = json.load(open(sys.argv[2]))
+        r = count_structure(spec['groups'], spec['cues'], tuple(spec.get('size', (1080, 1920))), spec.get('beat'),
+                            spec.get('voice', 0), spec.get('cards'), spec.get('card_track'), spec.get('hold', 0.8))
+        for w in r['warnings']:
+            print('WARN ', w)
+        for sec in r['sections']:
+            print(f"count {sec['count']}: {sec['start']:.2f}s +{sec['len']:.2f}s, reveal every {sec['beat']:.2f}s")
+        if '--out' in sys.argv:
+            json.dump(r, open(sys.argv[sys.argv.index('--out') + 1], 'w'), indent=1)
+        sys.exit(0)
     if len(sys.argv) < 3 or sys.argv[1] != 'check':
         print(__doc__); sys.exit(2)
     intent = json.load(open(sys.argv[2])); W, H = intent['size']
