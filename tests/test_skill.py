@@ -189,7 +189,8 @@ def dependency_missing_ffmpeg_is_reported_cleanly():
         empty_bin = Path(t) / "bin"
         empty_bin.mkdir()
         (Path(t) / "a.mp4").write_bytes(b"")
-        for name in ("verify_export.py", "audio_profile.py", "music_analysis.py", "reference_fingerprint.py"):
+        for name in ("verify_export.py", "audio_profile.py", "music_analysis.py", "reference_fingerprint.py",
+                     "edit_build.py", "render_match.py", "frame_sample.py"):
             rc, out = run(sys.executable, SCRIPTS / name, Path(t) / "a.mp4", Path(t) / "o",
                           env={"PATH": str(empty_bin)})
             assert rc != 0 and "missing dependency" in out and "Traceback" not in out, f"{name}: {out[-400:]}"
