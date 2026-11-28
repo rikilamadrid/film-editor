@@ -541,6 +541,76 @@ def swift_detectors_typecheck():
         p = subprocess.run(["swiftc", "-typecheck", str(SCRIPTS / name)], capture_output=True, text=True, timeout=300)
         assert p.returncode == 0, f"{name}: {p.stderr[-600:]}"
 
+# ---------------------------------------------------------------- layouts + per-chapter grounds + window search
+
+@case
+def layouts_compositions_fit_the_frame_and_flag_collisions():
+    L = load("layouts")
+    P, LS = 16 / 9, 9 / 16                                  # portrait / landscape display aspects (h/w)
+    asp = {c: P for c in "ABCDEF"}
+    for item in (L.diptych("A", "B", 3), L.triptych(["A", "B", "C"], 3), L.quad(["A", "B", "C", "D"], 4)):
+        assert L.check(item["stack"], 1920, 1080, asp) == [], item
+    for item in (L.bands(["A", "B"], 4), L.bands(["A", "B", "C"], 4), L.tiles(["A", "B", "C", "D"], 4)):
+        assert L.check(item["stack"], 1080, 1920, asp) == [], item
+    bad = L.diptych("A", "B", 3, fit_h=1.0, x=(0.45, 0.55))
+    assert any("overlap" in p for p in L.check(bad["stack"], 1920, 1080, asp))
+    wide = L.tiles(["A", "B", "C", "E"], 4)                 # a landscape source in a 9:16 tile spills out
+    assert any("leaves the frame" in p for p in L.check(wide["stack"], 1080, 1920, dict(asp, E=LS)))
+    two = L.diptych("A", "B", 3); two["stack"][1]["audio"] = "sync"
+    assert "more than one audible panel" in L.check(two["stack"], 1920, 1080, asp)
+    seq = L.sequence("A", 2.0, peak=1.0, duration=6.0, beat=0.5)
+    ats = [s["at"] for s in seq["stack"]]
+    assert ats == sorted(ats) and ats[0] >= 0.25 and ats[-1] <= 6.0 - 2.0 - 0.4 + 1e-9, ats
+    assert [s["audio"] for s in seq["stack"]] == ["mute", "sync", "mute"] and seq["stack"][2]["delay"] == 1.0
+    off = L.offset("A", 3, side="left")
+    assert off["frame"] == "paper" and off["x"] < 0.5
+
+
+@case
+def edit_build_per_chapter_grounds_and_caption_track():
+    needs_ffmpeg()
+    with tempfile.TemporaryDirectory() as t:
+        t = Path(t)
+        p, intent = build_fixture(t)
+        g1, g2 = t / "g1.mov", t / "g2.mov"
+        for g, c in ((g1, "red"), (g2, "blue")):
+            ff("-f", "lavfi", "-i", f"color=c={c}:s=640x360:r=30:d=10", "-c:v", "libx264", "-pix_fmt", "yuv420p", g)
+        card = intent["chapters"][0]["items"][0]["card"]
+        intent["paper"] = str(g1)
+        intent["chapters"].append({"name": "Two", "paper": str(g2), "items": [
+            {"card": card, "len": 1.0, "over": True, "delay": 0.5, "track": 5},
+            {"len": 1.5, "stack": [{"clip": "B", "track": 2, "fit_h": 0.9, "x": 0.5, "y": 0.5, "audio": "mute"}]}]})
+        p.write_text(json.dumps(intent))
+        rc, out = run(SCRIPTS / "edit_build.py", p, t / "out")
+        assert rc == 0, out
+        plan = json.loads((t / "out" / "Synthetic_YT_v001.plan.json").read_text())
+        grounds = {r[2] for r in plan["paper_ranges"]}
+        assert grounds == {str(g1), str(g2)}, plan["paper_ranges"]
+        cap = plan["cards"][-1]
+        last = [s for s in plan["shots"] if s["clip"] == "B"][-1]
+        assert cap["track"] == 5 and abs(cap["rec_in"] - (last["rec_in"] + 0.5)) < 1e-6, cap
+        root = ET.parse(t / "out" / "Synthetic_YT_v001.xml").getroot()
+        vt = root.find("sequence").findall("media/video/track")
+        assert len(vt) >= 5 and any(c.find("name").text == "card.mov" for c in vt[4].findall("clipitem"))
+        names = [c.find("file/pathurl").text for c in vt[0].findall("clipitem") if c.find("name").text == "paper"]
+        assert any("g1.mov" in n for n in names) and any("g2.mov" in n for n in names), names
+
+
+@case
+def frame_track_search_suggests_a_window_that_keeps_the_subject():
+    ft = load("frame_track")
+    # 12 s clip: for 0-6 s the subject jumps between the top and the bottom of a portrait frame every frame (no
+    # speed-limited 16:9 crop can hold it), then stays central
+    frames = [{"clip": "P", "t": round(i / 5, 3), "w": 540, "h": 960,
+               "humans": ([[0.4, 0.0, 0.2, 0.12]] if i % 2 else [[0.4, 0.86, 0.2, 0.12]]) if i < 30 else [[0.4, 0.45, 0.2, 0.12]]}
+              for i in range(60)]
+    shot = dict(SHOT, src_in=1.0, src_out=4.0)
+    first = ft.analyse(shot, [f for f in frames if 1.0 <= f["t"] <= 4.0], 1920, 1080, 5)
+    best = ft.search_window(shot, frames, 1920, 1080, 5, None, 0.8, step=0.5)
+    assert first["frames"] < first["sampled"], first      # the subject is lost in half the window
+    assert best and best["at"] >= 6.0 and best["coverage"] >= 0.9, (first, best)
+
+
 
 def main():
     only = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""

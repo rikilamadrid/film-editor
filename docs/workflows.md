@@ -41,6 +41,26 @@ The agent catalogues the channel from metadata only, ranks candidates with reaso
 
 Each deliverable gets its own sequence and its own structure. The Reel is built for its frame and its first seconds, not trimmed down from the film. Shared decisions (grade, titles, music edits) carry over. Platform loudness targets and safe areas differ and are checked per file.
 
+## Vertical footage in a horizontal film
+
+Phone years are mostly vertical. Don't drop each vertical clip alone on a plate: give every vertical moment a composition with a reason.
+1. Run `frame_track.py --detect` on the plan. Shots whose subject stays in the 16:9 crop (`ok`) play full screen with eased keyframes.
+2. For shots marked `recompose`, try `--search` first. A different window of the same clip often holds the subject.
+3. Otherwise compose them with `layouts.py`:
+   - a **diptych** of two complementary moments (two angles of the same event, or the same gesture months apart);
+   - a **triptych** of three views of one event;
+   - a **sequence** of three windows of one clip around a laugh or cheer (`action_events.py` onsets), revealed on the beat;
+   - an **offset** single on the section's ground, with a date or place caption in the negative space.
+4. Give each section its own ground (chapter `paper`), so the plates follow the story's seasons or places instead of repeating one colour, and put captions on their own card `track`.
+5. Check the compositions with `layouts.py check`, and verify the export with `render_match.py`.
+
+Three habits that carry over between productions:
+- **Sound-led openings and endings:** open on the strongest natural-sound event of the year (an `action_events.py` laughter or cheer peak with the most motion), and end on a voice or a reaction rather than on a graphic alone.
+- **An independent vertical structure:** give the vertical film its own organising idea (a count, a question, a single gesture repeated), not a trimmed version of the horizontal film.
+- **A persistent identity-review manifest:** keep every flagged window (film, time, clip, why it is uncertain) in a file the director reviews next to the export. Attribute answers such as "girl" or "boy" are evidence about a face, not about who the person is, so they never remove footage the director chose on their own.
+
+For a vertical film, use **bands** (2 × 960, 3 × 640) and 2 × 2 **tiles** for 9:16 sources. A band is a crop, so run `frame_track.py` on band shots too: it chooses the asymmetric crop that keeps the subject in the strip.
+
 ## Creative experiments
 
 > Show me three different openings for the film, each under 15 seconds, then we'll pick one.
