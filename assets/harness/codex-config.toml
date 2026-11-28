@@ -1,0 +1,17 @@
+# film-editor project adapter for Codex. Linked into <project>/.codex/config.toml by scripts/session.py link.
+# Same hardened server and the same ten denied tools as the Claude Code adapter (claude-settings.json).
+[mcp_servers.premiere-connector]
+command = "{{NODE}}"
+args = ["{{SERVER}}"]
+disabled_tools = [
+  "execute_extendscript",
+  "elevenlabs_list_voices",
+  "elevenlabs_generate_speech",
+  "elevenlabs_voice_lines",
+  "save_project_as",
+  "close_project",
+  "create_proxy",
+  "relink_media",
+  "set_scratch_disks",
+  "set_xmp_metadata",
+]

@@ -1,0 +1,108 @@
+# Creative capability matrix
+
+Updated after mixed-media studies in one production; an audit of editorial vocabulary and audio follows below. Status is specific to this workflow, not everything Premiere can do. Recheck exposed tools and source suitability; a documented recipe alone never upgrades a status.
+
+- **D — Demonstrated:** a completed operation/export and cited readback or inspection prove the stated scope.
+- **S — Supported, not demonstrated:** an existing method/tool can attempt it; the complete technique lacks reviewed production proof.
+- **M — Manual assistance:** a documented Premiere/UI craft path exists, but this connector workflow has no demonstrated automated route.
+- **A — Additional method:** the current renderer/connector lacks a necessary ingredient; do not install or invent a bypass.
+
+Native cuts, clip timing, static Motion transforms and volume keyframes remain editable in Premiere. Rendered type/graphic movies are editable through their retained JSON/source assets, **not** as native text or individual graphic layers in Premiere. Capability does not establish artistic success, lawful asset access or source coverage.
+
+## Evidence keys
+
+| Key | Existing evidence |
+|---|---|
+| P | `references/premiere.md`: live Premiere 26.3 validation in a disposable sandbox project, with a recorded validation log. |
+| G | `references/motion-design.md`: renderer alpha/colour/frame-accuracy tests and imported chapter card; one production's graphics manifest and opening-study exports/readouts. |
+| S | One production's native timeline read-outs, independent review and screening QA: native cuts/framing, gaze/shape associations, mixed aspect ratios and checked H.264 exports. |
+| H | One production's reference read-out, delivery record, corrected SDR reference export and creative review of opening studies: native HLG SDR Conform, not a final grade. |
+| F | `references/footage-analysis.md`: metadata, cached analysis, duplicate candidates and local music/shot measurements; evidence limits documented there. |
+| Y | Full films in one production: a YouTube cut (Cross Dissolve fade to black, Dip to White, player overlay, Play click), a YouTube audition (rendered photo sequences, collages, triptych, rotated roundel, rendered day speed ramps), a Reel (freeze on a downbeat). Exports passed `verify_export.py`; review used sampled frames and measurements. |
+| X | Import tests in one production: agent-written FCP XML with exploded stereo tracks, Audio Levels keyframes, a Constant Power transition and pproTicks imported exactly; a re-imported Premiere picture XML kept Lumetri and Motion; SDR Conform was lost. |
+| V | Two editorial studies in one production: a landscape study (22.2 s export) and a portrait study (17.4 s export), with native timeline evidence, sampled frames and local technical/audio measurements. Both passed technical QA with zero failures and warnings. Review used sampled frames and local measurements. Full-speed motion and heard sound quality were outside the review. |
+
+Evidence keys describe proof held in that production; they are not required working directories for another harness. If proof is unavailable, retain the historical claim's scope and verify the wanted method on an authorised versioned study.
+
+## Editing vocabulary
+
+| Technique | Status | What is proved or still needed |
+|---|---|---|
+| Cut on motion; cut on action | S | P proves frame-addressed cuts; inspect action phase, direction and velocity at the actual join before claiming continuity. |
+| Graphic/shape matches; visual motifs | D | S: architectural shape and gaze associations read in sampled frames; exact geometric seamlessness is not claimed. |
+| Colour match cuts | S | P has measured Lumetri temperature adjustment; an intentional colour-to-colour cut requires its own frame pair. |
+| Composition/perspective matches | S | Static position/scale is D under P; exact perspective transformation is not proved. |
+| Eyeline matches | S | Gaze motifs in S are not proof of continuous eyeline geography; verify direction and subject. |
+| Sound-driven cuts | S | Native placement/levels D under P; causal timing and audible quality still need the specific sound and review. |
+| J-cuts; L-cuts; sound bridges | D | P verifies independent audio trimming. V adds original audio under photo boundaries with L/J bridges, supported by timeline readback and local audio measurements. |
+| Foreground occlusion transitions; invisible cuts | M | Manual mask/continuity workflow; a genuinely full-frame occluder may permit a plain cut, but prove the actual boundary. |
+| Motivated masks/reveals, rectangular graphic | D | G proves title mask/reveal and alpha composite; this does not prove tracked subject masking. |
+| Tracked subject masks/reveals | M | Manual Premiere masking/roto path; connector automation not demonstrated. |
+| Rhythmic jump cuts; parallel montage; contrast/juxtaposition | S | P proves rearrangement; S proves editorial juxtaposition, not every listed device or music timing. |
+| Visual callbacks | D | V: the opening photograph returns beside a later photograph in the landscape study's keepsake ending. |
+| Freeze frames | D | Y: Reel freeze on the downbeat (rendered). A native video→held-frame→video route remains unproved. |
+| Selective speed ramps | D (rendered) / M (native) | Y: rendered day ramps in the YouTube audition. Constant `set_clip_speed` exists but is unverified live (P); native Time Remapping is manual. |
+
+## Photography and mixed media
+
+| Technique | Status | What is proved or still needed |
+|---|---|---|
+| Video-to-photograph; shutter photo sequence | D | V: the landscape study cuts from live action to its corresponding original photograph. The export and audio readback establish the photographed beat and mechanical accent placement. |
+| Animated contact sheets; editorial layouts; layered photos | D | V: the portrait study builds a three-photo layout through staggered native placements. Continuous photo animation has separate evidence requirements. |
+| Diptychs; triptychs | D | V: two-photo callback composition in the landscape study and an accumulating three-photo layout in the portrait study. |
+| Polaroid/photographic borders; scrapbook/postcard treatment | D | V: bordered photographs and rendered type plates in the two exported compositions. |
+| Animated cutouts | M | Supplied alpha cutout can be placed; creating a subject matte requires manual extraction unless another approved method exists. |
+| Intentional portrait/landscape combinations | D | S verifies fit-height/crop choices and mixed aspect sources; this proves placement, not simultaneous collage. |
+| Subtle photographic movement | S | Renderer image animation supported; native transform keyframes exist (`set_clip_transform time`, `add_keyframe`, `set_keyframe_interpolation`) but are unproved in an export. |
+| Tactile paper/film textures | S | Lawful static/animated texture overlays can be placed; texture asset, subtlety and export need proof. |
+| Incremental original-photo catalogue and video relationships | S | F supplies reusable metadata/cache principles; photo formats, IDs, EXIF and near-duplicate workflow require actual photo validation. |
+| New photographic/mixed-media study | D | V: five selected original photographs were placed as individual editable Premiere clips across the two studies. Static placement and compositing are demonstrated. |
+
+## Typography and motion design
+
+| Technique | Status | What is proved or still needed |
+|---|---|---|
+| Cinematic titles; chapter/location labels | D | G: versioned rendered titles composited in landscape and portrait exports, with readable exit checks. |
+| Expressive editorial type; kinetic typography | S | G supports stagger/scale/tracking/reveals; complex kinetic passage and its legibility are not yet proved. |
+| Typewriter animation | D | V: sampled frames of the landscape study show stepped character reveal through the finished title. Timeline readback and local measurements support the timed original typing accents. |
+| Handwritten annotations | S | Supplied handwriting as image can be placed; renderer does not generate authentic handwriting or arbitrary drawn paths. |
+| Text integrated into scene | M | Simple negative-space placement is D via G; tracked depth, perspective and subject occlusion need manual compositing. |
+| Type synchronized with movement/music/sound | S | Frame-accurate G and P volume/markers exist; actual chosen cue/gesture alignment must be reviewed. |
+| Motivated graphical transitions | S | Graphic reveal is D, but a complete scene-to-scene graphic bridge needs its own export proof. |
+
+## Colour and sound
+
+| Technique | Status | What is proved or still needed |
+|---|---|---|
+| Per-shot exposure/white balance and neighbour matching | D | V: basic per-shot Lumetri Exposure, Shadows, Temperature, Highlights, Contrast, Blacks and Saturation were read back and sampled export frames reviewed. Calibrated skin matching and selective HSL retain their own requirements. |
+| HLG-to-Rec.709 technical conform | D | H: native SDR Conform on specified HLG sources; source-specific settings, no universal grade claim. |
+| Skin preservation; intentional palette; film-inspired colour | S | Native correction ingredients; subjective skin/palette and cross-camera consistency need shot-level and export review. |
+| Selective colour adjustments | M | Lumetri UI path exists; repeated property names/index changes and qualifiers require manual verification. |
+| Controlled grain | S | Lawful texture overlay/effect route possible; neither renderer support nor aesthetic outcome assumed without proof. |
+| Halation | A | Existing renderer lacks glow/blur; requires a separately approved/demonstrated method or manual effect stack. |
+| Environmental sound; room tone; natural dialogue | D | P/S: sync and separate location audio preserved/placed; no semantic transcription or listening-quality claim. |
+| Shutter/film advance; typing/clicks; footsteps; paper/page turns; transport | S | Native audio placement D; each effect's identity/licence, causal sync and mix require asset-specific proof. |
+| Original mechanical accents for photographs and type | D | V: self-generated mechanical cues placed at selected photo and typing beats. Export measurements and timeline readback establish placement and levels. Listening review remains open. |
+| Motivated whooshes; rhythmic accents; layered Foley | S | Placement/fades/keyframes D under P; physical plausibility and designed mix are not proved by tool success. |
+| Music synchronization and musical breaks | S | P verifies phrase markers and volume keyframes; accurate beat estimate is not a heard musical interpretation. |
+| Intentional silence | S | P verifies a measured deep volume dip; complete digital silence and its narrative effect require their own choice/test. |
+
+## Audit — editorial vocabulary and audio
+
+Checked against the connector's real tool schemas (`add_keyframe`, `set_keyframe_interpolation` with linear/hold/bezier/ease, `set_clip_transform` with `time`, crop, opacity and blend mode, `set_clip_speed` with `reverse`, `apply_transition` with alignment, `apply_effect`, `set_effect_property`, `get_keyframes`), the evidence keys above, `motion_render.swift` and the installed ffmpeg 8.1 (`xfade` with 50+ transitions, `minterpolate`, `gblur`, `noise`, `reverse`, `tpad`, `zoompan`, `adynamicequalizer`, `deesser`, `afftdn`). Premiere was not touched for this audit, so the video transition list (`get_effects_list`) was not re-read. Routes are defined in `editorial-vocabulary.md`.
+
+**Headline:** cuts, dissolves, dips, static framing, rendered compositions, photo sequences, freezes, rendered ramps and editable per-clip audio (levels keyframes, crossfades) are demonstrated. Eased Motion keyframes (push-ins, pull-outs, reframes) and native speed are supported by real tools but not yet proved in an export. Grain, halation, shape and blur transitions are renderable but unused. Tracked masks, subject mattes, depth parallax and optical-flow retiming are unavailable.
+
+| Level | Techniques |
+|---|---|
+| **Demonstrated** | hard cuts, match and graphic cuts, J/L-cuts, Cross Dissolve, Dip to Black, Dip to White (Y); static scale/position/crop (P, S); photo sequences, diptychs/triptychs, collages, animated postcards, contact-sheet layouts, interface graphic, typewriter (V, Y, G); freeze on a downbeat (Y); rendered speed ramps (Y); Audio Levels keyframes, Constant Power crossfades and pproTicks through agent-written XML (X); connector volume keyframes and J/L trims (P); Lumetri and Motion surviving a Premiere XML round trip (X) |
+| **Supported, unused** | `set_keyframe_interpolation` (ease/bezier) on Motion and Opacity; `set_clip_speed` constant speed and `reverse`; opacity and blend modes for double exposure; Lumetri saturation 0 for black-and-white; crop for aspect-ratio shifts; Gaussian Blur keyframes via `set_effect_property`; `alignment: start|end` transitions |
+| **Needs composition or keyframes** (method exists, needs a planned build and export proof) | push-ins, pull-out reveals, digital pans and animated reframing, punch-ins, motion matching across a cut, frame expansion to full screen, zoom transitions between compositions, evolving triptychs with staggered zooms, Motion keyframes written into XML (import of keyframed Basic Motion from an agent-written XML was under test at the time of the audit) |
+| **Renderable** (R route, not yet used) | xfade shape wipes (circle, rect, radial), blur/luma/exposure transitions, grain, halation and restrained leaks, `zoompan` moves on stills, reverse and stutter, static hand-made masks for text behind a fixed occluder, black-bar aspect mattes |
+| **Unavailable** (say so) | tracked masks and rotoscoping, subject mattes (text behind moving people), true depth parallax from a single image, Premiere optical-flow time interpolation and Time Remapping ramps through the connector (Time Remapping stays manual, M), audio plug-in parameter automation through the connector (do corrective processing on local extracts instead) |
+
+Audio route notes: corrective EQ, de-essing, noise reduction and transient control are done in ffmpeg on local extracts (R), then placed as editable clips with levels and crossfades (X/N). Premiere audio effects (`apply_effect` on audio clips) are callable but their parameter names and results are unverified.
+
+## Promotion rule
+
+Upgrade only the demonstrated scope: record project, sequence ID/version, export, source/spec paths, readback, relevant frame/audio measurement, and reviewer limitations. A pristine export can prove technical execution while leaving motion smoothness, sound quality or emotional effect unassessed. Preserve unsuccessful tests and prior previews in the archive; never advertise documentation as an operational technique.

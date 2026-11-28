@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "deny": [
+      "mcp__premiere-connector__execute_extendscript",
+      "mcp__premiere-connector__elevenlabs_list_voices",
+      "mcp__premiere-connector__elevenlabs_generate_speech",
+      "mcp__premiere-connector__elevenlabs_voice_lines",
+      "mcp__premiere-connector__save_project_as",
+      "mcp__premiere-connector__close_project",
+      "mcp__premiere-connector__create_proxy",
+      "mcp__premiere-connector__relink_media",
+      "mcp__premiere-connector__set_scratch_disks",
+      "mcp__premiere-connector__set_xmp_metadata"
+    ]
+  }
+}

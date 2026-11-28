@@ -1,0 +1,216 @@
+# Premiere operating manual (premiere-connector)
+
+Read before any Premiere edit. Everything marked **verified** was exercised live on Premiere Pro 26.3.0
+(in a disposable sandbox project, through prmcp's MCP server `premiere-connector`,
+[github.com/zahediamrei/prmcp](https://github.com/zahediamrei/prmcp)).
+Anything else is **available, unverified**: dry-run it or try it on a sandbox clone before relying on it.
+Discover tools with ToolSearch (`+premiere-connector <keyword>`); never assume a capability that is not listed.
+
+## 1. Before touching a timeline
+
+1. `get_status` → `connected: true`. If false: Premiere must be running with Window → Extensions → Premiere
+   Connector open. Never enable CEP debug mode or work around the connector.
+2. `get_project_info`: the active project **and every open project** must be the intended one (path, not name).
+   Re-check after any pause, after the director says they worked in Premiere, and before saving or exporting.
+3. Session safety: project `.prproj` backed up to a dated copy, and the sequence to be edited duplicated
+   (`clone_sequence`), per the project's CLAUDE.md. Work on the duplicate. Ask before `save_project` on the
+   main project file.
+4. If any result contains `changedOutsidePrmcp`, the director edited by hand: re-read `get_timeline_clips`, adapt,
+   never "restore" their changes.
+
+## 2. Hard rules (each backed by an observed failure or a standing instruction)
+
+- **Checkpoints, not undo.** `undo` reported `undone: 1` while the edit stayed (one scripted edit = several
+  Premiere undo steps). Use `create_checkpoint` before structural edits; `restore_checkpoint` to revert.
+  Auto-checkpointed (per `src/safety.ts`): `ripple_delete_range`, `close_gaps`, `razor_all_tracks`,
+  `remove_track`, `remove_empty_tracks`, `slide_clip`; `remove_clip` and `set_clip_speed` **only with
+  `ripple:true`**; `scene_edit_detection` only with `action:"ApplyCuts"`. Everything else: checkpoint yourself.
+  After a restore **every clip ID changes**: re-read the timeline.
+- **Verify after every mutation.** Re-read `get_timeline_clips` (or `get_clips_at_time`) and compare with intent.
+  Tool "success" is not evidence. Read the `changes` list: it is how the A2 overwrite below was caught.
+- **Protect audio beds.** Placing or duplicating a video clip also places its linked audio on the matching
+  audio track and overwrites what is there (verified: duplicate to V2 cut 4 s out of music on A2). With the
+  music track **locked**, the linked audio was redirected to the next unlocked track (verified: A2 locked →
+  went to A3). So: keep music/ambience on their own tracks, **lock them** (`set_track_locked`) whenever you
+  are not editing them, `dry_run` placements, and read where the audio landed.
+- **Ripple edits move unlocked music too.** `ripple_delete_range` cut the first 2 s of the music on unlocked A2
+  (verified). Lock the music to keep it continuous, then check picture/music end alignment (an insert at the
+  head with music locked made picture run 2 s past the music).
+- **Transitions vs handles.** A 1 s centred dissolve became 0.5 s silently where the incoming clip had no head
+  handle; the top-level `duration` still said 1. Check handles first (§4) and read `transitions[]` /
+  `get_transitions` for the real length.
+- **One-frame audio shortfall.** An audio insert for 15.5 s produced 15.4667 s; `trim_clip newEnd` fixed it.
+  Re-read durations of placed audio; fix when it matters (music ends, sync).
+- **`razor_clip` cuts one track only** (linked audio not cut, verified). Use `razor_all_tracks` (unverified) or
+  razor each track.
+- **Frames stay local.** `export_frame` with `returnImage:false` and `outputPath` under
+  `<project>/.film-editor/frames/` (verified). Returning the image sends it to the cloud model: only with the
+  per-project permission recorded in `editing/state.md`. `export_frame` also sets/restores the sequence in/out
+  and deletes an existing PNG of the same name.
+- **Never overwrite approved work.** `export_sequence` silently overwrote an existing file (verified). Test
+  `[ -e path ]` before every export and bump the version instead. Approved sequences are never edited (§5).
+- **Denied/disabled, never work around:** `execute_extendscript` and ElevenLabs tools (disabled in the server);
+  `save_project_as`, `close_project` (saves by default), `create_proxy`, `relink_media`, `set_scratch_disks`,
+  `set_xmp_metadata` (denied in settings). No raw ExtendScript by any route. Ask before any install.
+- **Callable but destructive: only on the director's explicit request, naming the target:** `open_project`,
+  `new_project` (switch the open project), `delete_project_items`, `delete_sequence`, `clear_checkpoints`,
+  `consolidate_duplicates`, `clear_markers`, `remove_track`, `remove_empty_tracks`, `close_sequence`, and the
+  proxy tools `attach_proxy` / `toggle_proxies` (no proxies unless the director asks). Never as a side step.
+- **Originals are read-only.** Never import from, export to or write next to the footage folder except reading.
+
+## 3. Track layout (default; record per project in `editing/state.md`)
+
+| Track | Use |
+|---|---|
+| V1 | main picture |
+| V2 | cutaways, overlays, picture-in-picture |
+| V3+ | titles (`add_text` picks a free track above V1; verified it used V3) |
+| A1 | sync sound linked to V1 |
+| A2 | buffer for linked audio of V2 material (keep empty or accept overwrites) |
+| A3 | music (locked when not editing it) |
+| A4 | ambience / sound bridges / room tone (locked when not editing it) |
+
+Add tracks with `add_tracks` (unverified) if the template sequence has fewer. Name them with `rename_track`
+(unverified). The 3 V / 4 A default comes from `create_sequence` (verified).
+
+## 4. Recipes
+
+**Place media.** `append_clip` / `insert_clip` (ripples later clips on targeted tracks) / `overwrite_clip`, with
+`sourceIn`/`sourceOut` in seconds (all verified; audio-only insert on A2 did not ripple V1/A1). Placements also
+change the project item's in/out; harmless, but do not rely on item in/out.
+
+**Source in-points snap earlier (verified in a sandbox rough cut).** A requested `sourceIn` is
+rounded down to a source frame and then down again to the sequence frame grid. With a 24 fps source in a 30 fps
+sequence, 25.9 became 25.8667 and 27.45 became 27.4, each just before a cut in the source, so both clips opened
+with one frame of the previous shot. When taking a shot out of an already-edited source (a previous export or an
+openly licensed film), set `sourceIn` at least two source frames after the cut, read back `sourceIn` from
+`get_timeline_clips`, and check the first frame: `export_frame returnImage:false` at the clip start and one frame
+later, then compare locally (`ffmpeg ... psnr`); a same-shot pair scores far higher than a cut. Camera originals
+that hold one shot per file are not affected.
+
+**Source-internal cuts and fades.** An already-edited source carries its own cuts, fades and dissolves into the
+sequence. A clip can hold several shots (in one sandbox demo, three clips held cuts made by the trailer's
+editor: twelve shots on screen from nine clips). A source fade-out cut off part-way reads as an error (the shot
+dimmed by a third, then cut), and a clip that starts inside a fade-in arrives dim. Before placing, list the
+source's cut and fade times, keep `sourceIn` and `sourceOut` clear of them (or let a fade finish on purpose) and
+note them beside the clip in the read-out. Do not call a film "straight cuts only" when its sources dissolve.
+
+**Scripted work outside a harness session** is not part of this skill. Drive Premiere only through the harness's `premiere-connector` tools, with the Premiere lease held.
+
+**Panel reconnects.** After a runner start the panel reconnected in about 2 to 4 s, but once it took about a
+minute with no error. Poll `get_status` until `connected` is true before
+the first edit; a few "not connected" replies are not a failure.
+
+**Generated graphics with alpha (verified).** A ProRes 4444 movie from `scripts/motion_render.swift`
+imports through `import_media` as "Straight Alpha", composites correctly on V2 over picture, and is frame-accurate:
+the Premiere frame at 1.5 s matched renderer frame 30 at 57 dB, against 29 dB for the neighbouring frames (the
+card starts at 0.5 s on the timeline), and `#C9A46A` came back as `#C8A36A`. Give each revision of a graphic a
+**new file name** and import it fresh. A movie re-rendered over the name of an imported file is not picked up:
+in a sandbox test, `export_sequence` itself (not only frame exports) used the stale render, so the
+export kept the old title exit. Relinking to a replaced file is untested. See `references/motion-design.md`.
+
+**Handles before a transition.** From `get_project_item_info`: `Media Start`, `Media End` (verified fields). From
+`get_timeline_clips`: `sourceIn`, `sourceOut`. Head handle = `sourceIn − Media Start`; tail handle =
+`Media End − sourceOut`. A centred transition of length d needs outgoing tail ≥ d/2 and incoming head ≥ d/2;
+otherwise use `alignment: start|end`, shorten d, or trim to create handles. Then read `get_transitions`.
+Verified names: Cross Dissolve, Dip to Black (video), Constant Power, Exponential Fade (audio). Others:
+`get_effects_list kind:videoTransitions|audioTransitions`.
+
+**Trim, split, move, rearrange.** `trim_clip` (head/tail, source follows, linked follows), `razor_clip`,
+`move_clip` (linked audio follows), `close_gaps` (its `gapsClosed` counts moved clips, not gaps),
+`ripple_delete_range` with `dry_run` first (accurate in tests). All verified. `slip_clip`, `slide_clip`,
+`move_clip_to_track`, `remove_clip`: unverified.
+
+**J-cut / L-cut (verified).** L-cut at a cut at time T (outgoing sound runs under incoming picture for x s):
+`trim_clip` the incoming *audio* clip `newStart: T+x, includeLinked:false`, then `trim_clip` the outgoing
+audio `newEnd: T+x, includeLinked:false` (needs tail handle). J-cut is the mirror (incoming sound early).
+Verify with `get_clips_at_time T+x/2`.
+
+**Audio levels.** `set_clip_volume` (dB), `fade_clip_volume` (fade in/out keyframes), `get_clip_volume` (all
+verified; levels matched predictions within 0.1 dB in the export). **Keyframed volume is verified:**
+`set_clip_volume` with `time` (seconds) adds a keyframe and returns the full keyframe list (verified: keyframes
+at 15.1, 15.3 and 15.9 s making a 30 dB dip measured about 30 dB in the export; checkpoints also restore volume
+keyframes). Transform and opacity keyframes are a separate matter: unverified. Track volume, channel volume,
+mute: unverified.
+
+**Framing.** `set_clip_transform` with pixel x/y and percent scale (verified). Fill scale =
+`100 × max(seqW/srcW, seqH/srcH)` using the clip's *display* size: 1920×1080 into 1080×1920 → 177.78. Reframe
+by moving x (centre = seqW/2). Rotation metadata (iPhone portrait) is honoured (verified). Keyframed moves via
+`time` param: unverified. `auto_reframe_sequence`: unverified; prefer native portrait footage for portrait cuts.
+
+**Colour (Lumetri).** `apply_effect effectName:"Lumetri Color"` (verified). Lumetri property *names repeat*
+(two Temperature, three Saturation): always address by index after `get_clip_effects`. Indices seen on 26.3:
+Basic Temperature 14, Tint 15, Saturation 16, Exposure 19, Contrast 20, Highlights 21, Shadows 22, Whites 23,
+Blacks 24; Creative Faded Film 40, Vibrance 42, Saturation 43; Vignette Amount 110. Temperature was verified by measurement (Saturation was set without error but not
+measured); re-check indices on other Premiere versions. Verify a grade locally:
+export the frame (`returnImage:false`), then
+`ffmpeg -v error -i f.png -vf scale=1:1:flags=area,format=rgb24 -f rawvideo - | od -An -tu1` gives mean R G B
+(warmer = R−B rises). Match shots by comparing these numbers on the same subject before applying a look.
+For a shared look, apply the same values to each clip; adjustment layers via the connector are unverified.
+
+**Titles.** `add_text` renders the text to a **PNG** (stored in `~/Documents/Premiere Connector/text/`) and
+places it as a still (verified). It is not editable as text in Premiere. Always record the full spec in
+`editing/titles.md` (text, font, size px, colour, stroke/shadow, background, position or x/y, start, duration,
+fades, asset path) so it can be regenerated: `remove_clip` the old title, `add_text` with the edited spec.
+Native editable options, preferred when available: `add_captions` (real caption track) and After Effects
+`.mogrt` templates via `import_mogrt` + `set_mogrt_property` (both unverified; test on a sandbox clone first).
+Fonts: any installed font name works (`system_profiler SPFontsDataType | grep "Full Name"` lists them).
+Defaults are a **bold system font with a drop shadow**: always pass `font` and `shadow:false` (unless the
+spec wants a shadow), plus `fontSize`, `color` and `position` or `x`/`y`. `add_text` has no fade, tracking or
+weight parameters: choose weight through the font name (e.g. `Helvetica Neue Light`), add spaces only if the
+spec says so, and fade with Opacity keyframes (`set_clip_transform` with `time`, unverified) or a short
+Cross Dissolve on the title clip (needs handles; check).
+
+**Markers from music analysis.** `add_markers` with the array from
+`<project>/.film-editor/music/<track>.markers.json`, shifted by the music clip's timeline start (verified:
+markers read back at exact times with `get_markers`). Use phrase and section markers, not every beat.
+
+**Speed.** `set_clip_speed` (checkpointed; unverified live). Mixed 24/30 fps clips play at sequence rate (verified);
+for slow motion from high-frame-rate clips, test `set_override_frame_rate` on a clone first (unverified).
+
+**FCP XML import (verified in production).** Agent-written FCP7 XML in Premiere's own export structure imports exactly: exploded stereo audio tracks, Audio Levels keyframes, Constant Power `transitionitem`s, and source in-points when `pproTicksIn/Out` are written (frame-only in-points from 24 fps sources land at ×0.8). A re-imported Premiere picture XML keeps Lumetri and Motion; SDR Conform is lost and must be reapplied. Premiere ignores XML track names: rename after import. Writer: `scripts/audio_xml.py`; details in `sound-mixing.md` §6. Keyframe easing is applied after import with `set_keyframe_interpolation` ("ease" → bezier, verified on four films).
+
+**Correction (learned in production):**
+- Ticks protect a 24 fps clip only when the clipitem's `<rate><timebase>` is 30, as in Premiere's own exports and `audio_xml.py`. A clipitem written with timebase 24 still imported at ×0.8 (a clip landed at 3.2 s instead of 4.0 s) despite correct ticks.
+- **Rule:** write every clipitem on the sequence timebase, and read back each 24 fps clip's `sourceIn` after import.
+- **Round-trip check:** after import, `export_fcp_xml` of the active sequence and compare it with the built XML (clip counts, keyframe counts, `pproTicksIn`).
+- **Two export quirks:**
+  - Premiere's export reports clips beside a transition with start or end −1 and their in-point at the transition head (half the transition earlier). That is not a sync error.
+  - `export_fcp_xml` ignores its sequence argument and exports the active sequence.
+- **SDR Conform:** HLG clips list as Lumetri then SDR Conform in `get_clip_info` even when SDR Conform was applied first. Previously approved clips list the same way.
+
+**Offline media.** `get_project_item_info` did *not* flag a file that went missing during the session. Check
+locally: `get_project_items recursive:true`, then test every `mediaPath` exists on disk.
+
+## 5. Versions, alternates and approvals (all verified)
+
+- Names: `{PROJ} {DELIV} {stage} v{NN}[ {variant}]`, e.g. `LIS YT rough v03`, `LIS REEL fine v02 opening-B`.
+- New version = `clone_sequence` of the latest, then `set_active_sequence` on the clone. Never edit in place
+  across a review boundary.
+- Alternates (three openings, pacing, soundtrack, grade, ending): clone the same base once per variant, change
+  only what the variant tests, and describe each in `editing/decisions.md` (what differs, why, what to look for).
+  The director reviews them side by side in Premiere's project panel. Verified with three openings of different
+  lengths from one base.
+- Approval: `rename_sequence` to append ` APPROVED`. Never mutate an APPROVED sequence; clone it to continue.
+- `get_sequences` also lists checkpoint copies (`… · before <tool> HH:MM:SS`, `… · replaced HH:MM:SS`) from the
+  `prmcp checkpoints` bin; ignore them when choosing what to edit. The connector keeps the newest 10 per
+  sequence. `clear_checkpoints` and `delete_sequence` only on the director's request.
+
+## 6. Export
+
+1. Re-check project identity; pick the sequence by exact name.
+2. `[ -e <project>/exports/<name>.mp4 ]` must be false (overwrite is silent).
+3. `export_sequence` with `preset` and `outputPath` (blocks until done). Verified presets on 26.3:
+   `YouTube 1080p HD` (1920×1080, 30/1, BT.709); `00 - Match Source - High bitrate` (square 1080×1080, 30/1,
+   BT.709); no `preset` (the default "H.264 Match Source - High bitrate": portrait 1080×1920, 30/1, BT.709). List others with `get_export_presets filter:"h.264"`.
+4. Run `scripts/verify_export.py` (see `delivery-qa.md`) and record the result in `editing/export-spec.md`.
+5. If a graphic was revised for this version, check the revision in the exported file itself, not in
+   `export_frame` stills or the render: a stale graphic render can reach `export_sequence` (verified).
+   For a title exit: `tests/title_exit_check.py EXPORT --region X,Y,W,H --frames A-B` (fade or one-frame cut).
+`queue_export`, `export_audio`, `export_fcp_xml`, AAF/OMF: unverified.
+
+## 7. Known limits of this setup
+
+- Verified surface ≈ 45 of 152 callable tools. The connector is a single-author CEP panel on Premiere's
+  undocumented QE DOM; expect surprises on Premiere updates and re-verify after updating Premiere.
+- Text titles are PNG assets (see above). Lumetri indices may shift between Premiere versions.

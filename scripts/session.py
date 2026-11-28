@@ -1,0 +1,1272 @@
+#!/usr/bin/env python3
+"""film-editor session guard: environment identity, leases, handoff, project adapters.
+
+Standard library only. Behaves the same from Claude Code and Codex, under any
+account. It never switches accounts or credentials and never kills a process.
+
+  session.py status    --project ROOT [--generation N]   who am I, who holds what, is anything else live
+  session.py authorise --label TEXT --basis "The director's words" [--scope TEXT]
+  session.py claim     --project ROOT [--premiere] [--note TEXT] [--outstanding-cleared]
+  session.py check     --project ROOT [--premiere] [--generation N]   exit 0 only if this session holds the lease
+  session.py release   --project ROOT [--premiere]
+  session.py handoff   --project ROOT --to TEXT --continuations none --agents none [--acknowledge] [--note TEXT]
+  session.py task      start|update|done|list|reclaim --project ROOT [--id SLUG] [--files F ...] [--note TEXT]
+  session.py link      --project ROOT [--check]
+  session.py connector [--node PATH --server PATH] [--check]   where this machine's premiere-connector lives
+
+Handoff leftovers come in two kinds. --agents: sub-agents inside the outgoing
+harness process; they end when it ends, so once that process is confirmed gone
+(pid absent, or reused by a process with another start time) the next claim
+clears them by itself and logs it. --continuations: cron, loops, scheduled
+wake-ups, cloud tasks, other processes; they can outlive it and block claims
+until the director confirms they have stopped (claim --outstanding-cleared).
+Leftovers accumulate: a later handoff, by anyone (holder or not), never clears an
+earlier one's. The Premiere lease is machine-wide, so `claim --premiere` in any project
+is also blocked while another project has outstanding continuations; the projects to
+look at are kept in a machine index (FILM_EDITOR_HOME/outstanding.json).
+
+Every claim or takeover of a lease gets a new generation number (a renewal by
+the same holder keeps it). A session that resumes after a pause runs `check`
+before writing; it fails if the lease has passed to someone else.
+
+Exit codes: 0 clear, 2 blocked or conflict, 3 connector not configured (connector, link), 1 usage or internal error.
+
+What this is and is not. The register and the leases are a shared record that
+cooperating sessions read before acting. They are not a security boundary: an
+agent that ignores them, or that sets environment variables to look like another
+environment, is not stopped by this script. Sub-agents share their parent's
+harness process, so a lease cannot tell them apart from the parent; the rule that
+sub-agents never edit Premiere is the parent's to enforce. Nothing in this skill
+enforces the Premiere lease against a session that ignores it.
+"""
+import argparse
+import contextlib
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import tomllib
+from pathlib import Path
+
+HOME = Path.home()
+DATA = Path(os.environ.get("FILM_EDITOR_HOME", HOME / ".film-editor"))
+SKILL = Path(__file__).resolve().parents[1]
+REGISTER = DATA / "environments.json"
+PREMIERE_LEASE = DATA / "premiere-lease.json"
+OUTSTANDING = DATA / "outstanding.json"    # machine index: known projects and handoff continuations
+HANDOFF_FORMAT = 3                         # handoff records from this format on accumulate (see leftovers)
+PORT = 8095
+HARNESS_NAMES = {"claude": "claude-code", "codex": "codex"}
+STABLE_ENV = {**os.environ, "LC_ALL": "C", "TZ": "UTC"}  # ps prints start times by locale and time zone
+SERVER = "premiere-connector"
+
+
+def sh(*cmd):
+    """stdout of a command, or None if it could not be run (sandboxed, missing, timed out)."""
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=15, env=STABLE_ENV)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return p.stdout
+
+
+def now():
+    return dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def exists(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (PermissionError, OSError):
+        return True
+    return True
+
+
+def proc(pid):
+    """(ppid, start time, command) of a pid, or None if ps gives nothing for it."""
+    out = (sh("ps", "-o", "ppid=,lstart=,command=", "-p", str(pid)) or "").strip()
+    parts = out.split(None, 6)
+    if len(parts) < 7:
+        return None
+    return int(parts[0]), " ".join(parts[1:6]), parts[6]
+
+
+def harness_of(command):
+    exe = Path(command.split(" ")[0]).name
+    return HARNESS_NAMES.get(exe)
+
+
+def harness_ancestor(pid):
+    """Nearest ancestor that is a Claude Code or Codex process: (pid, started, harness)."""
+    seen = 0
+    while pid and pid > 1 and seen < 20:
+        info = proc(pid)
+        if not info:
+            return None
+        ppid, started, command = info
+        h = harness_of(command)
+        if h:
+            return pid, started, h
+        pid, seen = ppid, seen + 1
+    return None
+
+
+def tilde(path):
+    s, h = str(path), str(HOME)
+    return "~" + s[len(h):] if s == h or s.startswith(h + "/") else s
+
+
+def account_id(state):
+    """The account id in a Claude Code state file. That file is rewritten often by the
+    running harness, so a half-written read is retried instead of being taken for a
+    changed account."""
+    for attempt in range(5):
+        try:
+            return json.loads(state.read_text()).get("oauthAccount", {}).get("accountUuid", "")
+        except ValueError:
+            time.sleep(0.2)
+        except OSError:
+            return ""
+    return ""
+
+
+def fingerprint(value):
+    return hashlib.sha256(value.encode()).hexdigest()[:12] if value else "unknown"
+
+
+def verified_codex_client(ancestor, thread_id):
+    """Resolve an audited TUI attachment; fail closed on PID reuse or disconnect.
+
+    Remote Codex tools descend from a shared app-server, not their terminal UI.
+    A binding is recorded only after the UI is observed displaying this thread.
+    It never exempts another UI or a different thread from other_sessions.
+    """
+    if not ancestor or ancestor[2] != "codex" or not thread_id:
+        return None
+    bindings = load(REGISTER, {}).get("codex_client_bindings", [])
+    for b in bindings:
+        if b.get("thread_id") != thread_id or b.get("server_pid") != ancestor[0] or b.get("server_started") != ancestor[1]:
+            continue
+        client = proc(b["client_pid"])
+        if not client or client[1] != b["client_started"] or harness_of(client[2]) != "codex":
+            continue
+        # A live Unix socket peer must still join this exact client and server.
+        a = sh("lsof", "-nP", "-a", "-p", str(b["client_pid"]), "-U") or ""
+        z = sh("lsof", "-nP", "-a", "-p", str(ancestor[0]), "-U") or ""
+        peers = set(re.findall(r"->(0x[0-9a-f]+)", a))
+        devices = set(re.findall(r"\bunix\s+(0x[0-9a-f]+)", z))
+        if peers & devices:
+            return b["client_pid"], client[1], "codex"
+    return None
+
+
+def environment(override=None):
+    """Identify the current harness, its config directory and an account fingerprint.
+
+    The fingerprint is a truncated hash of the signed-in account id, so the
+    register can tell when a different account is signed in under the same
+    directory. The account id and email are never stored or printed.
+    """
+    anc = harness_ancestor(os.getppid())
+    server_anc = anc
+    anc = verified_codex_client(anc, os.environ.get("CODEX_THREAD_ID")) or anc
+    detected = anc[2] if anc else ("claude-code" if os.environ.get("CLAUDECODE") else
+                                   "codex" if any(k.startswith("CODEX_") for k in os.environ) else "unknown")
+    harness = override or detected
+    account = ""
+    if harness == "claude-code":
+        cfg = os.environ.get("CLAUDE_CONFIG_DIR")
+        config_dir = Path(cfg).expanduser() if cfg else HOME / ".claude"
+        state = (config_dir / ".claude.json") if cfg else HOME / ".claude.json"
+        account = account_id(state)
+    elif harness == "codex":
+        # Codex keeps its account id only inside its credentials file, which this
+        # script does not read; the fingerprint stays "unknown" for Codex.
+        config_dir = Path(os.environ.get("CODEX_HOME", HOME / ".codex")).expanduser()
+    else:
+        config_dir = Path("unknown")
+    return {
+        "harness": harness,
+        "config_dir": tilde(config_dir),
+        "account": fingerprint(account),
+        "pid": anc[0] if anc else None,
+        "pid_started": anc[1] if anc else None,
+        "harness_overridden": bool(override and override != detected),
+        "server_pid": server_anc[0] if server_anc and server_anc != anc else None,
+        "thread_id": os.environ.get("CODEX_THREAD_ID") if harness == "codex" else None,
+    }
+
+
+def load(path, default=None):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def save(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f"{path.suffix}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    os.replace(tmp, path)
+
+
+@contextlib.contextmanager
+def locked(path, wait=10.0):
+    """Serialise read-modify-write of a shared file between processes (sessions and their
+    sub-agents each run this script as their own process). The lock is a file created
+    exclusively next to the target; one left by a killed process is broken after 30 s."""
+    lock = Path(f"{path}.lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            os.write(fd, f"{os.getpid()}\n".encode())
+            os.close(fd)
+            break
+        except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime > 30:
+                    lock.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                continue
+            if time.monotonic() > deadline:
+                sys.exit(f"busy: {lock} is held by another process; try again")
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def same_process(a, b):
+    """Two identity records describe the same process: pid and start time both match."""
+    a, b = a or {}, b or {}
+    return bool(a.get("pid")) and a.get("pid") == b.get("pid") and a.get("pid_started") == b.get("pid_started") and a.get("thread_id") == b.get("thread_id")
+
+
+def owner_of(env):
+    return {k: env.get(k) for k in ("harness", "config_dir", "account", "pid", "pid_started", "thread_id")}
+
+
+def register_entry(env):
+    for e in load(REGISTER, {"environments": []})["environments"]:
+        if (e["harness"], e["config_dir"]) == (env["harness"], env["config_dir"]):
+            return e
+    return None
+
+
+def authorisation(env):
+    """authorised | authorised-unverifiable | account-changed | not-registered."""
+    e = register_entry(env)
+    if not e:
+        return "not-registered", None
+    known_then, known_now = e.get("account", "unknown") != "unknown", env["account"] != "unknown"
+    if known_then and known_now:
+        return ("authorised" if e["account"] == env["account"] else "account-changed"), e
+    if known_then and not known_now:
+        return "account-changed", e          # it was verifiable when recorded and is not now: ask again
+    return "authorised-unverifiable", e      # recorded without an account id (always the case for Codex)
+
+
+def project_dir(path):
+    """A film project root: an existing folder holding a .prproj or a CLAUDE.md. Never a footage folder."""
+    p = Path(path).resolve()
+    if not p.is_dir():
+        sys.exit(f"not a folder: {p}")
+    if "footage" in p.name.lower() or not (list(p.glob("*.prproj")) or (p / "CLAUDE.md").exists()):
+        sys.exit(f"not a film project root (no .prproj or CLAUDE.md, or a footage folder): {p}")
+    return p
+
+
+def alive(holder):
+    """True unless the holder is positively gone. Anything unreadable counts as alive (fail closed)."""
+    pid = (holder or {}).get("pid")
+    if not pid:
+        return False
+    if not exists(pid):
+        return False
+    info = proc(pid)
+    if not info:
+        return True                          # the pid exists but ps would not describe it
+    return info[1] == holder.get("pid_started")
+
+
+def gone(holder):
+    """Why a recorded process is confirmed gone, or None if it is alive or that cannot be told.
+    Only a positive answer counts: no pid recorded or ps refused means 'cannot tell'."""
+    pid, started = (holder or {}).get("pid"), (holder or {}).get("pid_started")
+    if not pid or not started:
+        return None
+    if not exists(pid):
+        return f"pid {pid} no longer exists"
+    info = proc(pid)
+    if not info:
+        return None
+    if info[1] != started:
+        return f"pid {pid} now belongs to another process (started {info[1]}, recorded {started})"
+    return None
+
+
+def describe(holder):
+    h = holder or {}
+    return f"{h.get('harness')} · {h.get('config_dir')} · pid {h.get('pid')}"
+
+
+def lease_path(project):
+    return Path(project) / ".film-editor" / "lease.json"
+
+
+def lease_state(path, env):
+    """(state, lease) where state is free | mine | held | stale."""
+    lease = load(path)
+    if not lease:
+        return "free", None
+    holder = lease.get("holder", {})
+    if alive(holder):
+        return ("mine" if env["pid"] and holder.get("pid") == env["pid"] else "held"), lease
+    return "stale", lease
+
+
+def log_event(project, event):
+    path = Path(project) / ".film-editor" / "handoffs.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as f:
+        f.write(json.dumps({"at": now(), **event}) + "\n")
+
+
+def events(project):
+    path = Path(project) / ".film-editor" / "handoffs.jsonl"
+    out = []
+    try:
+        for line in path.read_text().splitlines():
+            if line.strip():
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    return out
+
+
+def given(value):
+    """A handoff field that names something, or None for 'none' / empty."""
+    v = (value or "").strip()
+    return None if v.lower() in ("", "none") else v
+
+
+def leftovers(project):
+    """Everything handoffs have left running since the last outstanding-cleared, or None:
+    {"continuations": [{text, at, from}], "agents": [{text, at, from, old_format}]}.
+
+    Handoff records of format 3 and later accumulate. A later handoff, whoever makes it and
+    whatever it says, never replaces an earlier one's items (verification N1, 2026-11-26). Only
+    two events remove them: outstanding-cleared (claim --outstanding-cleared, after the director
+    confirms) removes everything; agents-cleared (written by a claim that found every outgoing
+    process gone) removes the agents.
+    Records written before format 3 are read as they always were, so existing logs keep their
+    meaning: the latest of them replaces the earlier ones (format 3 records never replace them).
+    The oldest records (before 2026-11-26 afternoon) have no "format" field; their single agents
+    string is read the same way: in-process, cleared once the outgoing pid is gone."""
+    conts, agents = [], []          # from format 3 handoffs: they accumulate
+    legacy = None                   # from the latest handoff written before format 3
+    for ev in events(project):
+        kind = ev.get("event")
+        if kind == "handoff":
+            frm = ev.get("from") or {}
+            c, g = given(ev.get("continuations")), given(ev.get("agents"))
+            cs = [{"text": c, "at": ev.get("at"), "from": frm}] if c else []
+            gs = [{"text": g, "at": ev.get("at"), "from": frm, "old_format": "format" not in ev}] if g else []
+            fmt = ev.get("format")
+            if isinstance(fmt, int) and fmt >= HANDOFF_FORMAT:
+                conts += cs
+                agents += gs
+            else:
+                legacy = {"continuations": cs, "agents": gs}
+        elif kind == "outstanding-cleared":
+            conts, agents, legacy = [], [], None
+        elif kind == "agents-cleared":
+            agents = []
+            if legacy:
+                legacy["agents"] = []
+    if legacy:
+        conts, agents = legacy["continuations"] + conts, legacy["agents"] + agents
+    return {"continuations": conts, "agents": agents} if conts or agents else None
+
+
+def assess_leftovers(left):
+    """(blocking items, auto-clear reason or None, explanation of the auto-clear or None).
+    The agents auto-clear only when every recorded outgoing process is confirmed gone."""
+    if not left:
+        return [], None, None
+    blocking, reasons, texts = [], [], []
+    for c in left["continuations"]:
+        blocking.append(f"continuations: {c['text']}")
+    for g in left["agents"]:
+        why = gone(g["from"])
+        if why:
+            reasons.append(why)
+            texts.append(f"in-process agents left by the handoff of {g['at']} ({g['text']}) are treated as stopped: "
+                         f"the outgoing session's process is gone ({why}), and sub-agents end with it"
+                         + (". This is an older handoff record with a single agents field, read as in-process" if g["old_format"] else ""))
+        else:
+            blocking.append(f"agents: {g['text']} (inside {describe(g['from'])}, which is still running "
+                            "or cannot be checked; they end when it exits)")
+    return blocking, ("; ".join(reasons) or None), ("; ".join(texts) or None)
+
+
+def read_index():
+    """The machine index OUTSTANDING as (index, None), or (None, reason) if the file exists but
+    cannot be read. It holds "projects" (project -> continuations recorded at handoff) and
+    "known" (every project claimed or handed off on this machine by this script)."""
+    if not OUTSTANDING.exists():
+        return {"projects": {}, "known": []}, None
+    idx = load(OUTSTANDING)
+    if not (isinstance(idx, dict) and isinstance(idx.get("projects", {}), dict)
+            and isinstance(idx.get("known", []), list)):
+        return None, f"the machine index {OUTSTANDING} cannot be read"
+    idx.setdefault("projects", {})
+    idx.setdefault("known", [])
+    return idx, None
+
+
+def outstanding_elsewhere(project, prune=False):
+    """Continuations still outstanding in other projects on this machine: [(project, text)].
+
+    The Premiere lease is machine-wide, so a continuation left in any project may touch Premiere
+    (verification N2). The script cannot tell from the text whether it does, so every one counts.
+    Candidates: the projects in the machine index OUTSTANDING (with continuations recorded at
+    handoff, or known from an earlier claim or handoff) and the project named in the current
+    Premiere lease. Each project's own log is the truth: an entry whose log shows it cleared is
+    dropped from the index when prune is set. Fail closed: an unreadable index, or a project with
+    recorded continuations whose log cannot be read, blocks."""
+    idx, err = read_index()
+    if err:
+        return [("machine index", f"{err}; check every project's .film-editor/handoffs.jsonl, then repair or remove the file")]
+    candidates = {p: list(items or []) for p, items in idx["projects"].items()}
+    for p in idx["known"]:
+        candidates.setdefault(p, [])
+    pl = load(PREMIERE_LEASE)
+    if isinstance(pl, dict) and pl.get("project"):
+        candidates.setdefault(pl["project"], [])
+    found, stale = [], []
+    for p, items in candidates.items():
+        if p == str(project):
+            continue
+        if (Path(p) / ".film-editor").is_dir():
+            conts = (leftovers(p) or {}).get("continuations") or []
+            found += [(p, c["text"]) for c in conts]
+            if not conts and p in idx["projects"]:
+                stale.append(p)
+        elif items:
+            found += [(p, f"{i.get('continuations')} (recorded {i.get('at')}; its log cannot be read, "
+                          "so remove the entry from outstanding.json once the director confirms)") for i in items]
+    if prune and stale:
+        with locked(OUTSTANDING):
+            idx, err = read_index()
+            if not err:
+                for p in stale:
+                    idx["projects"].pop(p, None)
+                save(OUTSTANDING, idx)
+    return found
+
+
+def index_outstanding(project, record=None, clear=False):
+    """Record a project in the machine index: as known, plus a handoff's continuations (record),
+    or with its continuations cleared (clear). An unreadable index is left as it is (it blocks
+    Premiere claims until repaired) rather than overwritten."""
+    with locked(OUTSTANDING):
+        idx, err = read_index()
+        if err:
+            print(f"warning: {err}; not updated. Premiere claims stay blocked until it is repaired.")
+            return
+        key, changed = str(project), False
+        if key not in idx["known"]:
+            idx["known"].append(key)
+            changed = True
+        if clear and key in idx["projects"]:
+            idx["projects"].pop(key)
+            changed = True
+        if record:
+            idx["projects"].setdefault(key, []).append(record)
+            changed = True
+        if changed:
+            save(OUTSTANDING, idx)
+
+
+def gen_file(path):
+    return Path(f"{path}.generation")
+
+
+def next_generation(path, lease, project):
+    """One more than any generation recorded for this lease: its counter file, the lease
+    itself, and the project's log (the counter file survives releases; the log covers a
+    deleted counter)."""
+    try:
+        g = int(gen_file(path).read_text().strip() or 0)
+    except (OSError, ValueError):
+        g = 0
+    g = max(g, int((lease or {}).get("generation") or 0))
+    for ev in events(project):
+        if ev.get("lease") == path.name and isinstance(ev.get("generation"), int):
+            g = max(g, ev["generation"])
+    return g + 1
+
+
+def my_last_claim(project, env, name):
+    """The claim event this very process last made for the lease `name`, unless it gave the lease
+    up since (release or handoff). None if it holds no claim on record."""
+    last = None
+    for ev in events(project):
+        who = ev.get("by") or ev.get("from")
+        if not same_process(who, env):
+            continue
+        if ev.get("event") == "claim" and ev.get("lease") == name:
+            last = ev
+        elif ev.get("event") == "handoff" or (ev.get("event") == "release" and ev.get("lease") == name):
+            last = None
+    return last
+
+
+def lost(path, env, project, generation=None):
+    """A sentence saying this session has lost the lease, or None. The session counts as a
+    former holder if the log shows this process claimed it and never gave it up, or if it
+    says which generation it last held (--generation, for a resumed session in a new process)."""
+    state, lease = lease_state(path, env)
+    current = (lease or {}).get("generation")
+    if state == "mine":
+        if generation is not None and current is not None and current != generation:
+            return f"you hold the {path.name} at generation {current}, not {generation}: re-read the project state before writing"
+        return None
+    mine = my_last_claim(project, env, path.name) if env.get("pid") else None
+    held = generation if generation is not None else (mine.get("generation", "unrecorded") if mine else None)
+    if held is None:
+        return None
+    if state in ("held", "stale"):
+        h = lease["holder"]
+        to = f"{describe(h)} (generation {current if current is not None else 'unrecorded'}, claimed {lease.get('claimed_at')})"
+        return f"you have lost the {path.name} to {to}; you held generation {held}"
+    return f"you have lost the {path.name}: you held generation {held}, and it has since been taken and released (now free)"
+
+
+def other_sessions(project, env):
+    """Live Claude Code or Codex processes whose working directory is inside the project.
+    None means processes could not be inspected (for example inside a command sandbox)."""
+    root = str(Path(project).resolve())
+    listing = sh("ps", "-axo", "pid=,command=")
+    if not listing:
+        return None
+    found = []
+    for line in listing.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        h = harness_of(command.strip())
+        if not h or not pid.isdigit() or int(pid) in (env["pid"], env.get("server_pid")):
+            continue
+        cwd = ""
+        for l in (sh("lsof", "-a", "-p", pid, "-d", "cwd", "-Fn") or "").splitlines():
+            if l.startswith("n"):
+                cwd = l[1:]
+        if cwd == root or cwd.startswith(root + "/"):
+            found.append({"pid": int(pid), "harness": h, "cwd": cwd})
+    return found
+
+
+def port_owner(env):
+    """Who listens on the connector port: none | mine | other | unknown."""
+    out = sh("lsof", "-nP", f"-iTCP:{PORT}", "-sTCP:LISTEN", "-Fp")
+    if out is None:
+        return {"state": "unknown"}
+    pid = None
+    for l in out.splitlines():
+        if l.startswith("p"):
+            pid = int(l[1:])
+    if pid is None:
+        return {"state": "none"}
+    anc = harness_ancestor(pid)
+    owner = {"pid": pid, "harness_pid": anc[0] if anc else None, "harness": anc[2] if anc else "none (runner or orphan)"}
+    owner["state"] = "mine" if anc and anc[0] in (env["pid"], env.get("server_pid")) else "other"
+    return owner
+
+
+def scheduled_jobs(project):
+    """Cron lines and LaunchAgents that mention the project or the skill."""
+    needles = [str(Path(project).resolve()), "film-editor"]
+    hits = [f"crontab: {l.strip()}" for l in (sh("crontab", "-l") or "").splitlines()
+            if not l.strip().startswith("#") and any(n in l for n in needles)]
+    agents = HOME / "Library" / "LaunchAgents"
+    if agents.is_dir():
+        for p in sorted(agents.glob("*.plist")):
+            try:
+                if any(n in p.read_text(errors="ignore") for n in needles):
+                    hits.append(f"LaunchAgent: {p.name}")
+            except OSError:
+                pass
+    return hits
+
+
+def denied_tools():
+    """The canonical list: the ten connector tools no session may call."""
+    rules = json.loads((SKILL / "assets" / "harness" / "claude-settings.json").read_text())["permissions"]["deny"]
+    return sorted(r.split("__")[-1] for r in rules)
+
+
+def deny_rules(env, project):
+    """Where the deny list is configured for this environment: a description, or None if it is missing.
+    This checks configuration files only; it cannot prove the harness has loaded them."""
+    want = set(denied_tools())
+    try:
+        if env["harness"] == "claude-code":
+            for where, f in (("project .claude/settings.json", Path(project) / ".claude" / "settings.json"),
+                             ("user settings.json", Path(env["config_dir"].replace("~", str(HOME))) / "settings.json")):
+                rules = (load(f, {}) or {}).get("permissions", {}).get("deny", [])
+                if want <= {r.split("__")[-1] for r in rules if r.startswith(f"mcp__{SERVER}__")}:
+                    return where
+        elif env["harness"] == "codex":
+            for where, f in (("project .codex/config.toml", Path(project) / ".codex" / "config.toml"),
+                             ("user config.toml", Path(env["config_dir"].replace("~", str(HOME))) / "config.toml")):
+                if f.exists():
+                    cfg = tomllib.loads(f.read_text())
+                    if want <= set(cfg.get("mcp_servers", {}).get(SERVER, {}).get("disabled_tools", [])):
+                        return where
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def cmd_status(a):
+    env = environment(a.harness)
+    auth, entry = authorisation(env)
+    project = project_dir(a.project)
+    blockers, notes = [], []
+
+    print(f"environment : {env['harness']} · {env['config_dir']} · account {env['account']}"
+          + (" · HARNESS OVERRIDDEN ON THE COMMAND LINE" if env["harness_overridden"] else ""))
+    if REGISTER != HOME / ".film-editor" / "environments.json":
+        print(f"register    : {REGISTER} (not the default)")
+    standing = " — standing authorisation, do not ask again" if auth == "authorised" else ""
+    print(f"authorised  : {auth}{standing}" + (f" ({entry['label']}, {entry['authorised_on']}; scope: {entry.get('scope', 'not recorded')}; "
+                                               f"basis: {entry.get('basis', 'not recorded')})" if entry else ""))
+    if auth == "not-registered":
+        blockers.append("this environment is not in the register: ask the director, then record their answer with `authorise`")
+    elif auth == "account-changed":
+        blockers.append("the account signed in here is not the one recorded, or can no longer be read: ask the director")
+    elif auth == "authorised-unverifiable":
+        notes.append("the account behind this environment cannot be checked (no account id was readable); "
+                     "if the director has changed the login here, ask them again")
+    if not env["pid"]:
+        blockers.append("the harness process that owns this shell was not found, so leases cannot be taken or checked")
+
+    for name, path in (("project lease", lease_path(project)), ("premiere lease", PREMIERE_LEASE)):
+        state, lease = lease_state(path, env)
+        h = (lease or {}).get("holder", {})
+        who = (f"{h.get('harness')} · {h.get('config_dir')} · pid {h.get('pid')} since {lease.get('claimed_at')}"
+               f" · generation {lease.get('generation', 'unrecorded')}") if lease else ""
+        extra = f" for {lease.get('project')}" if lease and name == "premiere lease" else ""
+        print(f"{name:<12}: {state}" + (f" — {who}{extra}" if who else ""))
+        loss = lost(path, env, project, a.generation if name == "project lease" else None)
+        if loss:
+            print(f"LOST LEASE  : {loss}")
+            blockers.append(f"{loss}. Stop writing; re-read the project state, tell the director, and claim again only if they agree")
+            continue
+        if state == "held":
+            blockers.append(f"{name} is held by a live session ({who}); work read-only or have the director close it")
+        if state == "stale":
+            notes.append(f"{name} was left by a session that is gone without a handoff (unclean stop, e.g. a usage limit). "
+                         "`claim` takes it over and logs that; check that environment for scheduled continuations first")
+
+    port = port_owner(env)
+    print(f"port {PORT}   : {port['state']}" + (f" — pid {port['pid']}, {port['harness']}" if port["state"] in ("mine", "other") else ""))
+    if port["state"] == "other":
+        blockers.append(f"connector port {PORT} belongs to another session (pid {port['pid']}); do not start a second server and do not kill it")
+
+    others = other_sessions(project, env)
+    if others is None or port["state"] == "unknown":
+        print("other live sessions in this project: cannot be inspected from here")
+        blockers.append("processes cannot be inspected (a command sandbox?), so other live sessions cannot be ruled out: "
+                        "ask the director before editing Premiere")
+        others = []
+    else:
+        print(f"other live sessions in this project: {len(others)} (found by working directory only)")
+    for o in others:
+        print(f"  pid {o['pid']} {o['harness']} in {o['cwd']}")
+        blockers.append(f"another {o['harness']} session (pid {o['pid']}) is open in this project; it may continue on its own")
+
+    jobs = scheduled_jobs(project)
+    print(f"scheduled jobs mentioning this project or the skill: {len(jobs)}")
+    for j in jobs:
+        print(f"  {j}")
+        blockers.append(f"scheduled job could resume work unattended: {j}")
+
+    blocking, _, auto_text = assess_leftovers(leftovers(project))
+    for item in blocking:
+        blockers.append(f"a handoff left this running: {item}. Ask the director; when it is stopped, claim with --outstanding-cleared")
+    if auto_text:
+        notes.append(f"{auto_text}. `claim` clears them without --outstanding-cleared and logs it")
+    for p, text in outstanding_elsewhere(project):
+        notes.append(f"`claim --premiere` is blocked here too: a handoff in {p} left continuations running ({text}). "
+                     "Once the director confirms they stopped, claim that project with --outstanding-cleared")
+
+    tasks = task_views(project, env)
+    if tasks:
+        counts = {}
+        for t, view, _ in tasks:
+            counts[view] = counts.get(view, 0) + 1
+        print("tasks       : " + ", ".join(f"{n} {v}" for v, n in counts.items()))
+        for t, view, why in tasks:
+            if view != "done":
+                print(f"  {t['id']}: {view}" + (f" ({why})" if why else "") + f" — owner {describe(t.get('owner'))}"
+                      + (f"; files: {', '.join(t.get('files') or []) or 'none listed'}") + (f"; note: {t['note']}" if t.get("note") else ""))
+        reclaimable = [t["id"] for t, view, _ in tasks if view == "abandoned — reclaimable"]
+        if reclaimable:
+            notes.append("abandoned tasks can be taken over with `task reclaim --id <id>` after checking their files: " + ", ".join(reclaimable))
+
+    deny = deny_rules(env, project)
+    print(f"deny list   : {'configured in ' + deny if deny else 'NOT CONFIGURED for this environment'}"
+          " (the server itself removes 4 of the 10 tools)")
+    if not deny:
+        blockers.append("the six client-side denied connector tools are not configured here: run `link` in the project "
+                        "(or have the director add them to this profile) before any Premiere work")
+    links = check_links(project)
+    print("adapters    : " + ("all present" if all(ok for _, ok, _ in links) else
+                              "missing or different: " + ", ".join(n for n, ok, _ in links if not ok) + " (run `link`)"))
+    try:  # storage tier (informational; references/storage.md). Never blocks the lease result.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import storage as _st
+        _d = _st.disk(project)
+        _t = _st.tiers(_d["total_gb"])
+        _tier = _st.tier_of(_d["free_gb"], _t)
+        print(f"storage     : {_tier} — {_d['free_gb']:.1f} GB free of {_d['total_gb']:.0f} GB ({_st.ACTIONS[_tier]})")
+        if _tier in ("housekeeping", "critical"):
+            notes.append(f"storage tier {_tier}: run `storage.py plan --project <root>` (references/storage.md)"
+                         + ("; start no large renders, exports or imports" if _tier == "critical" else ""))
+    except Exception as _e:
+        print(f"storage     : unavailable ({_e.__class__.__name__})")
+    for n in notes:
+        print(f"NOTE: {n}")
+    for b in blockers:
+        print(f"BLOCKED: {b}")
+    print("result      : " + ("blocked" if blockers else "clear"))
+    return 2 if blockers else 0
+
+
+def cmd_authorise(a):
+    env = environment(a.harness)
+    if env["harness"] == "unknown":
+        print("cannot identify the harness; pass --harness claude-code or --harness codex")
+        return 1
+    if len(a.basis.strip()) < 8:
+        print("--basis must quote what the director said, in their words")
+        return 1
+    reg = load(REGISTER, {"environments": []})
+    auth, old = authorisation(env)
+    if auth in ("authorised", "authorised-unverifiable") and old.get("scope") == a.scope:
+        print(f"already authorised: {old['label']} since {old['authorised_on']} (scope: {old['scope']}). "
+              "Standing authorisation; nothing changed.")
+        return 0
+    reg["environments"] = [e for e in reg["environments"]
+                           if (e["harness"], e["config_dir"]) != (env["harness"], env["config_dir"])]
+    replaced = {k: old.get(k) for k in ("label", "account", "authorised_on", "basis", "scope")} if old else None
+    reg["environments"].append({
+        "label": a.label, "harness": env["harness"], "config_dir": env["config_dir"],
+        "account": env["account"], "authorised_on": dt.date.today().isoformat(),
+        "basis": a.basis.strip(), "scope": a.scope,
+        "recorded_by": f"{env['harness']} session (pid {env['pid']})" if env["pid"] else "a terminal, outside any agent session",
+        "harness_overridden": env["harness_overridden"],
+        **({"replaces": replaced} if replaced else {}),
+    })
+    save(REGISTER, reg)
+    print(f"recorded: {a.label} ({env['harness']} · {env['config_dir']} · account {env['account']}), scope: {a.scope}")
+    print("This is a record for the director to audit, not proof. He can make the entry himself from a terminal.")
+    return 0
+
+
+def require_authorised(env):
+    auth, _ = authorisation(env)
+    if auth not in ("authorised", "authorised-unverifiable"):
+        print(f"BLOCKED: environment is {auth}. Ask the director; record their answer with `session.py authorise --label ... --basis ...`.")
+        return False
+    if not env["pid"]:
+        print("BLOCKED: could not find the harness process that owns this shell; leases need it.")
+        return False
+    return True
+
+
+def claim_one(path, env, project, note):
+    """Take a lease and return its generation, or None if blocked. The check and the write happen
+    under one lock, so two simultaneous claims cannot both win. A renewal by the holder keeps
+    the generation; a fresh claim or a takeover gets the next one."""
+    with locked(path):
+        state, lease = lease_state(path, env)
+        if state == "held":
+            h = lease["holder"]
+            print(f"BLOCKED: {path.name} is held by {h.get('harness')} · {h.get('config_dir')} (pid {h.get('pid')}).")
+            return None
+        if state == "mine" and lease.get("generation"):
+            gen = lease["generation"]
+        else:
+            gen = next_generation(path, lease, project)
+        body = {"holder": env, "project": str(project), "claimed_at": now(), "note": note, "generation": gen}
+        if state == "stale":
+            why = gone(lease.get("holder")) or "holder not alive"
+            log_event(project, {"event": "takeover-stale", "lease": path.name, "from": lease.get("holder"), "to": env,
+                                "reason": why, "from_generation": lease.get("generation"), "generation": gen})
+            print(f"note: took over a stale {path.name} (previous holder gone without a handoff: {why}).")
+        save(gen_file(path), gen)
+        save(path, body)
+        log_event(project, {"event": "claim", "lease": path.name, "by": env, "note": note, "generation": gen})
+    return gen
+
+
+def cmd_claim(a):
+    env = environment(a.harness)
+    project = project_dir(a.project)
+    if not require_authorised(env):
+        return 2
+    others = other_sessions(project, env)
+    if others:
+        print("BLOCKED: another session is open in this project: " + ", ".join(f"pid {o['pid']} ({o['harness']})" for o in others))
+        return 2
+    left = leftovers(project)
+    blocking, auto, auto_text = assess_leftovers(left)
+    if blocking and not a.outstanding_cleared:
+        print("BLOCKED: handoffs left work running: " + "; ".join(blocking)
+              + ". Ask the director; once it is stopped, claim again with --outstanding-cleared.")
+        return 2
+    if a.premiere:
+        # Premiere first: if it is busy or unsafe, nothing has been claimed yet.
+        elsewhere = outstanding_elsewhere(project, prune=True)
+        if elsewhere:
+            print("BLOCKED: continuations left by a handoff in another project may still drive Premiere: "
+                  + "; ".join(f"{p}: {t}" for p, t in elsewhere)
+                  + ". Ask the director; once they are stopped, claim that project with --outstanding-cleared.")
+            return 2
+        if others is None:
+            print("BLOCKED: processes cannot be inspected from here, so another editor cannot be ruled out. Ask the director.")
+            return 2
+        if not deny_rules(env, project):
+            print("BLOCKED: the denied connector tools are not configured for this environment. Run `link` in the project first.")
+            return 2
+        state, _ = lease_state(PREMIERE_LEASE, env)
+        if state == "held" or port_owner(env)["state"] in ("other", "unknown"):
+            print("BLOCKED: Premiere is in use by another session (lease or port 8095), or the port cannot be checked. Only one session may edit.")
+            return 2
+    gen = claim_one(lease_path(project), env, project, a.note)
+    if gen is None:
+        return 2
+    if blocking:
+        log_event(project, {"event": "outstanding-cleared", "by": env, "items": blocking
+                            + [f"agents: {g['text']}" for g in left["agents"] if gone(g["from"])]})
+    elif auto:
+        ats = [g["at"] for g in left["agents"]]
+        log_event(project, {"event": "agents-cleared", "by": env, "items": [f"agents: {g['text']}" for g in left["agents"]],
+                            "reason": f"outgoing process gone: {auto}", "handoff_at": ats[0] if len(ats) == 1 else ats,
+                            "old_format": any(g["old_format"] for g in left["agents"])})
+        print(f"note: {auto_text}. Logged as agents-cleared.")
+    index_outstanding(project, clear=bool(blocking))       # known to the machine index; its continuations cleared
+    pgen = None
+    if a.premiere:
+        pgen = claim_one(PREMIERE_LEASE, env, project, a.note)
+        if pgen is None:
+            return 2
+    print(f"claimed: project (generation {gen})" + (f" + premiere (generation {pgen})" if pgen else "")
+          + f" for {env['harness']} · {env['config_dir']}")
+    print(f"After any pause (usage limit, wake-up, resumed conversation) run "
+          f"`session.py check --project \"{project}\"{' --premiere' if pgen else ''} --generation {gen}` before writing.")
+    return 0
+
+
+def release_one(path, env, project):
+    """Give up a lease this session holds. Never removes a lease held, or left, by another session."""
+    with locked(path):
+        state, lease = lease_state(path, env)
+        if state == "mine":
+            path.unlink(missing_ok=True)
+            log_event(project, {"event": "release", "lease": path.name, "by": env, "generation": lease.get("generation")})
+    return state
+
+
+def cmd_release(a):
+    env = environment(a.harness)
+    project = project_dir(a.project)
+    results = []
+    pl = load(PREMIERE_LEASE)
+    if pl and pl.get("project") != str(project):
+        if a.premiere:
+            print(f"the Premiere lease belongs to another project ({pl.get('project')}); nothing released")
+            return 2
+    elif pl:
+        results.append(("premiere lease", release_one(PREMIERE_LEASE, env, project)))
+    if not a.premiere:
+        results.append(("project lease", release_one(lease_path(project), env, project)))
+    for name, state in results:
+        print(f"{name}: " + {"mine": "released", "free": "was not held", "held": "BLOCKED: held by another live session",
+                             "stale": "left in place: it belongs to a session that is gone; `claim` takes it over"}[state])
+    return 2 if any(s == "held" for _, s in results) else 0
+
+
+def cmd_handoff(a):
+    env = environment(a.harness)
+    project = project_dir(a.project)
+    left = [f"{k}: {v}" for k, v in (("continuations", a.continuations), ("agents", a.agents)) if given(v)]
+    if left and not a.acknowledge:
+        print("BLOCKED: stop these before handing off, or pass --acknowledge to record them as left running:")
+        for o in left:
+            print(f"  {o}")
+        print("(--agents is for sub-agents inside this session's process: they end when it exits. "
+              "--continuations is for anything that can outlive it: cron, loops, scheduled wake-ups, cloud tasks, other processes.)")
+        return 2
+    state, _ = lease_state(lease_path(project), env)
+    if state == "held":
+        print("BLOCKED: the project lease belongs to another live session; it is not yours to hand off.")
+        return 2
+    earlier = assess_leftovers(leftovers(project))[0]
+    log_event(project, {"event": "handoff", "format": HANDOFF_FORMAT, "from": env, "to": a.to, "continuations": a.continuations,
+                        "agents": a.agents, "note": a.note, "lease_state": state})
+    index_outstanding(project, {"at": now(), "continuations": given(a.continuations), "from": describe(env)}
+                      if given(a.continuations) else None)
+    if state != "mine":
+        print(f"note: you do not hold the project lease (it is {state}); this handoff is recorded as yours only. "
+              "It adds to, and never replaces, what earlier handoffs left running.")
+    if earlier:
+        print("Still outstanding from earlier handoffs (only `claim --outstanding-cleared` clears these): " + "; ".join(earlier))
+    left_tasks = abandon_tasks(project, env, f"left by the handoff to {a.to}")
+    release_one(lease_path(project), env, project)
+    pl = load(PREMIERE_LEASE)
+    if pl and pl.get("project") == str(project):
+        release_one(PREMIERE_LEASE, env, project)
+    print(f"handoff recorded to: {a.to}. Your leases are released. Resume point: editing/state.md (or HANDOFF.md) in the project.")
+    if left_tasks:
+        print("Tasks marked abandoned (the next session can `task reclaim` them once this process has exited): " + ", ".join(left_tasks))
+    if given(a.agents):
+        print("In-process agents: they end when this session exits; the next claim clears them by itself once this process is gone.")
+    if given(a.continuations):
+        print("Continuations: the next session is blocked from claiming until the director confirms they have stopped.")
+    return 0
+
+
+def cmd_check(a):
+    """Cheap fencing check for a session about to write: exit 0 only if it holds the lease(s)."""
+    env = environment(a.harness)
+    project = project_dir(a.project)
+    if not env["pid"]:
+        print("NOT HELD: the harness process that owns this shell was not found, so lease ownership cannot be shown.")
+        return 2
+    rc = 0
+    wanted = [("project lease", lease_path(project), a.generation)]
+    if a.premiere:
+        wanted.append(("premiere lease", PREMIERE_LEASE, None))
+    for name, path, gen in wanted:
+        state, lease = lease_state(path, env)
+        loss = lost(path, env, project, gen)
+        if state == "mine" and not loss and not (name == "premiere lease" and lease.get("project") != str(project)):
+            print(f"ok: you hold the {name} (generation {lease.get('generation', 'unrecorded')})")
+            continue
+        rc = 2
+        if loss:
+            print(f"NOT HELD: {loss}. Do not write.")
+        elif state == "mine":
+            print(f"NOT HELD: the premiere lease is yours but for another project ({lease.get('project')}).")
+        elif lease:
+            print(f"NOT HELD: the {name} is {state}, holder {describe(lease['holder'])}, generation "
+                  f"{lease.get('generation', 'unrecorded')}, since {lease.get('claimed_at')}.")
+        else:
+            print(f"NOT HELD: the {name} is free; claim it before writing.")
+    return rc
+
+
+TASK_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+
+
+def tasks_path(project):
+    return Path(project) / ".film-editor" / "tasks.json"
+
+
+def task_view(t, env):
+    """(label, reason) for a task: done | running | running (yours) | abandoned — reclaimable |
+    abandoned (owner still running) | running (owner cannot be checked)."""
+    status, owner = t.get("status"), t.get("owner") or {}
+    if status == "done":
+        return "done", None
+    if same_process(owner, env):
+        return ("abandoned (yours)" if status == "abandoned" else "running (yours)"), None
+    why = gone(owner)
+    if why:
+        return "abandoned — reclaimable", why
+    if status == "abandoned":
+        return "abandoned (owner still running)", "reclaimable once that process exits"
+    return ("running", None) if alive(owner) else ("running (owner cannot be checked)", None)
+
+
+def task_views(project, env=None):
+    env = env or environment()
+    data = load(tasks_path(project), {"tasks": {}}) or {"tasks": {}}
+    return [(t, *task_view(t, env)) for t in data.get("tasks", {}).values()]
+
+
+def abandon_tasks(project, env, note):
+    """At handoff: mark this process's running tasks as abandoned. Returns their ids."""
+    path = tasks_path(project)
+    if not path.exists():
+        return []
+    with locked(path):
+        data = load(path, {"tasks": {}}) or {"tasks": {}}
+        ids = []
+        for t in data.get("tasks", {}).values():
+            if t.get("status") == "running" and same_process(t.get("owner"), env):
+                t.update(status="abandoned", updated_at=now())
+                t.setdefault("history", []).append({"at": now(), "event": "abandoned", "note": note})
+                ids.append(t["id"])
+        if ids:
+            save(path, data)
+    return ids
+
+
+def cmd_task(a):
+    env = environment(a.harness)
+    project = project_dir(a.project)
+    path = tasks_path(project)
+    if a.action == "list":
+        views = task_views(project, env)
+        if not views:
+            print("no tasks recorded")
+        for t, view, why in views:
+            print(f"{t['id']}: {view}" + (f" ({why})" if why else "") + f" — owner {describe(t.get('owner'))}; "
+                  f"files: {', '.join(t.get('files') or []) or 'none listed'}; updated {t.get('updated_at')}"
+                  + (f"; note: {t['note']}" if t.get("note") else ""))
+        return 0
+    if not a.id or not TASK_ID.fullmatch(a.id):
+        print("--id must be a slug: lower-case letters, digits, '.', '_' or '-', at most 64 characters")
+        return 1
+    if not require_authorised(env):
+        return 2
+    state, _ = lease_state(lease_path(project), env)
+    if state != "mine":
+        print(f"BLOCKED: you do not hold the project lease (it is {state}). Claim it first, or run `check` to see who has it.")
+        return 2
+    me = owner_of(env)
+    with locked(path):
+        data = load(path, {"tasks": {}}) or {"tasks": {}}
+        tasks = data.setdefault("tasks", {})
+        t = tasks.get(a.id)
+        stamp = now()
+        if a.action == "start":
+            if t and t.get("status") != "done" and not same_process(t.get("owner"), env):
+                view, why = task_view(t, env)
+                print(f"BLOCKED: task {a.id} is {view}, owner {describe(t.get('owner'))}"
+                      + (". Use `task reclaim` to take it over." if view == "abandoned — reclaimable" else "."))
+                return 2
+            history = (t or {}).get("history", []) + [{"at": stamp, "event": "start", "by": me}]
+            tasks[a.id] = {"id": a.id, "status": "running", "owner": me, "files": list(dict.fromkeys(a.files or [])),
+                           "note": a.note or "", "started_at": stamp, "updated_at": stamp, "history": history}
+        else:
+            if not t:
+                print(f"no task {a.id}; start it first")
+                return 1
+            if a.action == "reclaim":
+                if same_process(t.get("owner"), env):
+                    print(f"task {a.id} is already yours")
+                    return 0
+                if t.get("status") == "done":
+                    print(f"task {a.id} is done; start it again instead")
+                    return 1
+                why = gone(t.get("owner"))
+                if not why:
+                    print(f"BLOCKED: the owner of {a.id} ({describe(t.get('owner'))}) is still running or cannot be checked.")
+                    return 2
+                t.setdefault("history", []).append({"at": stamp, "event": "reclaim", "from": t.get("owner"), "by": me, "reason": why})
+                t.update(owner=me, status="running", updated_at=stamp)
+                log_event(project, {"event": "task-reclaim", "task": a.id, "from": t["history"][-1]["from"], "by": env,
+                                    "reason": why, "files": t.get("files", [])})
+            elif not same_process(t.get("owner"), env):
+                view, _ = task_view(t, env)
+                print(f"BLOCKED: task {a.id} belongs to {describe(t.get('owner'))} ({view}).")
+                return 2
+            if a.files:
+                t["files"] = list(dict.fromkeys((t.get("files") or []) + a.files))
+            if a.note is not None:
+                t["note"] = a.note
+            if a.action == "done":
+                t["status"] = "done"
+            elif a.action == "update" and t.get("status") == "abandoned":
+                t["status"] = "running"
+            t["updated_at"] = stamp
+            if a.action != "reclaim":
+                t.setdefault("history", []).append({"at": stamp, "event": a.action})
+        save(path, data)
+    t = tasks[a.id]
+    print(f"task {a.id}: {t['status']} — files: {', '.join(t['files']) or 'none listed'}")
+    return 0
+
+
+CONNECTOR = DATA / "connector.json"     # per machine: {"node": ..., "server": ...} for the premiere-connector MCP server
+TEMPLATES = {"mcp.json", "codex-config.toml"}
+
+
+def connector_paths():
+    """(node, server) for the premiere-connector MCP server on this machine, or None if not configured.
+    Environment variables win over FILM_EDITOR_HOME/connector.json."""
+    cfg = load(CONNECTOR, {}) or {}
+    node = os.environ.get("FILM_EDITOR_CONNECTOR_NODE") or cfg.get("node")
+    server = os.environ.get("FILM_EDITOR_CONNECTOR_SERVER") or cfg.get("server")
+    return (str(Path(node).expanduser()), str(Path(server).expanduser())) if node and server else None
+
+
+def rendered(source):
+    """Bytes an adapter should contain: templates get this machine's connector paths filled in.
+    None when a template needs a connector that is not configured."""
+    text = source.read_text()
+    if source.name not in TEMPLATES:
+        return text.encode()
+    paths = connector_paths()
+    if not paths:
+        return None
+    for key, value in zip(("NODE", "SERVER"), paths):
+        text = text.replace('"{{%s}}"' % key, json.dumps(value))   # a JSON string is also a valid TOML basic string
+    return text.encode()
+
+
+def adapters(project):
+    """(name, path in the project, source, kind). Config files are copied (templates rendered first), so a
+    harness that writes project settings cannot change the canonical files; the skill and AGENTS.md are links."""
+    h = SKILL / "assets" / "harness"
+    items = [
+        ("claude skill", project / ".claude" / "skills" / "film-editor", SKILL, "link"),
+        ("claude deny rules", project / ".claude" / "settings.json", h / "claude-settings.json", "copy"),
+        ("claude connector", project / ".mcp.json", h / "mcp.json", "copy"),
+        ("codex connector", project / ".codex" / "config.toml", h / "codex-config.toml", "copy"),
+    ]
+    if (project / "CLAUDE.md").exists():
+        items.append(("codex instructions", project / "AGENTS.md", Path("CLAUDE.md"), "link"))
+    return items
+
+
+def adapter_ok(path, source, kind):
+    if kind == "link":
+        if not path.is_symlink():
+            return False
+        target = Path(os.readlink(path))
+        # the skill may be reached through an install symlink (~/.agents/skills/film-editor -> repo): compare real paths
+        return target == source or (source.is_absolute() and path.resolve() == source.resolve())
+    try:
+        want = rendered(source)
+        return want is not None and path.is_file() and not path.is_symlink() and path.read_bytes() == want
+    except OSError:
+        return False
+
+
+def check_links(project):
+    return [(name, adapter_ok(path, source, kind), path) for name, path, source, kind in adapters(Path(project))]
+
+
+def cmd_link(a):
+    project = project_dir(a.project)
+    rc = 0
+    for name, path, source, kind in adapters(project):
+        rel = path.relative_to(project)
+        if kind == "copy" and rendered(source) is None:
+            print(f"NOT SET  {name}: {rel} needs the premiere-connector paths; run "
+                  "`session.py connector --node PATH --server PATH` (or set FILM_EDITOR_CONNECTOR_NODE/_SERVER)")
+            rc = 3 if rc in (0, 3) else rc
+        elif adapter_ok(path, source, kind):
+            print(f"ok       {name}: {rel}")
+        elif a.check:
+            print(f"missing  {name}: {rel}" if not (path.exists() or path.is_symlink()) else f"differs  {name}: {rel}")
+            rc = 2
+        elif kind == "copy" and path.is_symlink() and Path(os.readlink(path)) == source:
+            path.unlink()                    # an adapter made by an earlier version of this script
+            path.write_bytes(rendered(source))
+            print(f"copied   {name}: {rel} (was a link to the shared file)")
+        elif path.exists() or path.is_symlink():
+            print(f"SKIPPED  {name}: {rel} exists and differs from the adapter; merge it by hand, keeping the deny list")
+            rc = 2
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if kind == "link":
+                path.symlink_to(source)
+            else:
+                path.write_bytes(rendered(source))
+            print(f"{'linked' if kind == 'link' else 'copied':<8} {name}: {rel}")
+    return rc
+
+
+def cmd_connector(a):
+    """Record (or check) where this machine's premiere-connector MCP server lives. Writes only FILM_EDITOR_HOME."""
+    if a.check or not (a.node or a.server):
+        paths = connector_paths()
+        if not paths:
+            print(f"premiere-connector: not configured ({CONNECTOR} missing or incomplete). "
+                  "Premiere work is unavailable until it is; analysis, music and QA scripts still work.")
+            return 3
+        missing = [p for p in paths if not Path(p).is_file()]
+        print(f"premiere-connector: node {paths[0]} · server {paths[1]}"
+              + (f" · MISSING: {', '.join(missing)}" if missing else " · files present"))
+        return 3 if missing else 0
+    if not (a.node and a.server):
+        print("pass both --node and --server")
+        return 2
+    node, server = (Path(p).expanduser().resolve() for p in (a.node, a.server))
+    missing = [str(p) for p in (node, server) if not p.is_file()]
+    if missing:
+        print(f"not recorded: {', '.join(missing)} not found")
+        return 2
+    save(CONNECTOR, {"node": str(node), "server": str(server)})
+    print(f"recorded {CONNECTOR}: node {node} · server {server}. Run `link --project <root>` to (re)write project adapters.")
+    return 0
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--harness", choices=["claude-code", "codex"], help="say which harness this is when detection fails; recorded as an override")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    for name in ("status", "claim", "check", "release", "handoff", "link"):
+        s = sub.add_parser(name)
+        s.add_argument("--project", required=True, help="project root (holds a .prproj or CLAUDE.md)")
+        if name in ("claim", "release", "check"):
+            s.add_argument("--premiere", action="store_true", help="also take, or only give up, the single Premiere editing lease")
+        if name in ("status", "check"):
+            s.add_argument("--generation", type=int, help="the project-lease generation this session last held (printed by claim)")
+        if name == "claim":
+            s.add_argument("--note", default="")
+            s.add_argument("--outstanding-cleared", action="store_true",
+                           help="The director has confirmed that what earlier handoffs left running has stopped")
+        if name == "handoff":
+            s.add_argument("--to", required=True, help="where work continues, e.g. 'codex' or 'claude-code personal'")
+            s.add_argument("--continuations", required=True,
+                           help="'none', or what can outlive this process: cron, loops, scheduled wake-ups, cloud tasks, other processes")
+            s.add_argument("--agents", required=True,
+                           help="'none', or sub-agents inside this session's process (they end when it exits)")
+            s.add_argument("--acknowledge", action="store_true")
+            s.add_argument("--note", default="")
+        if name == "link":
+            s.add_argument("--check", action="store_true")
+    s = sub.add_parser("task", help="lightweight ledger of work in progress, so abandoned work can be found and reclaimed")
+    s.add_argument("action", choices=["start", "update", "done", "list", "reclaim"])
+    s.add_argument("--project", required=True)
+    s.add_argument("--id", help="short slug, e.g. shot-catalogue")
+    s.add_argument("--files", nargs="+", help="files this task writes (added to the list)")
+    s.add_argument("--note", help="what it is doing or where it stopped")
+    s = sub.add_parser("connector", help="record or check where this machine's premiere-connector MCP server lives")
+    s.add_argument("--node", help="path to the node binary that runs the server")
+    s.add_argument("--server", help="path to the server entry point (prmcp: dist/server.js)")
+    s.add_argument("--check", action="store_true")
+    s = sub.add_parser("authorise")
+    s.add_argument("--label", required=True)
+    s.add_argument("--basis", required=True, help="what the director said, quoted, and when")
+    s.add_argument("--scope", default="film-editor work only")
+    a = p.parse_args()
+    return {"status": cmd_status, "authorise": cmd_authorise, "claim": cmd_claim, "check": cmd_check,
+            "release": cmd_release, "handoff": cmd_handoff, "task": cmd_task, "link": cmd_link, "connector": cmd_connector}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

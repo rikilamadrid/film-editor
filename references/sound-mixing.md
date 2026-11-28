@@ -1,0 +1,100 @@
+# Mixing, mastering and audio QA
+
+Engineering for the sound world designed in `references/sound-design.md`. Numbers are starting values, not rules. Comfort beats numbers.
+
+Audio-aware editing (cached source profiles, the focus map, transition engineering, local loudness monitoring, the measure-in-context loop, the pre-delivery gate and learning from the director's listening feedback) is in `references/audio-aware-editing.md`. Read `~/.film-editor/sonic-profile.md` before any mix.
+
+**Honesty rule.** None of us can listen. `audio_qa.py`, ebur128 and spectra describe a file; they do not hear it. Report measurements as measurements, mark perceptual claims as *inferred*, and ask the director to listen on headphones, speakers and a phone.
+
+## 1. The sound identity
+
+Unless `~/.film-editor/sonic-profile.md` says otherwise, aim for **warm, soft, spacious and dynamic** sound: a beautifully produced independent travel documentary, not an aggressively mastered social media advertisement; a quieter, tasteful, emotionally engaging film.
+
+- No loudness spikes, piercing brightness, harsh transients, aggressive effects, loud ambience, distorted sources, scene-to-scene jumps, over-compressed music, rumble, wind or layer build-up.
+- Watch the 2–5 kHz region (harshness) and the top end (sibilance, hiss) per source, not with one blanket EQ.
+- Keep quiet moments, silence and contrast. Do not confuse energy with loudness.
+- Do not over-process. Noise reduction that makes a voice watery, EQ that makes a scene muddy, or compression that makes it lifeless is worse than the original problem.
+
+## 2. Corrective processing per source
+
+Process **local extracts** of each source (never the originals in the footage folder), full length so handles remain, under `<project>/.film-editor/audio-vNN/`. Record every choice per source in `processing-vNN.json` (source, problem, filter chain, reason). Typical ffmpeg tools, all present in the installed ffmpeg 8.1:
+
+| Problem | Starting chain | Notes |
+|---|---|---|
+| Rumble, handling, wind thump | `highpass=f=70` (voices 80–100, ambience 40–70) | Higher only for wind; keep the body of a voice |
+| Steady hiss or noise floor | `afftdn=nr=6:nf=-50` | 6–10 dB at most; more sounds watery |
+| Clicks, crackle | `adeclick` | Check that transients survive |
+| Clipped peaks in a source | `adeclip` | Cannot restore badly clipped audio; prefer another take or keep it low |
+| Harsh 2–5 kHz | `equalizer=f=3500:t=q:w=1.4:g=-3` or `adynamicequalizer` (cuts only when the band is loud) | Per source, by measurement; −2 to −4 dB |
+| Sibilance | `deesser` | Voices only |
+| Spiky transients (cutlery, doors, claps) | clip-gain keyframes on the event, or a gentle `acompressor` (ratio 2–3, fast attack) on that source | Fix the event, not the whole bus |
+| Noise-floor jumps between clips | bed continuity (sound-design §3) and room tone, not a gate | Gates chop ambience |
+
+Speech-to-text and cloud processing are not allowed for personal audio: everything stays local.
+
+## 3. Levels and automation
+
+Starting values for a film mastered near −16 LUFS (shift with the target). They are where to start measuring, not presets: the focus map (`audio-aware-editing.md` §3) decides who leads, and the combined mix is judged in context.
+
+- Voices and personal moments: short-term about −18 to −15 LUFS.
+- Continuous ambience under voices: 10–18 dB below them; alone, about −26 to −20.
+- Music: leads in montages at about −17 to −14 short-term; under location moments 8–12 dB down; under speech 12–18 dB down; absent where the place or the people lead.
+- SFX: below the ambience peaks, except a designed accent.
+
+Automation is gentle curves, never mechanical ducking: start a recession 0.3–0.6 s before the featured sound, recover over 0.5–1.5 s, and re-enter music on a phrase boundary. Use clip gain first, keyframes second, track level last.
+
+## 4. Dynamic range
+
+- Integrated LRA of about 6–12 LU suits a short travel film; much lower sounds flat, much higher loses quiet passages on a phone.
+- Window crest factor: music that stays below about 8 dB while loud reads as over-compressed (`audio_qa.py` flags it).
+- No master bus compression beyond 1–2 dB of gain reduction, no pumping, no maximising.
+
+## 5. Mastering targets and the final step
+
+| Deliverable | Integrated | Accepted | True peak |
+|---|---|---|---|
+| YouTube | **−16.5 LUFS** | −17 to −16 | **≤ −2 dBTP** |
+| Instagram Reel | **−16 LUFS** | −17 to −15 | **≤ −2 dBTP** |
+
+The reference is the director's approved reference mix, recorded in `~/.film-editor/sonic-profile.md` (integrated loudness, LRA, true peak, limiter or not). Platforms turn loud masters down, so extra loudness buys nothing and costs dynamics. YouTube's playback reference (about −14) is widely reported but not published; these masters play a little quieter there, which suits the identity in §1. Keep mixing headroom: the mix peaks around −6 to −3 dBFS before the final gain. Check mono compatibility (`audio_qa.py` reports mono fold-down loss).
+
+**Loudness is the last step and it is a gain change.** Aim the mix itself at the target, so that this step is small. This replaces the earlier practice of pushing gain through a limiter at 0.84.
+
+1. Measure the Premiere master: `audio_qa.py MASTER --platform youtube|reel --out <project>/.film-editor/qa/audio/`.
+2. Gain = target − integrated. If true peak + gain ≤ −2.5 dBTP (0.5 dB margin for AAC), apply gain only while remuxing (video stream copied):
+   `ffmpeg -i MASTER -map 0:v -map 0:a -c:v copy -af "volume=<G>dB" -c:a aac -b:a 320k -ar 48000 FINAL.mp4`
+3. If it would exceed, fix the peaks in the mix first (the problem list gives their times). Only when a few isolated overs of about 1 dB remain, add a **safety** true-peak limiter on 4× oversampled audio:
+   `-af "aresample=192000,volume=<G>dB,alimiter=limit=0.708:attack=1:release=60:level=disabled,aresample=48000"`
+   It must barely touch: if integrated loudness moves by more than 0.2 LU, or the problem list shows more than a handful of limited windows, go back to the mix.
+4. Re-measure the final file with `verify_export.py` and `audio_qa.py`. Never overwrite an export.
+
+## 6. Editable Premiere audio via FCP XML (verified in production)
+
+`scripts/audio_xml.py PLAN.json OUT.xml` writes audio tracks in the structure Premiere itself exports. It was written during a production and imported into Premiere 26.3 with exact results. Reuse or extend it; do not invent another dialect.
+
+- **Stereo as exploded tracks:** each stereo track is two `<track>` elements with `premiereTrackType="Stereo"`, `currentExplodedTrackIndex` 0/1, clipitems with `premiereChannelType="stereo"` and `sourcetrack` 1 and 2, linked to each other. Mono sources use source track 1 on both sides.
+- **Audio Levels keyframes:** linear gain (1.0 = 0 dB, maximum 3.98 = +12 dB); `when` is in clip source frames. They imported at exact times and values.
+- **Constant Power crossfades:** a centred `transitionitem` with effect id `KGAudioTransCrossFade3dB` on butt joins of the same track; both clips need handles.
+- **pproTicks:** always write `pproTicksIn/Out` (254 016 000 000 per second) as well as frames. Frame-only in-points from 24 fps sources import at ×0.8 (seen in production); with ticks **and a clipitem timebase of 30** (the sequence rate), a 24 fps source landed at its exact in-point. A clipitem written with timebase 24 still lands at ×0.8 despite ticks (see `premiere.md`). Odd-rate sources (for example 600/19 fps) need ticks too.
+- **Track names are ignored** by Premiere: keep the intended names (DIA, LOC, AMB, SFX, MUS) in `tracks-vNN.json` and rename after import.
+- **Merging with picture:** add the generated audio `<track>` elements to the `<audio>` section of the picture XML exported from Premiere. Lumetri and Motion survive a Premiere picture XML round trip; SDR Conform does not and must be reapplied.
+- After import, verify clip positions, levels (`get_clip_volume`) and transitions (`get_transitions`) before trusting it.
+
+Build an **offline reference mixdown** from the same plan with ffmpeg (`mix-reference-vNN.wav`) and run `audio_qa.py` on it before anything goes to Premiere.
+
+## 7. Matched-loudness A/B
+
+Never judge a new mix against an old one at different levels: louder always seems better.
+
+- Measurement: `audio_qa.py NEW --compare OLD --platform youtube --sections sections.json` gain-matches both to the target and lists the differences per section (loudness, peaks, crest, band balance).
+- Listening: render both gain-matched with `volume=<G>dB` to the same integrated loudness, and give the director the pair with neutral names.
+- If the edit was retimed, give sections in each file's own time (`--b-offset` for a constant shift) or compare section by section.
+
+## 8. Audio QA gate
+
+Before a film is called finished (see `workflow.md`, stage 10 and 12; the full check table is in `audio-aware-editing.md` §8):
+
+1. `audio_qa.py` on the reference mix (with `--stems` when stems exist) and on the export. Correct technical findings automatically at the source. Fix each judgement finding, or mark it `designed` with its reason.
+2. A matched-loudness A/B against the previous version.
+3. An independent audio reviewer (sound-design §1), who challenges creative decisions as well as compliance and states that it cannot listen.
+4. The director listens. Until they have, the mix is "measured, not heard".

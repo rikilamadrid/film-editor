@@ -1,0 +1,84 @@
+# Independent creative review
+
+Technical QA (`references/delivery-qa.md`) says whether the file is correct. This review says whether the film works. Run it on a rendered export at stage 8 (rough cut), stage 9 (fine cut) and before stage 13, or whenever the director asks for a second opinion.
+
+## Who reviews, and with what
+
+A reviewer that did not make the cut: a fresh sub-agent, or a new session in either harness. The reviewer is read-only: it never touches Premiere or the project files. It writes its own measurements into a folder of its own, `.film-editor/qa/review-vNN-<who>/`, and one review file, `editing/creative-review-vNN.md` (copy `assets/templates/creative-review.md`).
+
+Give the reviewer exactly this, and nothing else:
+
+- the export;
+- the brief, and an extract containing only the chosen treatment (not the alternatives, not the recommendation);
+- a timeline read-out written by the editor: every clip with timeline in and out, source in, track, transitions and audio levels, **including any cuts or fades that are already inside a source clip**;
+- the cut list from that read-out as a plain file of times, for `--cuts-file`;
+- this file.
+
+Do not give it `decisions.md`, the editor's reasoning, or earlier measurement folders. It should react to the film, not to the intentions.
+
+## What the reviewer can actually perceive
+
+State this at the top of every review, because it limits every judgement below it.
+
+| Evidence | How | Allowed when |
+|---|---|---|
+| Measurements of the export | `scripts/reference_fingerprint.py EXPORT .film-editor/qa/review-vNN-<who> --label vNN --review --cuts-file CUTS` (shots, pacing by fifth, quiet moments, loudness, picture changes against the beat) | always |
+| Frames, contact sheet, and text read from them (`--frames --ocr`) | the files written by those options; `INDEX.md` gives each tile's time | only if the director has approved visual review for this project **in this environment** (recorded in `editing/state.md`), or the material is synthetic or licensed. Text read from personal frames is content from those frames and follows the same rule |
+| The edit itself | the timeline read-out | always |
+| Sound | cannot be heard. Loudness, quiet moments and beat positions are measured; everything else is the director's to judge | — |
+| Motion and performance | cannot be watched. Inferred from frames and measurements only | — |
+
+Never write as if you watched or listened. Say "the frames show", "the measurements show", "I cannot assess".
+
+## First, reconcile the shot list
+
+The script's cut detection is approximate: it misses cuts between similar pictures and invents some in fast action. Before using any number:
+
+1. Compare the script's shots with the read-out's clips and with the frames. Build a verified shot table (start, end, length, what it is) and work from that.
+2. Look for what a clip brings with it from its source: a cut inside the clip, a fade that has already started when the clip is cut off, a dissolve. The viewer sees these as part of the film. The report flags some interrupted fades; frames sampled every few tenths of a second around each cut find the rest.
+3. If the music is a short repeating loop, bars and phrases mean nothing, whatever the analysis says. Say so.
+
+## Questions
+
+Answer each with an observation, its evidence and, where possible, a time in seconds. Assess originality, contemporary editorial composition, playfulness, art direction, rhythm and identity through specific moments and their effect. Use technical counts to support observations about timing or readability. Leave judgments about musical impact, comic timing and motion open when the evidence is limited to frames or measurements. "Cannot assess" is a valid answer.
+
+1. **Arc.** Is there a coherent emotional progression: a beginning, a turn, an ending? Does intensity have a shape, or is it flat?
+2. **Opening.** What promise do the first seconds make? Identify the first image, sound and text. Judging from available evidence, do their composition and timing create curiosity, identity and rhythm? What job does any establishing shot, location title or fade perform?
+3. **Holds.** Is each shot held long enough to read, and no longer? List shots under about 0.7 s whose content needs reading, and long shots where nothing develops.
+4. **Pacing.** Where do a hold, pause, surprise or change of density shape attention or humour? In a short study, compare individual shot lengths. Flag stretches whose repeated lengths or predictable joins flatten the intended rhythm.
+5. **Transitions and vocabulary.** Does every transition, move, speed change or composition the viewer sees have a reason (time, memory, chapter, a match, a reveal), including those inherited from source clips? List each one and its apparent reason. Is the vocabulary varied where the film needs variety and plain where a cut is best? Are moves eased (no linear starts and stops) and enlargements within the source's resolution? Flag template-like devices (`editorial-vocabulary.md`, "Restraint").
+6. **Music and picture.** Does music support the edit or drive it? Count the editor's cuts on the beat against all of them; if nearly all are on the grid, say so; if a planned hit misses its accent, say by how much.
+7. **Art direction.** How do framing, photographs, type, graphic movement and colour form a distinctive composition? Identify one choice that belongs to this film. If a graphic feels like a preset, identify a change to hierarchy, framing or timing that would give it a role. Check whether entries and exits finish cleanly.
+8. **Typography.** Do hierarchy, scale and position serve the image and its tone? Check coherence and legibility through size, contrast, time on screen and safe areas for each format.
+9. **Sound design.** From the timeline read-out and measurements: are tracks organised by function, is each place's bed continuous across its cuts, does music enter, recede and leave on phrases, do personal moments lead, does every effect have a job? Run `audio_qa.py EXPORT --compare PREVIOUS` and attach its timestamped problem list. Challenge creative choices as well as compliance. Mark everything perceptual for the director's ears (see "Audio review" below).
+10. **Voice.** Which human gesture, tactile detail, unexpected connection or playful beat gives the film its own point of view? Where does its editorial language feel contemporary and specific? Identify any moment that feels interchangeable with a generic travel montage.
+11. **Ending.** Which action, image, photograph, sound, emotion or callback gives the final moment its meaning? Is it prepared and given room? Does the YouTube cut deliver on the opening’s promise? If a Reel loops, what does the return add? Mark sound and motion judgments that need direct viewing.
+12. **Excess.** Unnecessary shots, effects or repetitions: list candidates to cut, with the reason.
+
+13. **Continuity.** Using `editing/creative-continuity.md` and the previous version's read-out, has any approved element disappeared (a title card, a sequence, a sound moment, a technique)? List each with its old and new time.
+
+Then two more sections: where the film departs from the brief and the chosen treatment, and whether each departure is an improvement; and the limits of the material, meaning what no edit of this footage and this music could achieve.
+
+## Audio review
+
+An independent audio reviewer gets the export, the previous export, the mix plan files (foreground map, sound design, music, processing) and the brief. It writes, in this order:
+
+1. **"I cannot listen."** Everything below is measurement, read-out or inference.
+2. **Timestamped problem list** from `audio_qa.py` on the export, each item marked: confirm (fix), probably designed (ask), or false positive (why).
+3. **Matched-loudness A/B** against the previous version (`--compare`), per section, with what changed and whether the plan says it should have.
+4. **Plan versus result:** places where the export departs from the foreground map, music plan or processing notes (a bed that stops at a cut, a recession that did not happen, an effect without a job).
+5. **Challenges:** creative decisions it would question (music too constant, a personal moment buried, a silence that feels like a dropout, too many accents), with a suggested change.
+6. **For the director's ears:** the few moments that matter most to hear, with times.
+
+## Output
+
+- **Evidence used** (the table above, filled in), and the verified shot table.
+- **What works** — three to five specific things, so they are protected in the next pass.
+- **Observations** — a table: time, observation, evidence, suggested action, and priority (must fix, should try, optional).
+- **Departures from the brief and treatment**, and **limits of the material**.
+- **Questions for the director** — things only the director can settle by watching and listening.
+- **No score.** Do not rate the film out of ten or produce a single number. Artistic quality is not reducible to one, and a score hides the specific notes that matter.
+
+## After the review
+
+The editor reads the review with the director. The director decides which notes to take. Accepted notes go into `editing/review-notes.md` and are applied on a new sequence version; rejected ones are recorded with the reason, so the next review does not raise them again. Notes about the tools or this procedure go to `~/.film-editor/HANDOFF.md`.

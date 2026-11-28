@@ -1,0 +1,18 @@
+__pycache__/
+*.pyc
+.DS_Store
+# never commit film material, project files or analysis output
+*.mp4
+*.mov
+*.m4v
+*.mxf
+*.wav
+*.aif
+*.aiff
+*.mp3
+*.m4a
+*.prproj
+*.prproj.*
+.film-editor/
+editing/
+exports/

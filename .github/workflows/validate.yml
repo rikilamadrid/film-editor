@@ -1,0 +1,45 @@
+name: validate
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  skill:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: film-editor          # the folder name must match the skill name
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Install the official skills-ref validator (pinned)
+        run: |
+          git clone -q https://github.com/agentskills/agentskills.git /tmp/agentskills
+          git -C /tmp/agentskills checkout -q 83021e2be457a9b6679148719c1f6074f0ad975e
+          pip install -q /tmp/agentskills/skills-ref
+      - name: skills-ref validate
+        run: skills-ref validate film-editor
+      - name: Structure, installer, adapters, dependencies, publication scan
+        run: python3 film-editor/tests/test_skill.py
+      - name: Audio scripts
+        run: python3 film-editor/tests/test_audio.py
+      - name: Shell syntax
+        run: sh -n film-editor/install.sh
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

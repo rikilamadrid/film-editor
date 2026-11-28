@@ -1,0 +1,384 @@
+#!/usr/bin/env python3
+"""Structure, safety and installation tests for the film-editor skill. Standard library only.
+
+Runs anywhere (CI included): needs no harness session, no Premiere and no ffmpeg. Every write goes
+to a temporary folder; nothing in the real HOME, FILM_EDITOR_HOME or any project is touched.
+
+    python3 tests/test_skill.py            # all cases
+    python3 tests/test_skill.py -k install # cases whose name contains "install"
+
+Optional, local only: FILM_EDITOR_PRIVATE_DENYLIST=/path/to/words.txt adds one case-insensitive
+term per line (names, places, project titles) to the publication scan. Keep that file out of the repo.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unicodedata
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts"
+CASES = []
+
+
+def case(fn):
+    CASES.append(fn)
+    return fn
+
+
+class Skip(Exception):
+    pass
+
+
+def run(*cmd, env=None, cwd=None):
+    p = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, cwd=cwd,
+                       env={**os.environ, **(env or {})}, timeout=120)
+    return p.returncode, p.stdout + p.stderr
+
+
+def frontmatter():
+    text = (ROOT / "SKILL.md").read_text()
+    assert text.startswith("---\n"), "SKILL.md must start with YAML frontmatter"
+    raw = text.split("---\n", 2)[1]
+    fields, current = {}, None
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        if line.startswith((" ", "\t")):            # nested map (metadata)
+            assert current, f"indented line without a parent key: {line!r}"
+            k, _, v = line.strip().partition(":")
+            fields[current][k.strip()] = v.strip().strip('"')
+            continue
+        k, _, v = line.partition(":")
+        current = k.strip()
+        fields[current] = v.strip().strip('"') if v.strip() else {}
+    return fields, text.split("---\n", 2)[2]
+
+
+# ---------------------------------------------------------------- Agent Skills specification
+
+@case
+def spec_frontmatter_fields_and_limits():
+    """Mirrors the agentskills.io specification and the skills-ref validator's checks."""
+    f, body = frontmatter()
+    allowed = {"name", "description", "license", "allowed-tools", "metadata", "compatibility"}
+    assert set(f) <= allowed, f"fields outside the specification: {set(f) - allowed}"
+    name = unicodedata.normalize("NFKC", f["name"])
+    assert 1 <= len(name) <= 64 and re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name), f"bad name {name!r}"
+    expected_dir = os.environ.get("FILM_EDITOR_EXPECT_DIR", ROOT.name)
+    assert name == expected_dir, f"name {name!r} must match the folder name {expected_dir!r}"
+    assert 1 <= len(f["description"]) <= 1024, f"description is {len(f['description'])} chars"
+    assert len(f.get("compatibility", "x")) <= 500
+    assert isinstance(f.get("metadata", {}), dict)
+    assert len(body.splitlines()) < 500, "keep SKILL.md under 500 lines"
+
+
+@case
+def spec_official_validator_if_installed():
+    exe = shutil.which("skills-ref")
+    if not exe:
+        raise Skip("skills-ref not installed (CI installs it from agentskills/agentskills)")
+    with tempfile.TemporaryDirectory() as t:     # validate a copy named after the skill, wherever the repo is cloned
+        copy = Path(t) / "film-editor"
+        shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".git"))
+        rc, out = run(exe, "validate", copy)
+    assert rc == 0, out
+
+
+# ---------------------------------------------------------------- references and progressive disclosure
+
+PATH_RE = re.compile(r"`((?:references|scripts|assets|tests)/[A-Za-z0-9_./-]+)")
+
+
+@case
+def references_every_cited_skill_path_exists():
+    missing = []
+    for doc in [ROOT / "SKILL.md", *sorted((ROOT / "references").glob("*.md")), ROOT / "README.md"]:
+        if not doc.exists():
+            continue
+        for n, line in enumerate(doc.read_text().splitlines(), 1):
+            for rel in PATH_RE.findall(line):
+                rel = rel.rstrip(".")
+                if "to be added" in line or "*" in rel or "<" in rel:
+                    continue
+                if not (ROOT / rel).exists():
+                    missing.append(f"{doc.relative_to(ROOT)}:{n}: {rel}")
+    assert not missing, "cited but missing:\n  " + "\n  ".join(missing)
+
+
+@case
+def references_all_reachable_from_skill_md():
+    skill = (ROOT / "SKILL.md").read_text()
+    orphans = [p.name for p in (ROOT / "references").glob("*.md") if f"references/{p.name}" not in skill]
+    assert not orphans, f"reference files SKILL.md never routes to: {orphans}"
+
+
+# ---------------------------------------------------------------- scripts
+
+LOCAL = {p.stem for p in SCRIPTS.glob("*.py")}
+
+
+@case
+def scripts_compile_and_import_only_stdlib():
+    bad = []
+    for p in sorted([*SCRIPTS.glob("*.py"), *(ROOT / "tests").glob("*.py")]):
+        compile(p.read_text(), str(p), "exec")
+        for m in re.finditer(r"^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w., ]+))", p.read_text(), re.M):
+            names = [m.group(1)] if m.group(1) else [x.strip().split(" ")[0] for x in m.group(2).split(",")]
+            for name in names:
+                top = name.split(".")[0]
+                if top and top not in sys.stdlib_module_names and top not in LOCAL:
+                    bad.append(f"{p.name}: {top}")
+    assert not bad, f"non-stdlib imports: {bad}"
+
+
+@case
+def scripts_help_runs():
+    for p in sorted(SCRIPTS.glob("*.py")):
+        rc, out = run(sys.executable, p, "--help")
+        assert rc == 0, f"{p.name} --help failed:\n{out[-600:]}"
+
+
+@case
+def swift_scripts_parse():
+    swiftc = shutil.which("swiftc")
+    if not swiftc or sys.platform != "darwin":
+        raise Skip("swiftc on macOS needed")
+    for p in SCRIPTS.glob("*.swift"):
+        rc, out = run(swiftc, "-parse", p)
+        assert rc == 0, f"{p.name}: {out[-600:]}"
+
+
+@case
+def dependency_missing_ffmpeg_is_reported_cleanly():
+    with tempfile.TemporaryDirectory() as t:
+        empty_bin = Path(t) / "bin"
+        empty_bin.mkdir()
+        (Path(t) / "a.mp4").write_bytes(b"")
+        for name in ("verify_export.py", "audio_profile.py", "music_analysis.py", "reference_fingerprint.py"):
+            rc, out = run(sys.executable, SCRIPTS / name, Path(t) / "a.mp4", Path(t) / "o",
+                          env={"PATH": str(empty_bin)})
+            assert rc != 0 and "missing dependency" in out and "Traceback" not in out, f"{name}: {out[-400:]}"
+
+
+# ---------------------------------------------------------------- connector and project adapters
+
+def project(t):
+    p = Path(t) / "My Film"
+    p.mkdir()
+    (p / "CLAUDE.md").write_text("# test film\n")
+    return p
+
+
+def session(*args, home, env=None):
+    return run(sys.executable, SCRIPTS / "session.py", *args,
+               env={"FILM_EDITOR_HOME": str(home), "FILM_EDITOR_CONNECTOR_NODE": "",
+                    "FILM_EDITOR_CONNECTOR_SERVER": "", **(env or {})})
+
+
+@case
+def connector_missing_is_reported_not_guessed():
+    with tempfile.TemporaryDirectory() as t:
+        home = Path(t) / "fe"
+        rc, out = session("connector", "--check", home=home)
+        assert rc == 3 and "not configured" in out, out
+        proj = project(t)
+        rc, out = session("link", "--project", proj, home=home)
+        assert rc == 3 and "NOT SET" in out, out
+        assert not (proj / ".mcp.json").exists() and not (proj / ".codex" / "config.toml").exists()
+        assert (proj / ".claude" / "settings.json").is_file()            # the deny list is written regardless
+        assert (proj / ".claude" / "skills" / "film-editor").resolve() == ROOT
+
+
+@case
+def connector_recorded_and_adapters_rendered():
+    with tempfile.TemporaryDirectory() as t:
+        home, bins = Path(t) / "fe", Path(t) / "tools dir"
+        bins.mkdir()
+        node, server = bins / "node", bins / "server.js"
+        node.write_text(""), server.write_text("")
+        rc, out = session("connector", "--node", node, "--server", server, home=home)
+        assert rc == 0, out
+        rc, out = session("connector", "--check", home=home)
+        assert rc == 0 and "files present" in out, out
+        proj = project(t)
+        rc, out = session("link", "--project", proj, home=home)
+        assert rc == 0, out
+        mcp = json.loads((proj / ".mcp.json").read_text())["mcpServers"]["premiere-connector"]
+        assert mcp["command"] == str(node.resolve()) and mcp["args"] == [str(server.resolve())]
+        codex = tomllib.loads((proj / ".codex" / "config.toml").read_text())["mcp_servers"]["premiere-connector"]
+        assert codex["command"] == str(node.resolve()) and "execute_extendscript" in codex["disabled_tools"]
+        deny = json.loads((proj / ".claude" / "settings.json").read_text())["permissions"]["deny"]
+        assert len(deny) == len(codex["disabled_tools"]) == 10
+        rc, out = session("link", "--project", proj, "--check", home=home)
+        assert rc == 0 and "differs" not in out, out
+        rc, out = session("link", "--project", proj, home=home)          # idempotent
+        assert rc == 0 and "copied" not in out and "linked" not in out, out
+
+
+@case
+def adapters_never_overwrite_a_differing_file():
+    with tempfile.TemporaryDirectory() as t:
+        proj = project(t)
+        (proj / ".claude").mkdir()
+        (proj / ".claude" / "settings.json").write_text('{"mine": true}')
+        rc, out = session("link", "--project", proj, home=Path(t) / "fe")
+        assert rc == 2 and "SKIPPED" in out, out
+        assert (proj / ".claude" / "settings.json").read_text() == '{"mine": true}'
+
+
+@case
+def project_paths_refused_unless_film_project_root():
+    with tempfile.TemporaryDirectory() as t:
+        plain = Path(t) / "plain"
+        plain.mkdir()
+        footage = Path(t) / "01 - Footage"
+        footage.mkdir()
+        (footage / "CLAUDE.md").write_text("x")
+        for bad in (plain, footage, Path(t) / "absent"):
+            rc, out = session("link", "--project", bad, home=Path(t) / "fe")
+            assert rc != 0 and not (bad / ".mcp.json").exists(), out
+        assert not (footage / ".claude").exists()
+
+
+@case
+def analysis_cache_refused_inside_footage():
+    with tempfile.TemporaryDirectory() as t:
+        footage = Path(t) / "footage"
+        footage.mkdir()
+        rc, out = run(sys.executable, SCRIPTS / "analyze_footage.py", footage, footage / "cache")
+        assert rc != 0 and "REFUSING" in out, out
+        assert not (footage / "cache").exists()
+
+
+# ---------------------------------------------------------------- installer
+
+def install(home, *args, env=None):
+    return run("sh", ROOT / "install.sh", *args,
+               env={"HOME": str(home), "FILM_EDITOR_HOME": str(Path(home) / ".film-editor"), **(env or {})})
+
+
+@case
+def install_reinstall_uninstall_roundtrip():
+    with tempfile.TemporaryDirectory() as t:
+        home = Path(t)
+        rc, out = install(home)
+        assert rc == 0, out
+        agents, claude = home / ".agents/skills/film-editor", home / ".claude/skills/film-editor"
+        assert agents.is_symlink() and agents.resolve() == ROOT and (agents / "SKILL.md").is_file()
+        assert claude.is_symlink() and claude.resolve() == ROOT
+        assert (claude / "scripts" / "session.py").is_file()           # scripts resolve through the link
+        rc, out = install(home)
+        assert rc == 0 and "linked" not in out and out.count("ok") == 2, out
+        rc, out = install(home, "--claude-dir", home / ".claude-alt")
+        assert rc == 0 and (home / ".claude-alt/skills/film-editor").resolve() == ROOT, out
+        rc, out = install(home, "uninstall", "--claude-dir", home / ".claude", "--claude-dir", home / ".claude-alt")
+        assert rc == 0, out
+        assert not any(p.exists() or p.is_symlink() for p in (agents, claude, home / ".claude-alt/skills/film-editor"))
+
+
+@case
+def install_preserves_existing_real_folder():
+    with tempfile.TemporaryDirectory() as t:
+        home = Path(t)
+        old = home / ".agents/skills/film-editor"
+        old.mkdir(parents=True)
+        (old / "SKILL.md").write_text("old copy")
+        rc, out = install(home, "--no-claude")
+        assert rc == 2 and "IN THE WAY" in out and (old / "SKILL.md").read_text() == "old copy", out
+        rc, out = install(home, "--no-claude", "--replace-existing")
+        assert rc == 0 and old.resolve() == ROOT, out
+        moved = list((home / ".film-editor" / "backups").glob("film-editor-skill-*"))
+        assert len(moved) == 1 and (moved[0] / "SKILL.md").read_text() == "old copy"
+        assert not list((home / ".agents/skills").glob("film-editor?*")), "backups must not sit in a skills folder"
+
+
+@case
+def uninstall_leaves_foreign_links_and_folders():
+    with tempfile.TemporaryDirectory() as t:
+        home = Path(t)
+        other = home / "elsewhere"
+        other.mkdir()
+        (home / ".claude/skills").mkdir(parents=True)
+        (home / ".claude/skills/film-editor").symlink_to(other)
+        rc, out = install(home, "uninstall")
+        assert rc == 0 and (home / ".claude/skills/film-editor").is_symlink() and other.is_dir(), out
+
+
+# ---------------------------------------------------------------- publication safety
+
+SECRET_PATTERNS = {
+    "GitHub token": r"\bgh[pousr]_[A-Za-z0-9]{30,}",
+    "AWS key": r"\bAKIA[0-9A-Z]{16}\b",
+    "Anthropic/OpenAI key": r"\bsk-(?:ant-)?[A-Za-z0-9_-]{20,}",
+    "Slack token": r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
+    "private key": r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+    "absolute home path": r"(?<![\w<])/(?:Users|home)/(?!runner\b|<|USER\b|you\b|me\b|example\b)[a-z][\w.-]+",
+    "email address": r"[\w.+-]+@(?!example\.(?:com|org)\b|users\.noreply\.github\.com\b|anthropic\.com\b)[\w-]+\.[\w.-]+",
+}
+MEDIA = {".mp4", ".mov", ".m4v", ".mxf", ".wav", ".aif", ".aiff", ".mp3", ".m4a", ".prproj", ".jpg", ".jpeg",
+         ".png", ".heic", ".tif", ".tiff", ".psd", ".aep", ".mogrt", ".cube"}
+
+
+def tracked_files():
+    rc, out = run("git", "-C", ROOT, "ls-files", "-z")
+    if rc == 0 and out:
+        return [ROOT / f for f in out.split("\0") if f]
+    return [p for p in ROOT.rglob("*") if p.is_file() and not {".git", "__pycache__"} & set(p.parts)]
+
+
+@case
+def publication_no_secrets_private_paths_or_media():
+    found = []
+    deny = []
+    if os.environ.get("FILM_EDITOR_PRIVATE_DENYLIST"):
+        deny = [w.strip() for w in Path(os.environ["FILM_EDITOR_PRIVATE_DENYLIST"]).read_text().splitlines()
+                if w.strip() and not w.startswith("#")]
+    for p in tracked_files():
+        rel = p.relative_to(ROOT)
+        if p.suffix.lower() in MEDIA:
+            found.append(f"{rel}: media or project file")
+            continue
+        try:
+            text = p.read_text()
+        except (UnicodeDecodeError, OSError):
+            found.append(f"{rel}: binary file")
+            continue
+        if rel.as_posix() == "tests/test_skill.py":
+            continue                                   # the patterns themselves
+        for label, pat in SECRET_PATTERNS.items():
+            for m in re.finditer(pat, text):
+                found.append(f"{rel}: {label}: {m.group(0)[:40]}")
+        for w in deny:
+            if re.search(rf"(?i)(?<!\w){re.escape(w)}(?!\w)", text):
+                found.append(f"{rel}: private term from the local denylist")
+    assert not found, "\n  ".join(["publication scan:"] + found)
+
+
+def main():
+    only = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
+    passed = failed = skipped = 0
+    for fn in CASES:
+        if only not in fn.__name__:
+            continue
+        try:
+            fn()
+            print(f"PASS  {fn.__name__}")
+            passed += 1
+        except Skip as e:
+            print(f"SKIP  {fn.__name__}: {e}")
+            skipped += 1
+        except Exception as e:                         # noqa: BLE001 - report every failure and continue
+            print(f"FAIL  {fn.__name__}: {type(e).__name__}: {e}")
+            failed += 1
+    print(f"\n{passed} passed, {failed} failed, {skipped} skipped")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

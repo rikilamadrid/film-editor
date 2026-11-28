@@ -1,0 +1,110 @@
+# Accounts, harnesses and handoff
+
+The director may use several accounts and two harnesses (Claude Code and Codex): each Claude Code profile (config directory) or Codex environment they authorise. They choose which one runs a session. The skill works the same in all of them, and nothing about the film depends on which one is active.
+
+## Where things live
+
+| What | Location | Notes |
+|---|---|---|
+| Skill (one copy) | the git clone of this repository | `install.sh` links `~/.agents/skills/film-editor` to the clone and `~/.claude/skills/film-editor` (plus any `--claude-dir` profile) to `~/.agents/skills/film-editor`. Never keep a second copy: update with `install.sh update`. Codex is expected to discover `~/.agents/skills`; that has not been tried. |
+| Personal data | `~/.film-editor/` (override with `FILM_EDITOR_HOME`) | `creative-profile.md`, `working-preferences.md`, `research/`, `library/`, `environments.json`, `premiere-lease.json`, `connector.json` |
+| Project state | `<project root>/editing/` and `<project root>/.film-editor/` | Resume point is `editing/state.md`. Leases and the handoff log are in `.film-editor/`. |
+| Connector | prmcp ([github.com/zahediamrei/prmcp](https://github.com/zahediamrei/prmcp), MCP server `premiere-connector`): its server (`dist/server.js`), the CEP panel, key in `~/Library/Application Support/Premiere Connector/` | One install per machine, shared by every environment. Never reinstall it for a new account. Its paths are recorded in `~/.film-editor/connector.json`. |
+
+Keep film state, preferences and research in those places, never in a harness's own memory. One thing cannot be avoided: every harness stores its own transcripts and tool output in its config folder (`~/.claude*`, `~/.codex*`), and the conversation itself goes to that account's provider. So whatever an agent reads or is shown in a session is in that account's records. This is why viewing personal material is decided per environment (below).
+
+## Project adapters
+
+`python3 scripts/session.py link --project <root>` sets a film project up so that whichever account opens it gets the same skill, connector and deny list, and no account's config folder is touched:
+
+| In the project | Made from | Kind | Used by |
+|---|---|---|---|
+| `.claude/skills/film-editor` | the skill folder | link | Claude Code, any profile |
+| `.mcp.json` | `assets/harness/mcp.json` | rendered | Claude Code (it asks once per profile to approve the server) |
+| `.claude/settings.json` | `assets/harness/claude-settings.json` | copy | Claude Code: the ten denied connector tools |
+| `.codex/config.toml` | `assets/harness/codex-config.toml` | rendered | Codex, once the project is trusted: server plus the same ten tools in `disabled_tools` |
+| `AGENTS.md` | `CLAUDE.md` | link | Codex reads the same project instructions |
+
+`mcp.json` and `codex-config.toml` are templates: `link` fills their `{{NODE}}` and `{{SERVER}}` placeholders from `~/.film-editor/connector.json` (`{"node": "<path to node>", "server": "<path to prmcp dist/server.js>"}`) or from `FILM_EDITOR_CONNECTOR_NODE` / `FILM_EDITOR_CONNECTOR_SERVER`. The three config files are copies, so a harness that writes project settings cannot change the shared originals. `link --check` reports a copy that has drifted; merge by hand and keep the deny list.
+
+The deny list exists in four places: `assets/harness/claude-settings.json` and `assets/harness/codex-config.toml` (the sources for the adapters), any user-level harness settings that list it (for example a profile's `settings.json` from the connector install), and `DENIED` in the sandbox runner `validate/run.mjs`. Change them together. Four of the ten tools are also removed in the server itself (`hardening.patch`); the other six (`save_project_as`, `close_project`, `create_proxy`, `relink_media`, `set_scratch_disks`, `set_xmp_metadata`) are blocked only by these client-side lists. `session.py` checks that the list is configured for the current environment and refuses the Premiere lease if it is not. It cannot prove that the harness has loaded it: in a new environment, confirm once that a denied tool is refused before doing real work.
+
+Tool names differ by harness: Claude Code shows `mcp__premiere-connector__<tool>`; Codex shows the server and tool name separately. The skill's references use the bare tool name.
+
+## Session start: environment and exclusivity
+
+Run `python3 scripts/session.py status --project <root>`.
+
+- **Authorised:** this is a standing authorisation for that harness, config directory and account. Do not ask again. Running `authorise` again with the same scope changes nothing; a different `--scope` replaces the entry and keeps the old one under `replaces`.
+- **Not registered, or account changed:** do not refuse and do not guess from the folder name. Ask the director once: "This is <harness> on <config dir>. Use this account for film work?" On a yes, record it with `session.py authorise --label "<their name for it>" --basis "<their words, and the date>"`. On a no, stop. Never change account, profile or credentials yourself.
+- **Authorised, account not verifiable:** the entry was recorded without a readable account id (always the case for Codex). If there is any sign the login has changed, ask again.
+- **Blocked** by a live session, a held lease, port 8095, a scheduled job, work left running by the last handoff, a missing deny list, or because processes cannot be inspected (a command sandbox): work read-only, tell the director what holds it, and let them clear it. Never kill a process and never start a second server.
+- **Stale lease:** the previous session ended without a handoff, typically at a usage limit. Read `editing/state.md` and the last lines of `.film-editor/handoffs.jsonl`, then claim; the takeover is logged.
+- **Lost lease** (`LOST LEASE: you have lost the lease.json to X`): this session held the lease earlier and someone else has it now. Stop writing, re-read the project state, tell the director, and claim again only if they agree.
+
+Then claim:
+
+- `session.py claim --project <root>` before changing project state (the `editing/` files, analysis output).
+- `session.py claim --project <root> --premiere` before any Premiere mutation. There is one Premiere lease for the whole machine. Release it (`release --project <root> --premiere`) when the editing pass is done.
+
+Each claim or takeover gets the next **generation** number, printed by `claim` (a renewal by the current holder keeps its number). Note it in the session.
+
+## Resuming after a pause: `check` before writing
+
+A session that resumes after any pause (usage-limit reset, scheduled wake-up, a resumed conversation, a long wait) runs this before its next write:
+
+`session.py check --project <root> [--premiere] --generation <N>`
+
+It exits 0 only if this session still holds the lease (and the Premiere lease, with `--premiere`) at that generation. Otherwise it prints who holds it and exits 2: do not write. A conversation resumed in a new process has a new pid, so only `--generation` lets the script recognise it as the former holder; pass it. `check` is cheap (no process scan) and can be run before every batch of writes.
+
+## Task ledger
+
+`session.py task start|update|done|list|reclaim --project <root> --id <slug> [--files ...] [--note ...]` keeps `<root>/.film-editor/tasks.json`: owner (environment, pid, start time), status (running, done, abandoned), files, note, timestamps and history. Writes need the project lease, are made under a lock file and replaced atomically, so sub-agents of the same session can record their own tasks at the same time. `--files` adds to the list.
+
+- Start a task for any piece of work that writes files and could be cut off (catalogues, analysis passes, paper edits). Mark it `done` when finished.
+- `handoff` marks the caller's running tasks `abandoned`.
+- `status` lists tasks whose owner process is gone as `abandoned — reclaimable`, with their files. Check those files (they may be half-written), then `task reclaim --id <slug>` to take the task over; it is refused while the old owner is alive or cannot be checked, and the reclaim is logged in `handoffs.jsonl`.
+
+What the register and leases are: a shared record that cooperating sessions read before acting, and that the director can audit (`environments.json` shows the basis for every entry). They are not a security boundary. An agent can record an entry, so the director's own word in the conversation is what authorises, and they can make the entry themselves from a terminal. Sub-agents run inside their parent's process and look identical to it, so the rule that sub-agents never edit Premiere is the orchestrating session's to enforce in every brief it writes. Only the sandbox runner checks the Premiere lease itself.
+
+## Privacy is per project and per environment
+
+Permission to look at personal frames, contact sheets, text read from them, or audio is recorded in `editing/state.md` with the environment it was given for. A yes in one environment is not a yes in another: in an employer or client environment the material would enter that organisation's account records. Default there is no viewing; ask the director, naming the environment, and record their answer.
+
+A session in an employer or client environment touches only the film project, the skill and `~/.film-editor/`. It does not open that organisation's repositories, credentials, connectors or data, and does not use them for film work.
+
+## Handing off (changing account or harness)
+
+A change of account or harness continues the same initiative. It is not a new one.
+
+Before leaving, the outgoing session:
+
+1. Brings `editing/state.md` up to date (stage, active sequence, what is half-done, open decisions). For skill development, update `~/.film-editor/HANDOFF.md` instead.
+2. Stops what would carry on without it, listing it with the harness's own tools (the script cannot see inside a harness). Two kinds:
+   - **Agents** (`--agents`): sub-agents running inside this session's process. They end when it exits. Research agents writing notes should finish or be stopped with their partial notes kept.
+   - **Continuations** (`--continuations`): anything that can outlive the process: scheduled wake-ups, cron jobs, loops, cloud tasks, background shells or other processes.
+3. Saves the Premiere project if it edited, and says so in `state.md`. Marks finished tasks `done`.
+   Also runs `scripts/storage.py status --project <root>` and records the storage tier in `state.md`. In Housekeeping or Critical, it leaves a saved plan (`storage.py plan`) for the next session.
+4. Runs `session.py handoff --project <root> --to "<where next>" --continuations none --agents none`. The script refuses if either is not `none` unless `--acknowledge` is given, which records them as left running.
+
+What the next session then sees:
+
+- **Agents left running:** once the outgoing process is confirmed gone (its pid no longer exists, or the pid now belongs to a process with another start time), `status` reports them as stopped and `claim` clears them by itself, logging `agents-cleared` with the reason. While that process is still alive, or cannot be checked, they block like continuations. Handoff records written before this change have a single `agents` field; it is read the same way, and `status` says so.
+- **Continuations left running:** they block claims until the director confirms they have stopped (`claim --outstanding-cleared`). They accumulate: a later handoff, including one from a session that does not hold the lease, never clears an earlier one. A Premiere claim in any project is also blocked by continuations recorded in another project (index: `~/.film-editor/outstanding.json`; an unreadable index blocks, a missing one does not).
+
+If the session dies first (usage limit, crash), step 4 never happens. The next session sees a stale lease and treats it as an unclean stop: check `status` for a live process in the project and for reclaimable tasks, and ask the director whether the old session had continuations set to run on their own. A harness that is only paused at a usage limit is still a live process and still holds its lease; the director closes it before another session can claim.
+
+The incoming session reads `state.md`, runs `status`, claims, and continues from the recorded stage. It does not redo validated work.
+
+## What the script cannot see
+
+- Scheduled work inside another harness session or in the cloud. That is why the handoff record asks for it.
+- Sessions whose working directory is elsewhere (a Codex desktop session, or a session started in another folder that works on this project). The lease still covers them if they claim.
+- Codex account changes (its account id is only in its credentials file, which the script does not read).
+- Anything at all when `ps` and `lsof` are refused, as inside a command sandbox. It then reports blocked rather than clear.
+- A former holder resumed in a new process, unless it passes `--generation`. Fencing works only for sessions that run `check`; nothing stops a session that skips it.
+- Whether a sub-agent named at handoff was really in-process. The script trusts the outgoing session's split between `--agents` and `--continuations`.
+
+## Tried and not tried
+
+Tried: the lease and register flow (18 cases in a scratch folder); handoff hardening, generations, `check` and the task ledger (47 cases, `tests/test_session.py`, run from Claude Code); the server starting from a second Claude Code profile; Premiere driven from that profile through the sandbox runner. Not tried: a fresh Claude Code session discovering the skill through the project link; any Codex session (skill discovery, the project `.codex/config.toml`, `disabled_tools`, `AGENTS.md`, this script inside Codex's sandbox). If Codex does not pick up the project config, the director adds the server to the Codex home they choose with `codex mcp add premiere-connector -- <node> <server.js>` and copies `disabled_tools` from `assets/harness/codex-config.toml`.

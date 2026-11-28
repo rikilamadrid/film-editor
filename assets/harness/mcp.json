@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "premiere-connector": {
+      "type": "stdio",
+      "command": "{{NODE}}",
+      "args": ["{{SERVER}}"],
+      "env": {}
+    }
+  }
+}

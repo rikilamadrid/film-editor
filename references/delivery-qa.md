@@ -1,0 +1,124 @@
+# Deliverables and pre-delivery QA
+
+Load this for stage 11 (platform adaptations), stage 12 (quality review) and stage 13 (final exports).
+
+## Deliverable formats
+
+Defaults; the project's `editing/export-spec.md` may override any of them.
+
+| Deliverable | Frame | Aspect | Rate | Colour | Typical length |
+|---|---|---|---|---|---|
+| Landscape (YouTube, Vimeo, TV) | 1920×1080 | 16:9 | 30 fps | Rec.709 SDR, yuv420p | as the story needs |
+| Portrait (Instagram Reel, Shorts, TikTok) | 1080×1920 | 9:16 | 30 fps | Rec.709 SDR | 15–90 s |
+| Square (feed post) | 1080×1080 | 1:1 | 30 fps | Rec.709 SDR | 15–60 s |
+
+Audio defaults: AAC stereo at 48 kHz; true peak at or below **−2 dBTP**; integrated loudness **−16.5 LUFS for YouTube (accepted −17 to −16)** and **−16 LUFS for Reels (accepted −17 to −15)**. Record the director's approved reference mix (integrated loudness, LRA, true peak) in `~/.film-editor/sonic-profile.md` and compare against it. Platforms normalise, so loudness is a comfort and balance check, never a reason to push a limiter. Loudness is the final, gain-only step (`sound-mixing.md` §5). A film is not finished because its loudness passes. The audio gate in `workflow.md` (full table in `audio-aware-editing.md` §8) also needs `audio_qa.py`, a matched-loudness A/B and the director's ears.
+
+Export presets verified on Premiere 26.3 (details and the no-overwrite procedure in `premiere.md` §6): `YouTube 1080p HD` for landscape; `00 - Match Source - High bitrate` for square; the default preset (no `preset` argument) for portrait. Always confirm the result with `verify_export.py`, not the preset name.
+
+Match the sequence frame rate to the deliverable. Footage at 24, 25 or non-standard rates conforms in Premiere: 24 fps in a 30 fps sequence was verified to play correctly. Check motion cadence on non-standard-rate clips by eye.
+
+### Platform notes
+
+- **Instagram Reels and other vertical feeds:** the app's interface covers the frame. Keep titles and key action out of roughly the **top 14%** (≈ 270 px of 1920) and the **bottom 20%** (≈ 380 px: caption, buttons), and inside about **6% side margins** (≈ 65 px). The right edge carries the like/comment buttons, so keep text slightly left of centre. The cover frame is chosen in-app; design a strong frame near the start.
+- **YouTube:** 16:9 at 1080p is the default. The first seconds and the thumbnail matter, but the opening should still be authored, not a hook template. Chapters can come from sequence markers.
+- **Square:** centre-weighted framing. Reformatted landscape needs the same safe-area thinking as vertical, but milder.
+- **Native portrait footage beats reframed landscape** for vertical deliverables wherever the story allows. The crop-band measurement in `footage-analysis.md` says which landscape shots survive a 9:16 crop.
+
+## Pre-delivery checklist
+
+Run it on every candidate final export, and on any review export the director will judge technically. Record results in the QA section of `editing/export-spec.md`; note anything the director must judge in `editing/review-notes.md`.
+
+Who checks what:
+
+- **auto**: `verify_export.py` measures it from the rendered file, independently of Premiere.
+- **Premiere**: read back from the project with premiere-connector read tools.
+- **human**: needs eyes or ears. That means the director, or any agent session when cloud visual review is allowed for this project and environment.
+
+| # | Check | How | Notes |
+|---|---|---|---|
+| 1 | Resolution and aspect | auto | FAIL on size mismatch, non-square pixels or leftover rotation metadata |
+| 2 | Frame rate and colour space | auto | FAIL if r/avg fps differ from target or tags aren't bt709; WARN if untagged |
+| 3 | Black frames and unintended gaps | auto + Premiere | blackdetect ≥ 0.1 s: FAIL inside the programme unless passed as `--black-ok`, WARN at head/tail. In Premiere, scan `get_timeline_clips` for gaps on V1 and on every audio track |
+| 4 | Framing and scaling | Premiere + human | `get_clip_transform` per clip: scale gives no letterbox or pillarbox (for example 177.78% for 16:9 → 9:16), position is intentional; check safe zones on title frames |
+| 5 | Missing or offline media | Premiere + local | `get_project_items recursive:true`, then check that every `mediaPath` exists on disk (`get_project_item_info` did not flag a file that went missing mid-session; treat its `offline: true` as a FAIL when present, but never its absence as a PASS). Also confirm no Premiere "Media Offline" frames appear in the QA frames |
+| 6 | Audio clipping and true peak | auto | True peak > −2 dBTP is a FAIL (`--tp-limit` overrides); `audio_qa.py` gives the times of clipped and over-limit windows |
+| 7 | Abrupt audio cuts, dropouts | auto + human | INFO on ≥ 12 LU jumps within 0.4 s; WARN on silence < −50 dBFS inside the programme. Listen at each flagged time: a hard cut may be intended |
+| 7b | Listening comfort | auto + human | `audio_qa.py`: spikes, harsh 2–5 kHz, top-end and low-end build-up, over-compression, abrupt jumps, mono loss. Fix each or mark it designed; the director listens |
+| 7c | Audio gate | auto + human | `audio_qa.py`: local loudness rises (notice ≥ 3 LU, investigate ≥ 6 LU against the preceding seconds), transients against their context, noise-floor steps, digital silence, abrupt cut-offs and hard entries, negative phase, and voice-band masking with `--stems`. Each finding has a cause, a correction and a class: technical findings are corrected automatically, judgement findings are fixed or marked designed. Check against `~/.film-editor/sonic-profile.md` |
+| 8 | Transition durations | Premiere | `get_transitions` on every track; compare actual duration with what was intended (transitions shorten silently when handles are short) |
+| 9 | Title legibility | human + Premiere | Size, contrast and duration (reading time about 0.4 s per word, minimum about 2 s), safe zones, spelling. Read text, font, colour and position from `editing/titles.md` and compare |
+| 10 | Colour consistency | auto + human | INFO where a 2 s sample's luma or R−B balance departs from the programme median; decide whether it is an intended look change or a mismatch |
+| 11 | Export integrity | auto | Full decode with zero errors; duration as expected; frozen-picture ranges listed for review |
+| 12 | Soundtrack licensing | human | See below; record the decision in `editing/export-spec.md` |
+
+### Running the automatic part
+
+```bash
+python3 -I "$SKILL_DIR/scripts/verify_export.py" "<project root>/exports/<file>.mp4" "<project root>/.film-editor/qa" \
+  --platform youtube --duration 214.5 --black-ok 0-0.5 --black-ok 213.8-214.5
+```
+
+`--platform youtube|reel|square|none` sets the expected size (30 fps, bt709) and the loudness target: YouTube −16.5 (WARN outside −17 to −16), Reel and square −16 (WARN outside −17 to −15). An approved mix just outside the range WARNs, which is a balance note, not a defect. `--lufs-target T` alone still means T±1, and `--lufs-range LO HI` sets the range. Override with `--width/--height/--fps/--color`. Use `--duration` with `--duration-tol` (default 0.1 s), one `--black-ok START-END` per intended fade or dip to black, `--lufs-target` and `--tp-limit` (default −2; pass −1 to reproduce reports made with the earlier −1 dBTP default).
+
+Exit 1 means at least one FAIL. Output goes to `qa/<stem>.qa.md` and `.qa.json`, plus six local QA JPEGs. Those JPEGs follow the same viewing rule as all personal frames: the director looks, or an agent session looks only with cloud visual review permission for this environment.
+
+Tested on the sandbox exports (landscape 15.5 s, portrait 9 s: PASS) and on a synthetic file with planted defects. That file was correctly failed on resolution, fps, duration, a 1 s black gap and +5.5 dBTP clipping, and warned on untagged colour, 44.1 kHz mono audio and a 1 s dropout. Limits: blackdetect needs at least 0.1 s of near-black, so a one-frame dip midpoint is not reported. Colour sampling is a mean every 2 s, so it catches drift and mismatched shots, not local problems.
+
+### Audio QA: `scripts/audio_qa.py`
+
+```bash
+python3 -I "$SKILL_DIR/scripts/audio_qa.py" FILE [--compare B] [--out DIR] [--platform youtube|reel] \
+  [--target LUFS] [--tp-limit -2] [--window 1.0] [--sections FILE.json] [--section-len 15] [--b-offset S] [--strict]
+python3 -I "$SKILL_DIR/scripts/audio_qa.py" FILE --start A --end B [--context 8] [--stems DIR]   # a passage in context
+python3 -I "$SKILL_DIR/scripts/audio_qa.py" feedback FILE --start A --end B --note "the director's words"  # listening feedback
+python3 -I "$SKILL_DIR/scripts/audio_qa.py" --self-test       # synthetic signals, about 3 s
+```
+
+One audio or video file in; `DIR/<stem>.audio-qa.md` (a short timestamped problem table) and `.json` (summary, problems, 1 s series of short-term and momentary-max loudness, crest, oversampled peak and band shares; about 20–40 KB for five minutes) out. One ffmpeg decode, about 4 s for a five-minute film.
+
+- **Whole file:** integrated loudness, LRA, true peak, peak-to-loudness ratio, distance from target.
+- **Per window (default 1 s):** crest factor (peak minus RMS), clipping (sample peak ≥ −0.1 dBFS with repeated or flat-topped peaks), near full scale (≥ −0.5), true peak over the limit (4× oversampled), loudness spikes (momentary ≥ 9 LU above integrated), dense or over-compressed (crest ≤ 8 dB within 2 LU of the integrated level), band build-up (band RMS relative to the full band, against fixed thresholds and the file's own median: low < 150 Hz, low-mid 150–500 Hz, presence 2–5 kHz, air > 8 kHz), mono fold-down loss (≥ 6 dB).
+- **From the 0.1 s EBU series:** abrupt rises (short-term ≥ 6 LU in 1 s, momentary ≥ 10 LU in 0.4 s), abrupt drops (≥ 9 LU in 1 s), near-digital silence (momentary below −60 LUFS for ≥ 0.5 s inside the programme).
+- **Local context and gate:** local loudness rises, digital silence, abrupt cut-offs and hard entries (20 ms frames), transients against their context, noise-floor steps, negative phase correlation, and `--stems` voice-band masking. Thresholds and meanings are in `audio-aware-editing.md` §7–8. Every problem in the JSON has `cause`, `fix` and `class` (technical or judgement). `--start/--end` measures the passage plus `--context` seconds and reports only the passage, on the file's timeline, with a before / passage / after table. Five minutes takes about 5 s.
+- **`--compare B`:** both files are gain-matched to the target arithmetically (each level shifts by the file's gain; crest and band shares do not depend on gain), then compared per section (fixed 15 s, or `--sections` as `[[start, end, label], …]`). Differences above thresholds (2 LU loudness, 2 dB crest or presence, 3 dB other bands) are listed as "B brighter 2–5 kHz (+2.4)" and so on. Sections are clock time: a retimed edit needs its own sections.
+
+Limits: thresholds are heuristics tuned on synthetic signals and real production exports, not standards; times are ±0.5 s; band shares describe energy, not perceived harshness; mono files are measured as dual-mono. It cannot tell a designed hit or silence from a fault, and it does not listen. Exit 0, or 1 with `--strict` when a high-severity problem remains. Tests: `tests/test_audio.py` (self-test, `verify_export.py` defaults and ranges, passage mode, the feedback log and `audio_profile.py` caching).
+
+Use the FFmpeg verification **in addition to** Premiere's report: `export_sequence` returning success with `exists: true` is not proof of a correct file.
+
+### Post-export housekeeping
+
+After QA passes, follow `references/storage.md`:
+- Run `storage.py plan --project <root>`. It verifies that each pre-normalisation master's export decodes and has an identical video stream, plus audio of matching duration.
+- Apply the plan with `storage.py apply --plan <file> --yes` once the director has approved the routine.
+- Normalise loudness with a gain-only remux into the final file (`sound-mixing.md` §5), so only one full-resolution copy of each version remains.
+- Move a defective export to `.film-editor/qa/full-films/superseded/` and never leave it in `exports/`.
+
+### Soundtrack licensing
+
+Before any public upload, record for each music track: title, artist, source, licence type and its terms (personal use, social platforms, monetisation, attribution text), and proof (receipt, licence PDF or link) in `editing/export-spec.md`.
+
+- **Personal or private viewing:** commercial recordings are fine for a private file; say so in the handover.
+- **Public YouTube or Instagram:** commercial recordings usually trigger Content ID or Instagram's rights matching. Results range from muted audio and blocked regions to revenue claims. Instagram's in-app music library covers music added in-app, not music baked into an uploaded file.
+- **Library or licensed music** (for example Artlist, Musicbed, Epidemic): check that the licence covers the platform and channel; keep the licence ID; expect a claim that needs clearing with the licence.
+- **Ambience and effects recorded on the trip:** no licence needed.
+
+An agent session cannot verify licences; it can only make sure the question is asked and the answer is recorded before delivery.
+
+### Publication package (stage 13)
+
+Before handover of a film meant for public upload, check against `references/publication.md`:
+- three thumbnails are 1280×720 JPG files under 2 MB, made from real footage or photographs only, with no altered identities;
+- each one is readable at about 360×202 and 168×94;
+- the spec JSON and the render script are in `exports/thumbnails/source/`;
+- the contact sheet exists;
+- an independent reviewer has picked `Recommended Thumbnail.jpg`;
+- `YouTube Metadata.md` has three titles and a recommendation, and the description has verified places and accurate credits;
+- the separate rights note states the licence status of every track.
+
+A creatively approved film with an uncleared track is ready for review, not for publication.
+
+## Final export naming
+
+`<project root>/exports/{PROJ}_{DELIV}_{stage}_v{NN}_{YYYYMMDD}.mp4`, for example `LIS_YT_final_v03_20250612.mp4`; a variant goes after the version: `LIS_YT_rough_v01-openingC_20250528.mp4`. Never overwrite an existing file; bump `vNN`. Approved finals are never re-exported under the same name.
