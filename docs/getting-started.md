@@ -1,0 +1,129 @@
+# Getting started
+
+This guide takes you from a fresh machine to a first editing session. Each step says how to check that it worked.
+
+## 1. Prerequisites
+
+| Need | For | Check |
+|---|---|---|
+| macOS (tested on Apple silicon) | Everything; Premiere and the Swift renderer are macOS-tested only | |
+| An Agent Skills client (tested: Claude Code) | Running the skill | `claude --version` |
+| Python 3.11+ | All scripts (standard library only) | `python3 --version` |
+| ffmpeg and ffprobe | Analysis, audio, export QA | `ffmpeg -version` (`brew install ffmpeg`) |
+| Adobe Premiere Pro (tested 26.3) | Timeline editing | |
+| [prmcp](https://github.com/zahediamrei/prmcp) and Node.js | The Premiere connector | its README |
+| Swift / Xcode command-line tools (optional) | Motion-graphics renderer, frame OCR | `swift --version` |
+
+Without Premiere and prmcp, the skill still catalogues footage, analyses music, plans the edit and checks exports. It tells you plainly that it can't edit a timeline.
+
+## 2. Install the skill
+
+### Globally, from a clone (recommended for development and updates)
+
+```sh
+git clone https://github.com/rikilamadrid/film-editor.git ~/src/film-editor   # any location
+cd ~/src/film-editor
+./install.sh
+./install.sh status
+```
+
+`install.sh` creates links only:
+
+```
+~/.agents/skills/film-editor  ->  your clone                      (Codex and other Agent Skills clients)
+~/.claude/skills/film-editor  ->  ~/.agents/skills/film-editor    (Claude Code)
+```
+
+| Option | Effect |
+|---|---|
+| `--claude-dir DIR` (repeatable) | Link into other Claude Code profiles, e.g. `--claude-dir ~/.claude --claude-dir ~/.claude-studio` |
+| `--no-claude` | Only the shared `~/.agents/skills` link |
+| `--replace-existing` | If an older install is in the way, move it to `~/.film-editor/backups/` (never deleted) |
+| `--dry-run` | Show what would happen |
+
+Run it again any time; it only reports what is already correct. Update with `./install.sh update` (a fast-forward `git pull`). Remove with `./install.sh uninstall`, which deletes only links that point to your clone.
+
+### Globally, with the Skills CLI
+
+```sh
+npx skills add rikilamadrid/film-editor -g -a claude-code
+```
+
+Tested with `skills@1.9.1` (needs Node.js 22.20+). It copies the skill into Claude Code's skills folder; if `CLAUDE_CONFIG_DIR` is set, that folder is `$CLAUDE_CONFIG_DIR/skills`. Use the Skills CLI to update or remove that copy. Don't mix the two methods for the same agent.
+
+### For one project only
+
+From the film's project folder:
+
+```sh
+mkdir -p .claude/skills
+ln -s ~/src/film-editor .claude/skills/film-editor
+```
+
+Or let the skill do it, along with the connector and deny-list files (step 4).
+
+### Check that it is loaded
+
+From any folder, ask your agent "Which skills do you have for film editing?" or, in Claude Code, run `/film-editor`. The agent should name `film-editor`. If it doesn't, see [Troubleshooting](troubleshooting.md).
+
+## 3. Connect Premiere Pro
+
+1. Install prmcp by following [its README](https://github.com/zahediamrei/prmcp). In Premiere, open **Window → Extensions → Premiere Connector**.
+2. Record where the server lives, once per machine. This writes `~/.film-editor/connector.json`:
+
+   ```sh
+   S=~/.agents/skills/film-editor/scripts
+   python3 $S/session.py connector --node "$(command -v node)" --server /path/to/prmcp/dist/server.js
+   python3 $S/session.py connector --check      # "files present"
+   ```
+
+   Exit code 3 with "not configured" means no path is recorded yet. You can also use the environment variables `FILM_EDITOR_CONNECTOR_NODE` and `FILM_EDITOR_CONNECTOR_SERVER`.
+
+## 4. Set up a film project
+
+A project root is a folder with your `.prproj` or a `CLAUDE.md` describing the film. Start from [`examples/project/CLAUDE.md`](../examples/project/CLAUDE.md): it states the deliverables, where the footage is, and the rules for this film.
+
+```sh
+python3 $S/session.py link --project "/path/to/My Film"
+python3 $S/session.py link --project "/path/to/My Film" --check
+```
+
+| Created in the project | Purpose |
+|---|---|
+| `.claude/skills/film-editor` | link to the skill |
+| `.claude/settings.json` | denies ten risky connector tools: arbitrary ExtendScript, save-as, close project, proxies, relink, scratch disks, metadata writes, third-party voice generation |
+| `.mcp.json` | the `premiere-connector` server for Claude Code |
+| `.codex/config.toml` | the same server and deny list for Codex |
+| `AGENTS.md` | link to `CLAUDE.md`, so Codex reads the same instructions |
+
+`link` never overwrites a file that differs. It prints `SKIPPED`, and you merge by hand, keeping the deny list.
+
+Open your agent in the project folder. Claude Code asks once to approve the `premiere-connector` server.
+
+## 5. Your first session
+
+Say "resume", or describe what you want. On a first run the agent:
+
+1. reads `CLAUDE.md` and `editing/state.md` (created as the work goes on);
+2. checks the session register. The first time in an environment, it asks whether this account may be used for film work, and records your answer;
+3. takes the project lease, checks that Premiere has the intended project open, and checks free disk space;
+4. tells you where things stand and suggests the next stage.
+
+A small first task that touches nothing in Premiere:
+
+> Catalogue the footage and show me the five clips you would build an opening around, with your reasons.
+
+The analysis cache goes to `<project>/.film-editor/analysis/`, never into the footage folder.
+
+## 6. Your taste, kept between films
+
+`~/.film-editor/` (or `$FILM_EDITOR_HOME`) holds what the agent learns about you:
+
+| File | What |
+|---|---|
+| `working-preferences.md` | How you like the work run; add `Name: …` to be addressed by name |
+| `creative-profile.md` | Visual and editorial taste |
+| `sonic-profile.md` | Sound preferences and your approved reference mix |
+| `library/` | Reference films you have saved, with analysis |
+
+The agent proposes additions when you say something that sounds lasting, and writes them only with your agreement.

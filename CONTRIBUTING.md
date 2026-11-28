@@ -1,0 +1,46 @@
+# Contributing to Film Editor
+
+Thanks for helping. The most useful contributions come from real editing: something you tried on a real film, what happened, and what you would tell the next editor.
+
+## What helps most
+
+- **Creative techniques.** Add to `references/` with its purpose, when *not* to use it, and how to do it with the tools here (native Premiere, FCP XML, rendered, or unavailable). Restraint is part of the technique.
+- **Premiere recipes.** A sequence of connector calls you verified, with the Premiere version and the failure it avoids. Update `references/capability-matrix.md` with honest status: demonstrated, verified or unverified.
+- **Bug fixes** in `scripts/`, with a test that fails before the fix.
+- **QA checks** that caught a real problem in an export.
+- **Media-source adapters** (photo libraries, cloud storage, other cameras) and **editing integrations** (other NLEs through their own connectors). Each must be optional, detect its dependency, and degrade gracefully.
+- **Documentation** that a first-time user found missing.
+- **Reproducible examples** built on synthetic or openly licensed media, never personal footage.
+
+## Ground rules
+
+- Keep the director in charge: the skill proposes and explains, the user decides.
+- No capability claims without verification. Unverified means unverified, in the docs and in the matrix.
+- Scripts use the Python standard library (3.11+), ffmpeg/ffprobe, or Swift on macOS. Ask in an issue before proposing a new dependency.
+- Never commit media, project files, frames, transcripts, personal names or machine paths. The publication scan in `tests/test_skill.py` and gitleaks in CI catch the obvious cases; you are responsible for the rest.
+- Keep `SKILL.md` short. Detail belongs in `references/` (for the agent) or `docs/` (for people).
+
+## Development
+
+```sh
+git clone https://github.com/rikilamadrid/film-editor.git && cd film-editor
+./install.sh                     # optional: use your clone as your installed skill
+python3 tests/test_skill.py      # structure, spec, installer, adapters, publication scan
+python3 tests/test_smoke.py      # synthetic media end to end (needs ffmpeg)
+python3 tests/test_audio.py      # audio scripts (needs ffmpeg)
+python3 tests/test_session.py    # session leases; run it from inside a Claude Code or Codex session
+```
+
+CI also runs the official [`skills-ref`](https://github.com/agentskills/agentskills/tree/main/skills-ref) validator. To run it locally, install it into a virtual environment from that repository and run `skills-ref validate <path to a folder named film-editor>`.
+
+Changes that touch Premiere behaviour should be exercised in a **disposable sandbox project**, never a real one, and the pull request should say which Premiere version and which tools were used.
+
+## Pull requests
+
+- One topic per pull request, with a short description of what changed and how it was verified.
+- Update `CHANGELOG.md` under *Unreleased*.
+- If a capability moved from a private production, say so and confirm that private material was removed.
+
+## Releases
+
+Semantic versioning: PATCH for fixes, documentation and maintenance; MINOR for new backward-compatible capabilities and integrations; MAJOR for breaking changes, with migration notes. Published tags and releases are never moved or rewritten. The version lives in two places, `SKILL.md` (`metadata.version`) and the top released entry of `CHANGELOG.md`; a test keeps them in step. Each release is a tag on a revision that passed CI.

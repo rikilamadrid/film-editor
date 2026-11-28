@@ -1,5 +1,32 @@
 # Changelog
 
+All notable changes to Film Editor, by Lamadrid Labs. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/):
+
+- **PATCH**: fixes, documentation, branding and non-breaking maintenance.
+- **MINOR**: new backward-compatible capabilities and integrations.
+- **MAJOR**: breaking changes, with migration instructions.
+
+## Unreleased
+
+Nothing yet. 1.1.0 is reserved for the Media Intelligence capabilities being validated in a documentary production (Apple Photos integration, local transcription, footage analysis and incremental ingestion; see `docs/roadmap.md`).
+
+## 1.0.1 — 2026-11-28
+
+Documentation, identity and repository standards. There are no functional changes: scripts, references, templates, adapters and the installer are the same as in 1.0.0.
+
+### Added
+- Film Editor identity by Lamadrid Labs: the mark (`docs/branding/mark.svg`, `mark-light.svg`), a social-preview image and its HTML source, and brand notes.
+- Documentation for people in `docs/`: getting started, workflows, architecture, integrations, compatibility, privacy, troubleshooting and roadmap.
+- `CONTRIBUTING.md`, `SECURITY.md`, issue and pull-request templates, and Dependabot for GitHub Actions.
+- An example project (`examples/project/CLAUDE.md`).
+- Tests: an end-to-end smoke test on synthetic media (`tests/test_smoke.py`, also in CI), a relative-link check for all docs, and a version-consistency check between `SKILL.md` and this file.
+- Installation through the Skills CLI documented and tested (`npx skills add rikilamadrid/film-editor -g -a claude-code`, skills 1.9.1).
+
+### Improved
+- The README is rewritten around what the skill does today: verified capabilities with their status, quick start, example prompts, architecture, integrations, compatibility, and privacy and safety.
+- `SKILL.md` metadata names the author (`metadata.author`).
+- The publication scan's email pattern no longer mistakes package versions such as `name@1.2.3` for addresses.
+
 ## 1.0.0 — 2026-11-28
 
 First public release, extracted from a private production setup and generalised for any director.

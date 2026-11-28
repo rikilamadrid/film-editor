@@ -118,6 +118,35 @@ def references_all_reachable_from_skill_md():
     assert not orphans, f"reference files SKILL.md never routes to: {orphans}"
 
 
+@case
+def docs_relative_links_resolve():
+    """Every relative Markdown link and image in human-facing docs points at a file that exists."""
+    docs = [ROOT / n for n in ("README.md", "CONTRIBUTING.md", "SECURITY.md", "CHANGELOG.md")]
+    docs += sorted((ROOT / "docs").rglob("*.md")) + sorted((ROOT / "examples").rglob("*.md"))
+    bad = []
+    for doc in docs:
+        if not doc.exists():
+            continue
+        text = re.sub(r"```.*?```", "", doc.read_text(), flags=re.S)
+        targets = re.findall(r"\]\(([^)\s]+)\)", text) + re.findall(r'(?:src|href)="([^"]+)"', text)
+        for t in targets:
+            if re.match(r"^(https?:|mailto:|#)", t):
+                continue
+            path = (doc.parent / t.split("#")[0]).resolve()
+            if not path.exists():
+                bad.append(f"{doc.relative_to(ROOT)} -> {t}")
+    assert not bad, "broken links:\n  " + "\n  ".join(bad)
+
+
+@case
+def version_is_consistent():
+    f, _ = frontmatter()
+    version = f.get("metadata", {}).get("version")
+    assert re.fullmatch(r"\d+\.\d+\.\d+", version or ""), f"metadata.version {version!r} is not MAJOR.MINOR.PATCH"
+    released = re.findall(r"^## \[?(\d+\.\d+\.\d+)\]?", (ROOT / "CHANGELOG.md").read_text(), re.M)
+    assert released and released[0] == version, f"SKILL.md says {version}, CHANGELOG's latest release is {released[:1]}"
+
+
 # ---------------------------------------------------------------- scripts
 
 LOCAL = {p.stem for p in SCRIPTS.glob("*.py")}
@@ -319,7 +348,7 @@ SECRET_PATTERNS = {
     "Slack token": r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
     "private key": r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
     "absolute home path": r"(?<![\w<])/(?:Users|home)/(?!runner\b|<|USER\b|you\b|me\b|example\b)[a-z][\w.-]+",
-    "email address": r"[\w.+-]+@(?!example\.(?:com|org)\b|users\.noreply\.github\.com\b|anthropic\.com\b)[\w-]+\.[\w.-]+",
+    "email address": r"[\w.+-]+@(?!example\.(?:com|org)\b|users\.noreply\.github\.com\b|anthropic\.com\b)(?:[\w-]+\.)+[A-Za-z]{2,}\b",
 }
 MEDIA = {".mp4", ".mov", ".m4v", ".mxf", ".wav", ".aif", ".aiff", ".mp3", ".m4a", ".prproj", ".jpg", ".jpeg",
          ".png", ".heic", ".tif", ".tiff", ".psd", ".aep", ".mogrt", ".cube"}
@@ -342,6 +371,8 @@ def publication_no_secrets_private_paths_or_media():
     for p in tracked_files():
         rel = p.relative_to(ROOT)
         if p.suffix.lower() in MEDIA:
+            if rel.parts[:2] == ("docs", "branding") and p.suffix.lower() in {".png", ".jpg", ".jpeg"}:
+                continue                               # original brand artwork, made for this repository
             found.append(f"{rel}: media or project file")
             continue
         try:

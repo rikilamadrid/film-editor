@@ -29,6 +29,8 @@ jobs:
         run: skills-ref validate film-editor
       - name: Structure, installer, adapters, dependencies, publication scan
         run: python3 film-editor/tests/test_skill.py
+      - name: End-to-end smoke test on synthetic media
+        run: python3 film-editor/tests/test_smoke.py
       - name: Audio scripts
         run: python3 film-editor/tests/test_audio.py
       - name: Shell syntax

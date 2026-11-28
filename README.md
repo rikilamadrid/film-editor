@@ -1,163 +1,174 @@
-# Film Editor
+<p align="center">
+  <img src="docs/branding/mark.svg" width="72" height="72" alt="Film Editor mark: clips on a timeline with a playhead">
+</p>
 
-An [Agent Skill](https://agentskills.io) that makes a coding agent (Claude Code, Codex) work as **editor and assistant editor** on your personal films in **Adobe Premiere Pro**, with you as the director.
+<h1 align="center">Film Editor</h1>
 
-It was built while cutting a real travel film (a YouTube film and an Instagram Reel from about 90 phone clips), and it keeps the editorial judgement, safety rules and tooling that production needed, without that film's media or private details.
+<p align="center">
+  Creative filmmaking intelligence for AI agents.<br>
+  <sub>By Lamadrid Labs</sub>
+</p>
 
-## What makes it different
+<p align="center">
+  <a href="https://github.com/rikilamadrid/film-editor/releases"><img alt="Release" src="https://img.shields.io/github/v/release/rikilamadrid/film-editor?include_prereleases&color=ECA76A&labelColor=141414"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/rikilamadrid/film-editor?color=777777&labelColor=141414"></a>
+  <a href="https://github.com/rikilamadrid/film-editor/actions/workflows/validate.yml"><img alt="CI" src="https://github.com/rikilamadrid/film-editor/actions/workflows/validate.yml/badge.svg"></a>
+  <a href="https://agentskills.io/specification"><img alt="Agent Skills: validated with skills-ref" src="https://img.shields.io/badge/Agent_Skills-validated-F0EDE5?labelColor=141414"></a>
+</p>
 
-Most "AI video editing" tools render a montage with FFmpeg. This skill does three other things:
+Film Editor is an open-source [Agent Skill](https://agentskills.io) that gives a coding agent such as Claude Code the working knowledge of a film editor. It covers how to read footage, find the story, propose treatments, cut to music without cutting to every beat, design titles, mix sound by function and deliver files that pass QA. It also gives the agent the tools to do that work in **Adobe Premiere Pro** on your real timeline.
 
-- **It edits your real Premiere timeline natively.** It drives Premiere through an MCP connector: clones sequences, places and trims clips, sets keyframes and easing, applies transitions, adds captions, and exports. It reads the timeline back after every change instead of trusting a `success` reply. It never swaps your Premiere edit for an FFmpeg render.
-- **It brings editorial judgement, not just operations.** It works through a 13-stage workflow (brief → catalogue → treatments → music → paper edit → rough cut → review → fine cut → colour and sound → platform versions → QA → delivery) with craft references for shot grammar, pacing, music-driven editing without beat-cutting, J/L-cuts, typography and motion design, colour (including HLG → Rec.709 SDR), and sound mixed by function. Every cut needs a reason.
-- **It is careful with your project.** Original media is read-only. It backs up the `.prproj` and works on a duplicated sequence, takes checkpoints before structural edits, uses a deny list for risky connector tools, and keeps a single-editor lease so two agent sessions never edit Premiere at once. It never calls an edit, render or export done until it has verified it.
+It is for people who make films from their own footage, such as travel films, family films, reels and short documentaries, and who want an editor who argues for each cut, not a montage generator. You stay the director. The agent proposes, explains each choice in terms of story and feeling, and waits for your approval at each gate.
 
-You stay the director: the skill proposes, explains each choice in terms of story and feeling, and waits for your approval at each gate.
+What sets it apart from ordinary video automation:
 
-## Skills, connectors, scripts and agents
+- **Editorial judgement first.** A 13-stage workflow from brief to delivery, backed by references on shot grammar, pacing, structure, music editing, sound design, colour, typography and motion. Every technique has a "when not to" and a verified or unverified status.
+- **Native Premiere editing, not an FFmpeg stand-in.** Through the [prmcp](https://github.com/zahediamrei/prmcp) connector the agent clones sequences, places and trims clips, keyframes and eases motion, adds captions and exports. It reads the timeline back after every change.
+- **Measurement where it counts.** Local scripts catalogue footage, map music phrases, profile and gate audio loudness, and verify exports (frame size, rate, colour tags, loudness, true peak) independently of Premiere's own report.
+- **Safe with your work.** Originals are read-only. It works on duplicated, versioned sequences with checkpoints and a single-editor lease, and never claims an edit or export succeeded until it has checked.
 
-| Piece | What it is | Here |
+Film Editor is not a language model, a video generator or a replacement for Premiere Pro. It equips an agent you already use with filmmaking knowledge, workflows, scripts and connections to your editing software.
+
+## What it can do today
+
+| Area | What the agent does | Status |
 |---|---|---|
-| **Agent** | The model plus its harness, which runs tools | Claude Code or Codex |
-| **Skill** | Instructions and resources the agent loads when relevant | this repository: `SKILL.md`, `references/`, `scripts/`, `assets/` |
-| **Connector** | An MCP server that gives the agent tools for an application | [prmcp](https://github.com/zahediamrei/prmcp) (MCP server `premiere-connector` plus a Premiere panel), **installed separately** |
-| **Scripts** | Local programs the skill runs for measurement and safety | `scripts/`: footage analysis, music and beat analysis, audio QA, export verification, motion-graphics renderer, session leases |
+| Creative direction | Brief, three treatments that differ in kind, openings and endings designed as deliverables, creative review of exports | Verified in production |
+| Footage discovery | Technical catalogue with downscaled frames, contact sheets and near-duplicate groups; shot catalogue with your notes | Verified (`analyze_footage.py`) |
+| Story and editing | Paper edit, rough and fine cuts, J/L-cuts, pacing passes, alternates on cloned sequences | Verified in Premiere 26.3 |
+| Music-driven editing | Tempo, phrase and section maps; cutting on phrases, not every beat; music edits measured at the splice | Verified (scripts); listening stays with you |
+| Motion graphics and type | Titles, chapter cards and lower thirds rendered as ProRes 4444 with alpha, eased keyframes, safe areas | Verified on macOS (Swift renderer) |
+| Colour | Rec.709 SDR delivery, HLG sources conformed with Premiere's SDR Conform, colour-tag checks | Verified on one production's HLG sources |
+| Sound | Tracks organised by function, designed transitions, passage-by-passage loudness, audio gate | Verified (scripts and FCP XML import) |
+| Platform versions | YouTube 16:9 and Reels 9:16 (native portrait footage first) | Verified; square 1:1 specified and checked by QA, not yet produced |
+| Delivery | Export presets, `verify_export.py` QA, publication package (thumbnail direction, titles, rights note) | Verified (export QA); publication package documented |
 
-Without the connector the skill still analyses footage, plans and reviews, and checks exports. It cannot touch a Premiere timeline, and it says so.
+Each Premiere technique's exact status is in [`references/capability-matrix.md`](references/capability-matrix.md). Features in development are listed in the [roadmap](docs/roadmap.md), not here.
 
-## Tested platforms
+## Quick start
 
-| | Status |
-|---|---|
-| macOS (Apple silicon), Claude Code | **Tested**: discovery, scripts and the full test suite |
-| Adobe Premiere Pro 26.3 through prmcp | **Tested** live in a disposable sandbox project (editing, keyframes, transitions, captions, exports). See `references/capability-matrix.md` for each technique's status |
-| Codex | Project adapters provided; global discovery from `~/.agents/skills` **not yet verified** |
-| Windows, Linux | **Untested.** The Premiere-side scripts (`*.swift`) are macOS-only |
-
-## Requirements
-
-**Required**
-
-- An agent that supports Agent Skills (Claude Code; Codex expected).
-- Python 3.11+ (standard library only, no `pip install`).
-- `ffmpeg` and `ffprobe` on `PATH` (`brew install ffmpeg`).
-
-**For Premiere editing**
-
-- Adobe Premiere Pro (tested on 26.3).
-- [prmcp](https://github.com/zahediamrei/prmcp) installed following its README: Node.js, its MCP server and the **Premiere Connector** panel (Window → Extensions → Premiere Connector).
-
-**Optional**
-
-- Swift (Xcode command-line tools) on macOS for `motion_render.swift` (titles and motion graphics rendered as ProRes 4444 with alpha) and `ocr_frames.swift`.
-
-## Install
-
-Clone the repository wherever you keep projects, then run the installer:
+**You need** macOS, an agent that supports Agent Skills (tested: Claude Code), Python 3.11+ and `ffmpeg`. For timeline editing you also need Adobe Premiere Pro and [prmcp](https://github.com/zahediamrei/prmcp) installed separately.
 
 ```sh
 git clone https://github.com/rikilamadrid/film-editor.git
 cd film-editor
-./install.sh            # link into ~/.agents/skills and ~/.claude/skills
-./install.sh status     # show what is linked where
+./install.sh          # links ~/.agents/skills/film-editor and ~/.claude/skills/film-editor to this clone
+./install.sh status
 ```
 
-The installer only creates symlinks, so there is one copy, which is this clone:
-
-```
-~/.agents/skills/film-editor  ->  <your clone>                    (Codex and other Agent Skills clients)
-~/.claude/skills/film-editor  ->  ~/.agents/skills/film-editor    (Claude Code)
-```
-
-- **Extra Claude Code profiles:** `./install.sh --claude-dir ~/.claude --claude-dir ~/.claude-other`
-- **An existing install in the way:** the installer stops and changes nothing. After comparing, `--replace-existing` moves the old folder to `~/.film-editor/backups/`. It never deletes it, and never puts it in a skills folder where it would load twice.
-- `--dry-run` shows what would happen.
-
-**One project only:** don't install globally. Link the skill into the project instead: `ln -s <your clone> "<project>/.claude/skills/film-editor"`, or run `python3 scripts/session.py link --project "<project>"` (see below), which adds the connector and deny-list adapters too.
-
-### Update and uninstall
+Or use the [Skills CLI](https://github.com/vercel-labs/skills) (tested with `skills@1.9.1`). It installs a copy rather than a clone, so update it with that CLI, not `install.sh`:
 
 ```sh
-./install.sh update      # git pull --ff-only, then re-check the links
-./install.sh uninstall   # remove only the links that point to this clone
+npx skills add rikilamadrid/film-editor -g -a claude-code
 ```
 
-## Connect Premiere Pro
+**Check that it is loaded.** In Claude Code, run `/film-editor` or ask "Which skills do you have for film editing?". The answer should name `film-editor`.
 
-1. Install prmcp and open its panel in Premiere.
-2. Tell the skill where the server is, once per machine. This writes `~/.film-editor/connector.json`:
-   ```sh
-   python3 scripts/session.py connector --node "$(command -v node)" --server /path/to/prmcp/dist/server.js
-   python3 scripts/session.py connector --check
-   ```
-3. Set up each film project folder (it must contain your `.prproj` or a `CLAUDE.md`):
-   ```sh
-   python3 scripts/session.py link --project "/path/to/My Film"
-   ```
-   This adds `.mcp.json` (Claude Code) and `.codex/config.toml` (Codex) for the connector, `.claude/settings.json` with the deny list of ten risky connector tools (arbitrary ExtendScript, save-as, close project, relink, proxies, scratch disks, metadata writes, third-party voice generation), and a link to the skill. An existing file that differs is never overwritten; `link` reports it for you to merge by hand.
-4. Open the agent in the project folder and approve the `premiere-connector` server when asked.
+**First task.** Open your agent in a film's project folder (one holding your `.prproj`, or a `CLAUDE.md` describing the film; see [`examples/project/CLAUDE.md`](examples/project/CLAUDE.md)) and try:
 
-## Start an editing session
+> Catalogue the footage in `01 - Footage` and tell me which moments could open a 60-second vertical reel.
 
-Open your agent in the film's project folder and say what you want. The skill:
+The skill establishes the project, runs the local analysis without touching the originals, and comes back with candidates and its reasons.
 
-1. reads the project's `CLAUDE.md` and `editing/state.md` (the resume point);
-2. checks the session register and takes the project lease (`scripts/session.py status`, then `claim`);
-3. confirms Premiere has the right project open, checks disk space, and tells you where things stand.
+**Connect Premiere** once per machine, then once per project:
 
-Useful openers: `/film-editor resume`, `/film-editor brief`, or simply describe the film.
+```sh
+python3 ~/.agents/skills/film-editor/scripts/session.py connector --node "$(command -v node)" --server /path/to/prmcp/dist/server.js
+python3 ~/.agents/skills/film-editor/scripts/session.py link --project "/path/to/My Film"
+```
 
-Your taste is kept in `~/.film-editor/` (or `$FILM_EDITOR_HOME`): `creative-profile.md`, `sonic-profile.md`, `working-preferences.md` (put your name there if you want to be addressed by it) and a reference library. These files grow from your feedback and only change with your permission.
+Full instructions, including project-only installation: [Getting started](docs/getting-started.md).
 
-## Example requests
+## Example prompts
 
-- "Review this travel reel and suggest a more cinematic opening." It reviews the export and gives three opening treatments that differ in kind, each with its reason. A chosen one is built on a cloned sequence.
-- "Edit these clips into a 30-second vertical sequence." It catalogues the clips, favouring native portrait footage, and writes a paper edit for approval. Then it builds a 1080×1920 sequence in Premiere and exports it for QA.
-- "Improve the pacing and typography of this Premiere timeline." It reads the timeline, proposes specific trims and title treatments, applies them on a versioned duplicate, and verifies them with frame exports.
-- "Inspect the color pipeline and correct an HLG-to-SDR export." It checks source and export colour tags with ffprobe, proposes Premiere's native SDR Conform for the HLG sources (settings are per source, not a universal grade), re-exports, and verifies the export is Rec.709 SDR with `verify_export.py`.
-- "Add tasteful, frame-accurate motion graphics to this sequence." It renders titles with eased keyframes as ProRes 4444 with alpha on macOS, places them on the timeline, and checks entry and exit frames.
-- "Mix this for YouTube." It organises tracks by function, designs transitions, measures each passage in context, and runs the audio gate. You make the listening judgement; the skill never claims to hear.
+Good requests name the material, the deliverable and the feeling, and leave the editing decisions to the conversation.
 
-## What it will not do
+- "Turn my weekend travel footage into a 45-second vertical reel that feels unhurried. Use the portrait clips where you can."
+- "Analyse these recordings and identify the strongest moments for a short documentary. Tell me what story they suggest before cutting anything."
+- "Improve the opening, pacing and typography of my Premiere sequence *Lisbon YT fine v03*. Work on a copy."
+- "Explore three creative motion-design treatments for the title of this scene, then build the one I pick."
+- "Inspect the colour pipeline: some clips look washed out in the export. Find out whether they are HLG, and fix the SDR conversion."
+- "Export the latest version of my film and validate it for YouTube."
+- "Resume." (It continues from `editing/state.md`.)
 
-- Modify, move, re-encode or delete your original media.
-- Save over your main `.prproj` without asking, or edit a sequence marked `APPROVED`.
-- Run arbitrary ExtendScript or bypass the connector's deny list.
-- Claim an edit or export succeeded without re-reading the timeline or measuring the file.
-- Send your footage, frames or audio to a cloud model unless you have approved it for that project and environment.
-- Claim music rights it cannot verify.
+More, with what the agent does in response: [Workflows](docs/workflows.md).
 
-## Limitations
+## How it works
 
-- Premiere's own Legacy and Essential Graphics titles can't be scripted. Text comes from `add_text` (rendered images), `.mogrt` templates or the Swift motion renderer.
-- Many connector tools are available but marked unverified in `references/capability-matrix.md`. The skill dry-runs them or tries them on a clone first.
-- Agents cannot listen. Loudness and spectral measurements inform the mix; you judge it by ear.
-- The session leases and register are a cooperative record between agent sessions, not a security boundary.
-- macOS only for the Swift renderer. Windows and Linux are untested.
+```mermaid
+flowchart LR
+  you([You, the director]) --> agent[AI agent<br/>Claude Code]
+  agent -- loads on demand --> skill[Film Editor skill<br/>SKILL.md + references]
+  agent -- runs --> scripts[Local scripts<br/>Python · Swift · ffmpeg]
+  agent -- MCP --> conn[premiere-connector<br/>prmcp, separate install]
+  conn --> pr[Adobe Premiere Pro]
+  scripts --> media[(Your media<br/>read-only)]
+  scripts --> qa[Verification<br/>catalogues · audio gate · export QA]
+```
 
-## Troubleshooting
+- **Agent:** the model and harness you already use. Film Editor does not include a model.
+- **Skill:** `SKILL.md` (always loaded when relevant, under 150 lines) routes to 23 focused [`references/`](references) loaded only when a task needs them.
+- **Scripts:** standard-library Python, Swift on macOS, and `ffmpeg`. They run on your machine.
+- **Connector:** an MCP server plus a Premiere panel, installed and licensed separately.
+- **Verification:** after every timeline change and every export, the agent re-reads or measures before reporting.
 
-| Symptom | Check |
+Details: [Architecture](docs/architecture.md).
+
+## Integrations
+
+| Integration | Purpose | Required? | Status |
+|---|---|---|---|
+| Adobe Premiere Pro | The editing application | For timeline work | Tested on 26.3 (macOS) |
+| [prmcp](https://github.com/zahediamrei/prmcp) (`premiere-connector`) | MCP tools for Premiere: edit, keyframe, transition, caption, export, export frames | For timeline work | Tested |
+| ffmpeg / ffprobe | Analysis, audio measurement, export QA | Yes | Tested (macOS, Linux CI) |
+| Swift (Xcode CLT) | Motion-graphics renderer, frame OCR | Optional | Tested on macOS |
+| Apple Photos, iCloud retrieval | Find and fetch library media on demand | Optional | In development |
+| whisper.cpp | Local multilingual transcription with timestamps | Optional | In development |
+
+Installing Film Editor installs none of these and grants no permissions. Purpose, platforms, permissions and privacy for each: [Integrations](docs/integrations.md).
+
+## Compatibility
+
+| | Status |
 |---|---|
-| The skill doesn't appear | `./install.sh status`; in Claude Code, `/reload-skills` or restart. |
-| `get_status` says not connected | Premiere running, panel open (Window → Extensions → Premiere Connector), and only one session using port 8095. |
-| `link` prints `NOT SET` | Run `session.py connector --node ... --server ...` first. |
-| `link` prints `SKIPPED` | A project file already exists and differs. Merge the deny list into it by hand. |
-| A script says `missing dependency: ffmpeg` | `brew install ffmpeg`. |
-| `status` says another session holds the lease | Another agent is editing. Work read-only or close it; hand off with `session.py handoff`. |
+| Claude Code on macOS (Apple silicon) | **Tested**: discovery, invocation, activation, references, scripts |
+| Codex, other Agent Skills clients | **Supported by design, not tested**: the skill passes the specification; Codex project adapters included |
+| Linux | **Scripts tested in CI**; no Premiere on Linux |
+| Windows | **Untested** |
+| Premiere Pro 26.3 | **Tested** through prmcp in a sandbox and in production |
 
-## Development
+Full matrix: [Compatibility](docs/compatibility.md).
 
-```sh
-python3 tests/test_skill.py      # structure, spec, installer, adapters, dependency and publication checks (CI)
-python3 tests/test_audio.py      # audio scripts on synthetic signals (needs ffmpeg; CI)
-python3 tests/test_session.py    # session leases; must run inside a Claude Code or Codex session (local only)
-```
+## Privacy and safety
 
-CI also runs the official [`skills-ref`](https://github.com/agentskills/agentskills/tree/main/skills-ref) validator and a secret scan. Before publishing, also run the publication scan with a local list of private words: `FILM_EDITOR_PRIVATE_DENYLIST=~/private-words.txt python3 tests/test_skill.py -k publication`. Keep that list out of the repository.
+- Original media is never modified, moved, renamed or re-encoded. Analysis goes to a separate cache.
+- Every editing session starts with a project backup and a duplicated sequence. Approved sequences are never edited, and exports are never overwritten.
+- One agent session at a time may edit Premiere, enforced cooperatively with leases.
+- The scripts run locally. **But your agent is probably a cloud model:** anything it reads, such as a frame, a contact sheet or a transcript, is sent to its provider. So viewing frames or contact sheets needs your explicit, per-project, per-environment consent, recorded in the project. Audio and video files are never uploaded by the skill.
+- Your taste and history live in `~/.film-editor/`, never in the skill or this repository.
 
-## Credits and licence
+Details: [Privacy](docs/privacy.md).
 
-The Premiere connector is [prmcp](https://github.com/zahediamrei/prmcp) (MIT), itself based on [antipaster/Adobe-Premiere-Pro-MCP](https://github.com/antipaster/Adobe-Premiere-Pro-MCP). It is a separate project and is not included here. Filmmakers and creators named in `references/` are cited as public references; their works are not included.
+## Documentation
 
-Licensed under the [MIT License](LICENSE).
+- [Getting started](docs/getting-started.md): install, connect Premiere, set up a project, first session
+- [Workflows](docs/workflows.md): travel reels, vertical films, experiments, multi-format productions
+- [Architecture](docs/architecture.md) · [Integrations](docs/integrations.md) · [Compatibility](docs/compatibility.md)
+- [Privacy](docs/privacy.md) · [Troubleshooting](docs/troubleshooting.md) · [Roadmap](docs/roadmap.md)
+- Agent-facing references: [`SKILL.md`](SKILL.md) and [`references/`](references)
+
+## Roadmap
+
+Available today: everything in [What it can do today](#what-it-can-do-today). In development, coming from a long-form documentary production: Apple Photos discovery with on-demand iCloud retrieval, local multilingual transcription with timestamped dialogue search, adaptive frame sampling with cached visual analysis, and incremental ingestion for films that grow over time. They land here once they are generalised, tested and documented. See [Roadmap](docs/roadmap.md).
+
+## Contributing
+
+Contributions grounded in real editing experience are the most valuable: a technique with its "when not to", a Premiere recipe you verified, a QA check that caught a real problem, a media-source adapter, or a test. Read [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues privately as described in [SECURITY.md](SECURITY.md).
+
+## License and credits
+
+A Lamadrid Labs project. MIT License, © 2026 Ricardo Lamadrid. See [LICENSE](LICENSE).
+
+The Premiere connector is [prmcp](https://github.com/zahediamrei/prmcp) (MIT) by zahediamrei, based on [antipaster/Adobe-Premiere-Pro-MCP](https://github.com/antipaster/Adobe-Premiere-Pro-MCP). It is a separate project and is not bundled. Filmmakers and creators named in `references/` are cited as public references; none of their work is included.
+
+Film Editor is an independent project. It is not affiliated with or endorsed by Adobe, Apple, Anthropic or OpenAI. Premiere Pro is a trademark of Adobe.

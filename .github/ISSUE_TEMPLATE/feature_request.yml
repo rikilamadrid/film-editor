@@ -1,0 +1,20 @@
+name: Technique or feature
+description: A creative technique, Premiere recipe, integration or tool
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you want to make, and what gets in the way?
+    validations:
+      required: true
+  - type: textarea
+    id: craft
+    attributes:
+      label: The craft
+      description: When does this technique serve a film, and when should it not be used?
+  - type: textarea
+    id: verified
+    attributes:
+      label: Have you done this for real?
+      description: Tools, versions and what you observed. Unverified ideas are welcome; say so.

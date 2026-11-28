@@ -1,0 +1,35 @@
+# Compatibility
+
+Statuses: **Tested** (exercised on real systems), **Supported by design** (meets the specification; not exercised), **Experimental**, **Unsupported**, **Planned**. Passing the Agent Skills specification is not the same as an integration test, and this page keeps the two apart.
+
+## Agents
+
+| Agent | Status | Evidence |
+|---|---|---|
+| Claude Code (macOS) | **Tested** | Global discovery from an unrelated folder, `/film-editor` invocation, automatic activation for editing requests and none for unrelated ones, on-demand reference loading, script paths resolved through the install links |
+| Codex | **Supported by design** | Project adapter (`.codex/config.toml`, `AGENTS.md`) and session leases written for it; global discovery from `~/.agents/skills` not yet verified |
+| Other Agent Skills clients | **Supported by design** | `skills-ref validate` passes in CI; Premiere work needs MCP support and a way to deny tools |
+
+## Operating systems
+
+| OS | Skill and Python scripts | Swift scripts | Premiere editing |
+|---|---|---|---|
+| macOS 26 (Apple silicon) | **Tested** | **Tested** | **Tested** |
+| Linux | **Tested** in CI (Ubuntu) | **Unsupported** | **Unsupported** (no Premiere) |
+| Windows | **Untested** (`install.sh` needs a POSIX shell) | **Unsupported** | **Untested** (prmcp ships a Windows installer) |
+
+## Applications and tools
+
+| Component | Version tested | Status |
+|---|---|---|
+| Adobe Premiere Pro | 26.3.0 | **Tested** in a sandbox project and in production |
+| prmcp (`premiere-connector`) | upstream commit `a20851b` | **Tested** |
+| Python | 3.12 (CI), 3.14 (macOS) | **Tested**; 3.11+ required for `tomllib` |
+| ffmpeg / ffprobe | 8.1 (macOS), 8.0 (Ubuntu CI) | **Tested** |
+| Skills CLI (`npx skills`) | 1.9.1 | **Tested**: global install for Claude Code |
+| Apple Photos / iCloud | | **Planned**: in development |
+| whisper.cpp | | **Planned**: in development |
+
+## Connector techniques
+
+Premiere techniques have their own status (demonstrated, verified, available but unverified) in [`references/capability-matrix.md`](../references/capability-matrix.md). The agent dry-runs or sandbox-tests anything unverified before relying on it.

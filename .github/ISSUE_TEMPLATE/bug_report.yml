@@ -1,0 +1,32 @@
+name: Bug report
+description: Something the skill or a script did wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Please don't attach personal footage, frames, transcripts or project files. Synthetic reproductions are best.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce
+      description: The request you gave the agent, or the script command and its output.
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: Film Editor version, agent and version, OS, Premiere version (if relevant), prmcp commit (if relevant)
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: [Creative guidance, Premiere editing, Footage or music analysis, Audio, Motion graphics, Export QA, Installation, Session safety, Documentation]

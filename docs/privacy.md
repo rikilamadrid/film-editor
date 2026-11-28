@@ -1,0 +1,39 @@
+# Privacy and safety
+
+## Your media
+
+- **Originals are read-only.** The skill never modifies, moves, renames, re-encodes or deletes source media. Analysis output goes to `<project>/.film-editor/`, and `analyze_footage.py` refuses a cache inside the footage folder.
+- **Your project is protected.** Before an editing session the `.prproj` is copied to a dated backup and the sequence is duplicated. Work happens on the copy. Sequences marked `APPROVED` are never edited, and exports are never overwritten. The agent asks before saving over your main project file.
+- **One editor at a time.** A lease lets only one agent session edit Premiere. A session that finds another one active works read-only and tells you.
+- **Risky tools are denied.** Each project's adapter blocks arbitrary ExtendScript, save-as, close project, proxies, relinking, scratch disks, metadata writes and third-party voice generation.
+
+## Local tools, cloud agents
+
+The scripts run on your machine, but **local processing does not mean the output stays local**. Most agents run on a cloud model. Anything the agent *reads*, such as a JSON catalogue, a downscaled frame, a contact sheet, a transcript or a timeline listing, is sent to that model's provider under your account's terms.
+
+So the skill separates:
+
+| Kind | Default |
+|---|---|
+| Measurements and metadata (durations, loudness, colour tags, timeline structure) | Read by the agent as part of normal work |
+| Frames, contact sheets, thumbnails | **Not viewed** until you approve it for this project **and** this environment (account and harness). The approval is recorded in the project's `editing/state.md`; a yes in one environment does not carry to another |
+| Original video and audio files | **Never uploaded** by the skill |
+| Exports to `export_frame` | Written to disk (`returnImage: false`), never returned inline by default |
+
+Approve per project and say what's in scope, for example: "Downscaled frames and contact sheets are fine for this film; keep anything from the bedroom footage out." In an employer's or client's environment, the default is no.
+
+## Your data and the skill
+
+- Your preferences, taste, sonic profile, reference library, session register and connector paths live in `~/.film-editor/` (or `$FILM_EDITOR_HOME`). A film's decisions and notes live in its project folder. Neither is ever part of this repository.
+- The skill keeps no film state in a harness's memory or config folder. The harness still keeps its own conversation transcripts there, which the skill can't prevent.
+- Profile files change only with your agreement.
+
+## Dependencies
+
+- Installing Film Editor installs nothing else and grants no permissions.
+- The agent asks before installing anything or changing an application or security setting.
+- Scripts use the Python standard library plus ffmpeg and Swift; there are no package dependencies to audit.
+
+## Reporting a problem
+
+See [SECURITY.md](../SECURITY.md).
