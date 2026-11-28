@@ -853,6 +853,10 @@ def self_test():
         maxd = max(abs(r["delta_B_minus_A"]["loudness"] or 0) for r in jb["sections"])
         checks["gain-matched copy within 0.5 LU per section"] = maxd <= 0.5
         checks["gain-matched copy: no differences flagged"] = not any(r["notes"] for r in jb["sections"])
+        for r in jb["sections"]:
+            if r["notes"]:
+                print(f"  note  gain-matched copy, {r['t']}-{r['t_end']} s: {'; '.join(r['notes'])} "
+                      f"(A {r['A']}, B {r['B']})")
         checks["brighter copy flagged in presence"] = any("2-5 kHz" in n for r in jc["sections"] for n in r["notes"])
         js, mp, jp, _ = report(m, probs, whole, med, -16.0, -2.0, td, "selftest")
         checks["json under 64 KB"] = jp.stat().st_size < 65536
