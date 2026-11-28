@@ -8,7 +8,33 @@ All notable changes to Film Editor, by Lamadrid Labs. The format follows [Keep a
 
 ## Unreleased
 
-Nothing yet. 1.1.0 is reserved for the Media Intelligence capabilities being validated in a documentary production (Apple Photos integration, local transcription, footage analysis and incremental ingestion; see `docs/roadmap.md`).
+Nothing yet. The Media Intelligence capabilities being validated in a documentary production (Apple Photos integration, local transcription, incremental ingestion; see `docs/roadmap.md`) move to the next minor release.
+
+## 1.1.0 — 2026-11-28
+
+Production capabilities validated in two personal productions, generalised and tested on synthetic media. No private media, names or production data were moved; every new tool is optional and local.
+
+### Added
+- **Subject identity per used window** (`scripts/subject_qa.py`, `scripts/vlm_client.py attrs`): attribute evidence on face crops (child or adult, age, glasses) compared with role profiles gives per-window verdicts (P-strong, P-likely, P+S, S-only, adults, no-face). Identity recognition by a VLM and by generic embeddings was measured as unreliable and is documented as not to be used.
+- **Authoritative director corrections**: an append-only, protected corrections log applied after the rules; a protected entry is replaced only with `--supersede`.
+- **Subject-relevance QA for a cut** (`subject_qa.py qa`): per-shot verdict summary; fails on protagonist shots that are sibling-only or adults-only, warns when too much is unverified.
+- **Whole-shot visibility and subject-aware reframing** (`scripts/frame_track.py`, `scripts/vision_dense.swift`): coverage over the whole window with the upper-body rule, a "recompose" verdict below threshold, tracking without stale boxes, leading gaps held at the first detection, smoothing, a speed limit, at most four eased keyframes, and asymmetric band crops with a compensating position.
+- **Audio-event-driven discovery** (`scripts/sound_events.swift`, `scripts/action_events.py`): cheer onsets with an attempt-make-reaction window (onset −3.0 s to +1.6 s), laughter moments, optional motion energy, and a drafted accelerating montage run.
+- **Intent-to-XML builder** (`scripts/edit_build.py`): plan, FCP7 XML with centre-only Basic Motion, edit list and native position/crop operations; stack tiles for diptychs and triptychs, J-led sound (`a_lead`), delayed picture (`v_delay`), per-shot peak cap, music offset, ducking and fades, a card track. **Source-duration validation**: out-points past the media end are never written, and `--validate` checks an existing plan.
+- **Shot-by-shot render matching** (`scripts/render_match.py`): each shot correlated with its source as planned, with asymmetric top/bottom and left/right crops and interpolated keyframed positions, plus an **edge scan** for black or letterbox borders where the shot should fill.
+- **Polite shared local VLM client** (`scripts/vlm_client.py`): waits for idle slots, waits while the server is unreachable, retries with backoff, never caches error answers; `ask`, `scan` (focused per-frame questions for eyelines, cutaways and event checks) and `attrs`.
+- **Single-pass frame sampling** (`scripts/frame_sample.py`): one decode pass per clip on a time grid, VideoToolbox first on macOS.
+- `references/subject-and-action.md`: identity, corrections, subject QA, visibility, reframing, sound-event discovery, sports montages, eyelines and cutaways, compositions, sound bridges, the local VLM, and operational lessons (pid files instead of `pkill -f`, SQLite WAL copies).
+- `tests/test_production.py` (also in CI): synthetic regression tests for all of the above, with the VLM server mocked on 127.0.0.1.
+
+### Improved
+- `references/premiere.md`: FCP XML Basic Motion centre is unreliable (write centre only, position natively and read back); keyframed Position with ease verified; the duplicate volume-key quirk; rotated phone clips that import unrotated; A/V links lost on XML import; `overwrite_clip` creating a new audio track; non-16:9 sources; delayed stack tiles; source ranges inside the media.
+- `references/delivery-qa.md`: shot content and framing, subject relevance and source ranges join the checklist, with a section on shot-level QA from the plan.
+- `references/sound-design.md`: natural sound emphasis and sound bridges. `references/environments.md`: lessons from an ownership transfer between productions. `references/footage-analysis.md`, `references/capability-matrix.md`, `SKILL.md` (routing and two rules), README and docs updated.
+- `verify_export.py` usage says that `--black-ok` is repeated per range.
+
+### Deferred
+- Paper-edit intent language, edit reverse-mapping, shared originals between productions, placeholder-safe selection matching, sibling-role import, a `motion_render` arc layer, and session-status improvements from the ownership transfer: see `docs/roadmap.md`.
 
 ## 1.0.1 — 2026-11-28
 
