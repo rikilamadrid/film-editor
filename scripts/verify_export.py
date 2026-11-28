@@ -8,7 +8,7 @@ JPEGs are for the director, or for an agent session (any harness) only when clou
 Usage:
   verify_export.py FILE OUT_DIR [--platform youtube|reel|square|none] [--width W --height H]
                    [--fps F] [--duration S --duration-tol 0.1] [--color bt709]
-                   [--black-ok START-END ...] [--lufs-target LUFS] [--lufs-range LO HI] [--tp-limit -2]
+                   [--black-ok START-END] [--lufs-target LUFS] [--lufs-range LO HI] [--tp-limit -2]
 
 Platform presets (overridable): youtube 1920x1080, reel 1080x1920, square 1080x1080; 30 fps; bt709.
 Audio defaults (revised 2026-11-27, audio-aware brief): true peak FAIL above -2 dBTP (--tp-limit -1
@@ -17,6 +17,7 @@ restores the old limit); loudness target youtube -16.5 LUFS (accepted -17.5 to -
 balance check, never a reason to push a limiter). --lufs-target T alone keeps the old T±1 range;
 --lufs-range LO HI sets the range explicitly. For a timestamped audio problem list and the
 pre-delivery audio gate run audio_qa.py.
+--black-ok takes one range per flag; repeat it for several ranges (no comma lists).
 Writes OUT_DIR/<stem>.qa.json, OUT_DIR/<stem>.qa.md and OUT_DIR/<stem>_qa_NN.jpg.
 """
 import argparse, json, re, statistics, subprocess, sys, tempfile

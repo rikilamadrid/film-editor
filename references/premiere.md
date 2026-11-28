@@ -130,13 +130,15 @@ Verify with `get_clips_at_time T+x/2`.
 verified; levels matched predictions within 0.1 dB in the export). **Keyframed volume is verified:**
 `set_clip_volume` with `time` (seconds) adds a keyframe and returns the full keyframe list (verified: keyframes
 at 15.1, 15.3 and 15.9 s making a 30 dB dip measured about 30 dB in the export; checkpoints also restore volume
-keyframes). Transform and opacity keyframes are a separate matter: unverified. Track volume, channel volume,
-mute: unverified.
+keyframes). Track volume, channel volume, mute: unverified. **Duplicate-key quirk (production):**
+`set_clip_volume` with a `time` that already holds a key adds a second key at that time instead of replacing it;
+remove the old key (`remove_keyframe`) and read the list back.
 
 **Framing.** `set_clip_transform` with pixel x/y and percent scale (verified). Fill scale =
 `100 × max(seqW/srcW, seqH/srcH)` using the clip's *display* size: 1920×1080 into 1080×1920 → 177.78. Reframe
-by moving x (centre = seqW/2). Rotation metadata (iPhone portrait) is honoured (verified). Keyframed moves via
-`time` param: unverified. `auto_reframe_sequence`: unverified; prefer native portrait footage for portrait cuts.
+by moving x (centre = seqW/2). Rotation metadata (iPhone portrait) is usually honoured (verified; see the
+exception below). Keyframed moves: see "Positions, keyframes and crops". `auto_reframe_sequence`: unverified;
+prefer native portrait footage for portrait cuts, and `scripts/frame_track.py` for subject-aware reframes.
 
 **Colour (Lumetri).** `apply_effect effectName:"Lumetri Color"` (verified). Lumetri property *names repeat*
 (two Temperature, three Saturation): always address by index after `get_clip_effects`. Indices seen on 26.3:
@@ -178,6 +180,35 @@ for slow motion from high-frame-rate clips, test `set_override_frame_rate` on a 
   - Premiere's export reports clips beside a transition with start or end −1 and their in-point at the transition head (half the transition earlier). That is not a sync error.
   - `export_fcp_xml` ignores its sequence argument and exports the active sequence.
 - **SDR Conform:** HLG clips list as Lumetri then SDR Conform in `get_clip_info` even when SDR Conform was applied first. Previously approved clips list the same way.
+
+**Positions, keyframes and crops (verified in two productions, Premiere 26.3).**
+- **FCP XML Basic Motion `center` is unreliable.** Horizontal offsets come out as a fraction of the sequence width,
+  but the vertical offset is scaled by a source-dependent factor (three different factors seen for three source
+  sizes). Write the XML with scale and a centre of 0,0 only (`scripts/edit_build.py` does), then apply every
+  position and crop natively from its `native.json` with `set_clip_transform`, and read each back with
+  `get_clip_transform`.
+- **Keyframed Position is verified:** `set_clip_transform` with `time` (seconds) at each key, then
+  `set_keyframe_interpolation` `ease` on those keys, then `get_keyframes`. Keep a reframe to at most four keys
+  (`frame_track.py`), and check the export with `render_match.py --track`.
+- **Asymmetric crops** (`cropTop` ≠ `cropBottom`, or left/right) keep the clip's anchor: the kept strip stays
+  where it was in the clip, so move the clip to put it where the composition wants it (`frame_track.py` gives
+  the compensating position for bands).
+- **Non-16:9 sources** (4:3, 3:4) pillarbox or overflow a band at "fit": default to fill, and crop bands natively.
+- **A rotated phone clip can import unrotated.** One of 65 rotated clips came in as a 1920×1080 item (the project
+  item was first created by a test XML). Detect it by comparing `get_project_item_info` Video Info with the
+  ffprobe display size (rotation applied), or with `render_match.py` (a sideways shot scores near zero); fix it
+  with `set_clip_transform` rotation 90 and the matching scale, then read back.
+- **A/V links do not survive XML import.** Video and its audio arrive unlinked: move, trim and remove them
+  together deliberately, or relink with `link_clips` and verify.
+- **`overwrite_clip` on V2 with A2 locked created a new A3** for the linked audio. Lock and `dry_run` as in §2,
+  and read where the audio landed.
+- **Delayed stack tiles:** a tile whose picture starts late (`v_delay`) imports with its source in-point shifted by
+  the same delay, so it stays in sync with its sound.
+
+**Source ranges must lie inside the media.** A requested out-point past the end of a clip rendered black frames
+(production). Before `overwrite_clip`, `insert_clip` or an XML import, check `sourceOut ≤ media duration − one
+frame` (`get_project_item_info` Media End, or `scripts/edit_build.py --validate PLAN.json`), and after placing,
+read back the clip's `sourceOut` and duration.
 
 **Offline media.** `get_project_item_info` did *not* flag a file that went missing during the session. Check
 locally: `get_project_items recursive:true`, then test every `mediaPath` exists on disk.

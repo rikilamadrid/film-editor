@@ -34,18 +34,31 @@ prmcp is MIT-licensed, by zahediamrei, based on antipaster/Adobe-Premiere-Pro-MC
 
 | | |
 |---|---|
-| Purpose | `motion_render.swift` renders titles and graphics from an editable JSON spec to PNG sequences and ProRes 4444 with straight alpha. `ocr_frames.swift` detects on-frame text with Apple's Vision framework |
+| Purpose | `motion_render.swift` renders titles and graphics from an editable JSON spec to PNG sequences and ProRes 4444 with straight alpha. `ocr_frames.swift` detects on-frame text with Apple's Vision framework. `vision_dense.swift` gives timed person and face boxes (Vision) for reframing and subject checks; `sound_events.swift` gives a sound-event timeline (SoundAnalysis: cheering, applause, laughter, ...) for finding moments. All on-device |
 | Required | Optional; needed for rendered motion graphics |
 | Platforms | macOS only |
 | Install | Xcode command-line tools (`xcode-select --install`) |
 | Permissions | None beyond file access |
 | Privacy | Local only |
-| Status | **Tested**: renders verified frame-accurate in Premiere 26.3 |
+| Status | **Tested**: renders verified frame-accurate in Premiere 26.3; the detectors used in two personal productions. Not available on Linux: the scripts that call them accept precomputed JSON instead |
 | Limits | Missing fonts fall back silently in CoreText; the renderer prints a warning |
+
+## Local vision-language model (llama.cpp)
+
+| | |
+|---|---|
+| Purpose | Attribute questions on face crops (child or adult, age band, glasses) for per-window subject verdicts, and focused per-frame questions (looking direction, an object held up) for eyelines, cutaways and event checks (`scripts/vlm_client.py`) |
+| Required | Optional. Everything else works without it |
+| Platforms | Any platform llama.cpp supports; validated on macOS (Apple silicon) |
+| Install | You install llama.cpp (for example `brew install llama.cpp`) and download a vision GGUF with its mmproj file (validated: Qwen2.5-VL-7B Q4_K_M, about 5 GB) into `~/.film-editor/models`. Run `llama-server` bound to 127.0.0.1. Weights are never bundled |
+| Permissions | None beyond file access; the server listens on loopback only |
+| Privacy | Local only: frames and crops go to a process on this machine. Answers refer to people by role, never by name |
+| Status | **Tested** in two personal productions, sharing one server. Identity recognition by the model is **unreliable** and not offered; attributes are |
+| Limits | About 27 s per multi-frame item on a laptop. A shared server belongs to whoever started it: the client waits for idle slots, waits while it is down, and never stops it |
 
 ## In development
 
-These are being built during a long-form documentary production. They are **not available in this release**; see the [Roadmap](roadmap.md).
+These are being built during a long-form documentary production and are planned for the next minor release. They are **not available in this release**; see the [Roadmap](roadmap.md).
 
 | Integration | Intended purpose | Planned shape |
 |---|---|---|

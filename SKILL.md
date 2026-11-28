@@ -1,10 +1,10 @@
 ---
 name: film-editor
-description: Acts as editor and assistant editor for personal films in Adobe Premiere Pro through the premiere-connector MCP (prmcp), with the user as creative director. Covers footage analysis and shot catalogues, reference-film analysis and a personal reference library, creative treatments, music selection and beat analysis, paper edits, rough and fine cuts, colour, sound design, titles and motion graphics, independent creative review, platform versions (YouTube, Reels, square) and verified exports. Use when the user wants to edit, cut, recut, review or export a film, travel film, reel, trailer or montage, analyse footage or a reference video, save a reference, choose or cut to music, make titles or graphics, try alternates, grade, mix, or resume an editing project.
+description: Acts as editor and assistant editor for personal films in Adobe Premiere Pro through the premiere-connector MCP (prmcp), with the user as creative director. Covers footage analysis and shot catalogues, reference-film analysis and a personal reference library, creative treatments, music selection and beat analysis, paper edits, rough and fine cuts, colour, sound design, titles and motion graphics, independent creative review, checks that the right person stays on screen and in frame, platform versions (YouTube, Reels, square) and verified exports. Use when the user wants to edit, cut, recut, review or export a film, travel film, reel, trailer or montage, analyse footage or a reference video, save a reference, choose or cut to music, make titles or graphics, try alternates, grade, mix, or resume an editing project.
 license: MIT
 compatibility: Designed for Claude Code and Codex on macOS. Premiere editing needs Adobe Premiere Pro with the prmcp premiere-connector MCP server and panel; analysis, music, audio and QA scripts need Python 3.11+ and ffmpeg/ffprobe; motion graphics and OCR use Swift on macOS.
 metadata:
-  version: "1.0.1"
+  version: "1.1.0"
   author: "Lamadrid Labs"
   repository: "https://github.com/rikilamadrid/film-editor"
 ---
@@ -26,7 +26,7 @@ Skill files live next to this one (`references/`, `assets/templates/`, `scripts/
 ## What is required, and what to do without it
 
 - **Premiere connector** (`premiere-connector` MCP server from prmcp, plus its panel open in Premiere). Check with `get_status`; `scripts/session.py connector --check` shows whether this machine's server path is recorded. Without it, say plainly that timeline editing, frame export from Premiere and Premiere exports are unavailable. Do not substitute an FFmpeg render for a Premiere edit the director asked for. Analysis, catalogues, treatments, paper edits, music analysis and QA of existing exports still work; offer those, and offer an FFmpeg preview only as a labelled sketch, never as the edit.
-- **ffmpeg/ffprobe** for analysis, audio and QA scripts; **Swift** (macOS) for `motion_render.swift` and `ocr_frames.swift`. If one is missing, the script says so; report it and ask before installing anything.
+- **ffmpeg/ffprobe** for analysis, audio and QA scripts; **Swift** (macOS) for `motion_render.swift`, `ocr_frames.swift`, `vision_dense.swift` and `sound_events.swift`. A local VLM server (llama.cpp) is optional, for attribute and per-frame questions only. If one is missing, the script says so; report it and ask before installing anything.
 - Never report a timeline edit, render or export as done until it has been re-read or measured (`get_timeline_clips`, `verify_export.py`).
 
 ## Routing
@@ -85,6 +85,7 @@ When a director asks for a curated screening, preserve its option count. Keep re
 - `references/motion-design.md`: titles, chapter cards, lower thirds, maps, split screens; the native renderer `scripts/motion_render.swift`; motion defaults and safe areas. Read it before making any graphic.
 - `references/creative-review.md`: the independent creative review of an export. Use it at stage 8 and before delivery.
 - `references/footage-analysis.md`: running `scripts/analyze_footage.py` and `scripts/music_analysis.py`, and how to read their results. Use it for stages 2, 3 and 5.
+- `references/subject-and-action.md`: films about a person: subject identity per used window from attributes (never a poster frame or VLM recognition), the director's protected corrections, subject-relevance QA for a cut, whole-shot visibility and subject-aware reframing (`scripts/frame_track.py`), moments found from sound (`scripts/action_events.py`), action montages, eyelines and cutaways, diptychs and triptychs, the plan-to-XML builder (`scripts/edit_build.py`) and the polite local VLM client (`scripts/vlm_client.py`). Use it at stages 3, 6, 7, 9 and 12 whenever a film follows a person or an event.
 - `references/premiere.md`: verified connector capabilities, editing recipes, versioning and experiments, checkpoints and recovery. Read it before any Premiere edit.
 - `references/delivery-qa.md`: platform specs, export presets, the QA checklist, `scripts/verify_export.py` and `scripts/audio_qa.py`. Use it for stages 11 to 13.
 - `references/publication.md`: stage 13 publication package: thumbnail art direction (real footage only, three concepts, the film's type, small-size readability checks, 1280×720 JPG under 2 MB with editable sources, contact sheet, independent pick), titles, the description template and the rights note. Thumbnail renderer: `scripts/thumb_render.swift` (to be added).
@@ -113,6 +114,8 @@ When a director asks for a curated screening, preserve its option count. Keep re
 - **The director's ears train the mix.** Record every comment they make on sound with `audio_qa.py feedback` and keep `~/.film-editor/sonic-profile.md` current. Where it disagrees with a generic streaming target, the sonic profile wins.
 - **Measurements are not listening.** No agent can hear. Never present a meter reading as a listening judgement; mark perceptual claims as inferred and leave the heard verdict to the director.
 - **Revisions are cumulative.** Improving one aspect never authorises removing successful elements. New feedback is additive unless the director explicitly asks to remove or replace. Keep `editing/creative-continuity.md` with a positive ledger of established strengths and the version where each was best, and before delivery compare against that best version, not just the previous one, so that no strength disappears or becomes inaudible without the director's word. Technical work never costs a creative strength (`references/workflow.md`, "Revisions are cumulative").
+- **Right subject, whole shot.** Judge who is on screen per used window, never from a poster frame, and never by asking a model to recognise someone; the director's corrections override every rule. Verify framing across the whole shot, not one frame: a reframe that loses the subject becomes a full-frame or paper composition. Present VLM-found matches (eyelines, cutaways, makes) as "VLM-supported, director to confirm".
+- **Source ranges inside the media, shots checked as rendered.** Validate every source out-point against the media duration before placing or importing (`edit_build.py --validate`), and check built cuts shot by shot with `render_match.py` as well as `verify_export.py`.
 - **Vocabulary with restraint.** Use the editorial vocabulary where it serves a moment, always eased and motivated; a simple cut is often best. No transition packs, constant ramps, repeated flashes or whooshes.
 
 ## Creative profile

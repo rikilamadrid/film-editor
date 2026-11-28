@@ -28,6 +28,7 @@ git clone https://github.com/rikilamadrid/film-editor.git && cd film-editor
 python3 tests/test_skill.py      # structure, spec, installer, adapters, publication scan
 python3 tests/test_smoke.py      # synthetic media end to end (needs ffmpeg)
 python3 tests/test_audio.py      # audio scripts (needs ffmpeg)
+python3 tests/test_production.py # plan builder, render match, reframing, events, subject QA, VLM client (needs ffmpeg)
 python3 tests/test_session.py    # session leases; run it from inside a Claude Code or Codex session
 ```
 

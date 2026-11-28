@@ -86,6 +86,10 @@ Never fill a subjective column from numbers alone. Mark it `?` until someone has
 
 Either way, fill `assets/templates/footage-catalogue.md` in `editing/`, keeping script output and human judgement visibly separate.
 
+### Deeper, optional analysis for films about people and events
+
+For subject identity per used window, whole-shot framing, sound-event discovery of late moments (cheers, laughter) and focused per-frame questions, see `references/subject-and-action.md`. The tools are local: `scripts/frame_sample.py` (one decode pass per clip on a time grid), `scripts/vision_dense.swift` and `scripts/sound_events.swift` (Apple Vision and SoundAnalysis, macOS), `scripts/action_events.py`, `scripts/frame_track.py`, `scripts/subject_qa.py`, and `scripts/vlm_client.py` for an optional local VLM. A catalogue kept in SQLite with WAL must be copied with `sqlite3 SRC ".backup DST"` or opened read-only, never by copying the `.sqlite` file alone.
+
 ## 4. Music analysis (stage 5)
 
 ```bash

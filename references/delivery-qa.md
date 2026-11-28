@@ -41,6 +41,9 @@ Who checks what:
 | 2 | Frame rate and colour space | auto | FAIL if r/avg fps differ from target or tags aren't bt709; WARN if untagged |
 | 3 | Black frames and unintended gaps | auto + Premiere | blackdetect ≥ 0.1 s: FAIL inside the programme unless passed as `--black-ok`, WARN at head/tail. In Premiere, scan `get_timeline_clips` for gaps on V1 and on every audio track |
 | 4 | Framing and scaling | Premiere + human | `get_clip_transform` per clip: scale gives no letterbox or pillarbox (for example 177.78% for 16:9 → 9:16), position is intentional; check safe zones on title frames |
+| 4b | Shot content and framing | auto (from the plan) | `render_match.py PLAN EXPORT`: each shot correlated with its source as planned (crops, keyframed positions). A sideways, wrong, mis-scaled or misplaced shot scores low; the edge scan flags black borders where the shot should fill. Exit 1 on either |
+| 4c | Subject relevance | auto + human | `subject_qa.py qa`: per-shot window verdicts; FAIL on a protagonist shot that is sibling-only or adults-only; WARN when more than a quarter is unverified. See `references/subject-and-action.md` |
+| 4d | Source ranges | auto | `edit_build.py --validate PLAN.json`: every source out-point inside its media (an out-point past the end renders black) |
 | 5 | Missing or offline media | Premiere + local | `get_project_items recursive:true`, then check that every `mediaPath` exists on disk (`get_project_item_info` did not flag a file that went missing mid-session; treat its `offline: true` as a FAIL when present, but never its absence as a PASS). Also confirm no Premiere "Media Offline" frames appear in the QA frames |
 | 6 | Audio clipping and true peak | auto | True peak > −2 dBTP is a FAIL (`--tp-limit` overrides); `audio_qa.py` gives the times of clipped and over-limit windows |
 | 7 | Abrupt audio cuts, dropouts | auto + human | INFO on ≥ 12 LU jumps within 0.4 s; WARN on silence < −50 dBFS inside the programme. Listen at each flagged time: a hard cut may be intended |
@@ -64,6 +67,19 @@ python3 -I "$SKILL_DIR/scripts/verify_export.py" "<project root>/exports/<file>.
 Exit 1 means at least one FAIL. Output goes to `qa/<stem>.qa.md` and `.qa.json`, plus six local QA JPEGs. Those JPEGs follow the same viewing rule as all personal frames: the director looks, or an agent session looks only with cloud visual review permission for this environment.
 
 Tested on the sandbox exports (landscape 15.5 s, portrait 9 s: PASS) and on a synthetic file with planted defects. That file was correctly failed on resolution, fps, duration, a 1 s black gap and +5.5 dBTP clipping, and warned on untagged colour, 44.1 kHz mono audio and a 1 s dropout. Limits: blackdetect needs at least 0.1 s of near-black, so a one-frame dip midpoint is not reported. Colour sampling is a mean every 2 s, so it catches drift and mismatched shots, not local problems.
+
+### Shot-level QA from the plan
+
+When the cut was built from a plan (`scripts/edit_build.py`), check the export shot by shot as well as as a file:
+
+```bash
+python3 -I "$SKILL_DIR/scripts/edit_build.py" --validate "<project root>/.film-editor/build/<name>.plan.json"
+python3 -I "$SKILL_DIR/scripts/render_match.py" "<project root>/.film-editor/build/<name>.plan.json" \
+  "<project root>/exports/<file>.mp4" --samples 3 --track "<project root>/.film-editor/build/<name>.track.json" \
+  --json "<project root>/.film-editor/qa/<file>.render-match.json"
+```
+
+`render_match.py` builds the expected picture of each shot locally from the source (rotation applied, scaled, cropped, positioned, keyframes interpolated) and correlates it with the export at the same time (grayscale, 1/8 size). In production a well-placed shot scored 0.96–0.99 and a clip that had imported sideways scored −0.09, which `verify_export.py` could not see. The default threshold is 0.6; investigate anything below it, and also the lowest few above it. Shots over a busy paper background or under a graphic score lower for honest reasons: look before changing anything. The edge scan compares a strip on each side of the export with the expected picture and reports black there only when the shot should cover it (a missing fill, a crop that left a band, a rotated source). `verify_export.py`'s blackdetect still covers whole black frames, and its silence check covers dropouts; pass `--black-ok` once per intended range (repeat the flag; comma lists are not accepted).
 
 ### Audio QA: `scripts/audio_qa.py`
 

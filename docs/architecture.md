@@ -43,6 +43,7 @@ flowchart TB
 | `creative-intelligence.md`, `creative-languages.md`, `creative-radar.md`, `creative-library.md`, `creative-reference.md`, `creative-review.md` | treatments that differ in kind, reference analysis, independent review |
 | `sound-and-music.md`, `sound-design.md`, `sound-mixing.md`, `audio-aware-editing.md` | music editing, audio roles, mixing and the audio gate |
 | `motion-design.md`, `publication.md` | titles, graphics, thumbnails and metadata |
+| `subject-and-action.md` | the right person on screen and in frame, moments found from sound, action montages, eyelines, cutaways, compositions |
 
 ## 2. Premiere operations
 
@@ -66,6 +67,10 @@ Scripts in `scripts/` use the Python standard library, plus ffmpeg/ffprobe or Sw
 | `verify_export.py` | independent delivery QA of an export |
 | `storage.py` | disk tiers, estimates, post-export housekeeping plans |
 | `motion_render.swift`, `ocr_frames.swift` | titles and graphics as PNG/ProRes 4444 with alpha; on-frame text detection |
+| `edit_build.py`, `render_match.py` | editorial intent to plan and FCP XML with source-duration validation; shot-by-shot render match and edge scan |
+| `frame_sample.py`, `vision_dense.swift`, `frame_track.py` | single-pass analysis frames; person and face boxes; whole-shot coverage and subject-aware reframes |
+| `sound_events.swift`, `action_events.py` | sound-event timeline; cheer and laughter moments, drafted montage runs |
+| `subject_qa.py`, `vlm_client.py` | per-window subject verdicts, protected corrections, cut QA; polite client for an optional local VLM |
 
 ## 4. Environment, safety and verification
 
