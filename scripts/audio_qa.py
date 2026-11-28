@@ -811,15 +811,15 @@ def self_test():
         clip = "clip(1.6*sin(2*PI*440*t)\\,-1\\,1)"
         dense = "0.7*sin(2*PI*1000*t)+0.25*sin(2*PI*3000*t)"
         segs = [  # expected problems noted per segment
-            gen("a.wav", "anoisesrc=c=pink:a=0.05:r=48000", 4, dup),
+            gen("a.wav", "anoisesrc=c=pink:a=0.05:r=48000:s=11", 4, dup),
             gen("b.wav", "anullsrc=r=48000:cl=stereo", 1.5),                         # 4.0-5.5 silence
-            gen("c.wav", "anoisesrc=c=pink:a=0.05:r=48000", 1.5, dup),
+            gen("c.wav", "anoisesrc=c=pink:a=0.05:r=48000:s=12", 1.5, dup),
             gen("d.wav", f"aevalsrc={clip}|{clip}:s=48000", 3),                      # 7-10 clipping, jump, spike
-            gen("e.wav", "anoisesrc=c=white:a=0.5:r=48000", 6,
+            gen("e.wav", "anoisesrc=c=white:a=0.5:r=48000:s=13", 6,
                 "highpass=f=2200,highpass=f=2200,lowpass=f=4500,lowpass=f=4500,volume=4," + dup),  # 10-16 presence
             gen("f.wav", f"aevalsrc={dense}|{dense}:s=48000", 6),                    # 16-22 dense
-            gen("g.wav", "anoisesrc=c=pink:a=0.1:r=48000", 3, "pan=stereo|c0=c0|c1=-1*c0"),  # 22-25 anti-phase
-            gen("h.wav", "anoisesrc=c=pink:a=0.05:r=48000", 2, dup),
+            gen("g.wav", "anoisesrc=c=pink:a=0.1:r=48000:s=14", 3, "pan=stereo|c0=c0|c1=-1*c0"),  # 22-25 anti-phase
+            gen("h.wav", "anoisesrc=c=pink:a=0.05:r=48000:s=15", 2, dup),
         ]
         lst = td / "list.txt"
         lst.write_text("".join(f"file '{p}'\n" for p in segs))
@@ -867,7 +867,7 @@ def self_test():
                  gen("c3.wav", pink(0.03), 6, dup), gen("c4.wav", pink(0.045), 3, dup),     # 16: +3.5 dB -> notice
                  gen("c5.wav", pink(0.03), 3, dup), gen("c6.wav", "anullsrc=r=48000:cl=stereo", 1),  # 22: cut to zero
                  gen("c7.wav", pink(0.03), 3, dup), gen("c8.wav", pink(0.003), 2, dup),     # 26: floor step down
-                 gen("c9.wav", "anoisesrc=c=white:a=0.9:r=48000", 0.02, dup),              # 28: transient
+                 gen("c9.wav", "anoisesrc=c=white:a=0.9:r=48000:s=16", 0.02, dup),              # 28: transient
                  gen("c10.wav", pink(0.003), 1, dup), gen("c11.wav", pink(0.03), 2, dup)]
         lst.write_text("".join(f"file '{p}'\n" for p in parts))
         X = td / "context.wav"
