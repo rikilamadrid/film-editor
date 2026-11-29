@@ -24,8 +24,9 @@ Commands:
   recommend [--archive DIR] [--for remaster|restoration|reels|directors-cut] [--theme WORDS] [--top 10] [--json]
       Ranks candidates with reasons. Evidence level per video: metadata, preview or deep (from remaster.py assess).
   select   VIDEO_ID... --project ROOT [--archive DIR]   record the selection in ROOT/.film-editor/remaster/
-  rights   --basis owner|licence|permission --note TEXT [--archive DIR]
-      Records why acquisition from this archive is authorised (yt_acquire.py requires it).
+  rights   --basis owner|licence|permission --note TEXT [--channel UC…] [--archive DIR]
+      Records why acquisition is authorised, scoped to the archive's channel (or the --channel IDs given);
+      yt_acquire.py requires it and refuses videos from other channels.
   status   [--archive DIR]                     counts, sources, last scans, dependency versions
 
 Archive location: FILM_EDITOR_HOME/archives/youtube/<name>/ (default ~/.film-editor/...), or --archive DIR.
@@ -220,6 +221,7 @@ def normalize_api(item):
 
 class Backend:
     name = "?"
+    signals_end = False                                   # True: a None sentinel marks the last page
 
     def page(self, parsed, tab, start, size):
         """-> (list of flat entries, title) for entries start..start+size-1 (1-based)."""
@@ -252,6 +254,7 @@ class YtdlpBackend(Backend):
 
 class ApiBackend(Backend):
     name = "api"
+    signals_end = True
 
     def __init__(self, key, base=None):
         self.key = key
@@ -420,20 +423,41 @@ def norm_title(t):
 def find_duplicates(videos):
     """Possible re-uploads: very similar titles and durations within 2 s. Exact duplicates (same ID) are
     already merged. Returns {id: [other ids]}."""
-    items = [(v["id"], norm_title(v.get("title")), v.get("duration")) for v in videos.values() if v.get("title")]
+    timed = sorted(((v["id"], norm_title(v.get("title")), v["duration"]) for v in videos.values()
+                    if v.get("title") and v.get("duration")), key=lambda x: x[2])
+    untimed = [(v["id"], norm_title(v.get("title"))) for v in videos.values() if v.get("title") and not v.get("duration")]
     dup = {}
-    for i in range(len(items)):
-        a, ta, da = items[i]
-        for j in range(i + 1, len(items)):
-            b, tb, db = items[j]
-            if not ta or not tb:
-                continue
-            same_len = da and db and abs(da - db) <= 2.0
-            ratio = difflib.SequenceMatcher(None, ta, tb).ratio()
-            if (ratio >= 0.9 and (same_len or not (da and db))) or (ratio >= 0.6 and same_len and da > 20):
-                dup.setdefault(a, []).append(b)
-                dup.setdefault(b, []).append(a)
+    def similar(ta, tb, need):
+        if not ta or not tb:
+            return False
+        sm = difflib.SequenceMatcher(None, ta, tb)
+        return sm.real_quick_ratio() >= need and sm.quick_ratio() >= need and sm.ratio() >= need
+    def mark(a, b):
+        dup.setdefault(a, []).append(b)
+        dup.setdefault(b, []).append(a)
+    for i, (a, ta, da) in enumerate(timed):               # only neighbours within 2 s are compared
+        for b, tb, db in timed[i + 1:]:
+            if db - da > 2.0:
+                break
+            if similar(ta, tb, 0.6 if da > 20 else 0.9):
+                mark(a, b)
+    by_title = {}
+    for a, ta in untimed:                                 # no duration: near-identical titles only
+        by_title.setdefault(ta[:12], []).append((a, ta))
+    for group in by_title.values():
+        for i, (a, ta) in enumerate(group):
+            for b, tb in group[i + 1:]:
+                if similar(ta, tb, 0.9):
+                    mark(a, b)
     return dup
+
+
+class _SameHosts(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        u = urllib.parse.urlsplit(newurl)
+        if u.scheme != "https" or u.hostname not in THUMB_HOSTS:
+            raise urllib.error.URLError(f"thumbnail redirect to another host refused: {u.hostname}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def fetch_thumbnail(url, dest):
@@ -442,7 +466,8 @@ def fetch_thumbnail(url, dest):
         return False
     if dest.exists():
         return True
-    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "film-editor"}), timeout=30) as r:
+    opener = urllib.request.build_opener(_SameHosts)
+    with opener.open(urllib.request.Request(url, headers={"User-Agent": "film-editor"}), timeout=30) as r:
         data = r.read(5 * 1024 * 1024)
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(".tmp")
@@ -462,6 +487,8 @@ def cmd_discover(a):
     if not inputs and a.from_json:
         inputs = [{"kind": "playlist", "id": "from-json", "url": "", "tab": None, "input": str(a.from_json)}]
     backend = pick_backend(a.backend, a.from_json)
+    if backend.name == "api" and a.page_size > 50:
+        a.page_size = 50                                  # the Data API returns at most 50 items per page
     name = a.name or next((p["id"].lstrip("@") for p in inputs if p["kind"] == "channel"), None) or inputs[0]["id"]
     folder = C.archive_dir(a.archive, name)
     tabs = [t.strip() for t in a.tabs.split(",") if t.strip()]
@@ -514,7 +541,7 @@ def cmd_discover(a):
                     if a.incremental and entries and new_here == 0:
                         src["stopped"] = "incremental: a whole page was already known"
                         break
-                    if last or len(entries) < size:
+                    if last or not entries or (not backend.signals_end and len(entries) < size):
                         src["complete"] = not (a.limit and seen >= a.limit)
                         break
                     start += len(entries)
@@ -810,13 +837,23 @@ def cmd_select(a):
 
 
 def cmd_rights(a):
+    """Authorisation is scoped to channels: the ones given with --channel, or the single channel the archive holds."""
     folder = C.find_archive(a.archive)
     with C.locked(folder):
         man = C.load_archive(folder)
-        man["rights"] = {"basis": a.basis, "note": a.note, "recorded": C.now()}
+        present = sorted({v["channel_id"] for v in man["videos"].values() if v.get("channel_id")})
+        chans = a.channel or present
+        if not chans:
+            print("no channel known yet: run discover with details first, or pass --channel UC…", file=sys.stderr)
+            return 1
+        if not a.channel and len(present) > 1:
+            print("this archive holds several channels; name the ones this authorisation covers with --channel:\n  "
+                  + "\n  ".join(present), file=sys.stderr)
+            return 1
+        man["rights"] = {"basis": a.basis, "note": a.note, "recorded": C.now(), "channel_ids": chans}
         C.save_archive(folder, man)
-    C.log_event(folder, "rights", basis=a.basis)
-    print(f"recorded: acquisition from {folder.name} is authorised as {a.basis} ({a.note})")
+    C.log_event(folder, "rights", basis=a.basis, channels=len(chans))
+    print(f"recorded: acquisition from {len(chans)} channel(s) in {folder.name} is authorised as {a.basis} ({a.note})")
     return 0
 
 
@@ -869,6 +906,7 @@ def main(argv=None):
     s.add_argument("--archive")
     s = sub.add_parser("rights"); s.add_argument("--basis", required=True, choices=["owner", "licence", "permission"])
     s.add_argument("--note", required=True); s.add_argument("--archive")
+    s.add_argument("--channel", action="append", help="channel ID (UC…) covered; repeat for several")
     s = sub.add_parser("status"); s.add_argument("--archive")
     a = ap.parse_args(argv)
     if a.cmd == "discover" and a.page_size < 1:

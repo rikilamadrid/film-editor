@@ -268,16 +268,21 @@ def cmd_fetch(a):
         print(f"{vid} is not in the archive {folder.name}: run `yt_archive.py discover {vid} --archive {folder}` first",
               file=sys.stderr)
         return 1
+    if not det or not det.get("formats"):
+        print("no stream formats in the cached details (the Data API backend has none): re-run "
+              f"`yt_archive.py discover {vid} --refresh` with yt-dlp installed", file=sys.stderr)
+        return 1
     rights = rights_for(man, a)
+    if rights and not a.rights and rights.get("channel_ids") is not None and rec.get("channel_id") not in rights["channel_ids"]:
+        print(f"refused: the recorded authorisation covers {', '.join(rights['channel_ids'])}, not this video's channel "
+              f"({rec.get('channel_id') or 'unknown: fetch its details first'}). Record it with `yt_archive.py rights "
+              "--channel …` or pass --rights/--note for this video.", file=sys.stderr)
+        return 3
     if not rights:
         print("refused: no authorisation recorded for downloading from this archive. If these are your own videos, or "
               "openly licensed, record it once: `yt_archive.py rights --basis owner|licence|permission --note \"...\"` "
               "(or pass --rights and --note).", file=sys.stderr)
         return 3
-    if not det or not det.get("formats"):
-        print("no stream formats in the cached details (the Data API backend has none): re-run "
-              f"`yt_archive.py discover {vid} --refresh` with yt-dlp installed", file=sys.stderr)
-        return 1
     if rec.get("drm") or rec.get("availability") in REFUSE_AVAIL or rec.get("live_status") in ("is_live", "is_upcoming"):
         print(f"refused: {vid} is {'DRM-protected' if rec.get('drm') else rec.get('availability') or rec.get('live_status')}. "
               "This tool never bypasses DRM or sign-in. Use your YouTube Studio download or Google Takeout and "
@@ -349,7 +354,8 @@ def cmd_fetch(a):
     if not out_file:
         print(f"acquisition failed; partial data kept in {staging} and resumed on the next run", file=sys.stderr)
         return 1
-    ok, checks, summary = verify_media(out_file, rec.get("duration"), a.verify)
+    has_audio = bool(choice["audio"]) or str(choice["video"].get("acodec") or "none").split(".")[0] != "none"
+    ok, checks, summary = verify_media(out_file, rec.get("duration"), a.verify, expect_audio=has_audio)
     if not ok:
         bad = staging / "failed"
         bad.mkdir(exist_ok=True)
@@ -599,6 +605,10 @@ def envelope(path, rate=4, max_seconds=3600):
     return env
 
 
+def decimate(env, k):
+    return env if k <= 1 else [sum(env[i:i + k]) / len(env[i:i + k]) for i in range(0, len(env), k)]
+
+
 def best_correlation(short, long, min_len=8):
     """Max Pearson correlation of `short` slid along `long` -> (r, offset_index)."""
     if len(short) < min_len or len(long) < len(short):
@@ -692,11 +702,12 @@ def cmd_find_sources(a):
                     c["evidence"].append(f"a frame resembles the film near {best[1]:.0f} s (dHash distance {best[0]})")
                     c["appears_at"] = best[1]
                 if d <= 600 and ref_env:
-                    r, off = best_correlation(envelope(p, max_seconds=600), ref_env)
+                    k = max(1, len(ref_env) // 2400)            # bound the search: at most ~2400 positions
+                    r, off = best_correlation(decimate(envelope(p, max_seconds=600), k), decimate(ref_env, k))
                     if r >= 0.8:
                         c["score"] += 0.5
-                        c["evidence"].append(f"its sound appears in the film near {off / 4:.0f} s (r {r:.2f})")
-                        c.setdefault("appears_at", off / 4)
+                        c["evidence"].append(f"its sound appears in the film near {off * k / 4:.0f} s (r {r:.2f})")
+                        c.setdefault("appears_at", off * k / 4)
                 c["role"] = "original-footage"
     else:
         fp_note = "no acquired or proxy copy to fingerprint against: metadata-only ranking (fetch a proxy first)"
@@ -792,6 +803,9 @@ def main(argv=None):
         s = sub.add_parser(name)
         s.add_argument("video_id"); s.add_argument("--project", required=True)
     a = ap.parse_args(argv)
+    sd = getattr(a, "source_dir", None)
+    if sd is not None and (Path(sd).is_absolute() or ".." in Path(sd).parts or len(Path(sd).parts) != 1):
+        ap.error("--source-dir must be a single folder name inside the project, e.g. '00 - Source'")
     try:
         return {"fetch": cmd_fetch, "import": cmd_import, "find-sources": cmd_find_sources,
                 "status": cmd_status, "verify": cmd_verify}[a.cmd](a)

@@ -72,8 +72,8 @@ authorised YouTube download**. A YouTube copy is a re-encoded delivery file and 
 python3 scripts/yt_acquire.py find-sources VIDEO_ID --project "/path/My Remaster" --search "/Volumes/Archive" ~/Movies
 # Register what you already have (in place, hashed; --copy makes an APFS clone)
 python3 scripts/yt_acquire.py import "/Volumes/Archive/2018/trip_master.mov" --video-id VIDEO_ID --project "/path/My Remaster" --kind master
-# Authorise once, then fetch the best available streams without re-encoding
-python3 scripts/yt_archive.py rights --basis owner --note "my own channel"
+# Authorise once (scoped to your channel), then fetch the best available streams without re-encoding
+python3 scripts/yt_archive.py rights --basis owner --note "my own channel"   # several channels: add --channel UC… per channel
 python3 scripts/yt_acquire.py fetch VIDEO_ID --project "/path/My Remaster" --captions "en.*,es.*" --thumbnail
 ```
 
@@ -120,9 +120,9 @@ Each plan has one mode for life and is versioned; `--from` starts a new lineage 
 ## Premiere integration
 
 `remaster.py build PLAN OUT --proj CODE` writes, through `edit_build.py`, FCP XML for **`CODE YT original-reference
-v01`** (the untouched film, kept for comparison) and the versioned restoration / remaster / director's-cut sequence,
+v01 <id>`** (the untouched film, built once per film and kept for comparison) and the versioned restoration / remaster / director's-cut sequence,
 plus a `premiere-apply` list: organised bins (`Remaster/<id>/Sources, Sequences, Experiments, Graphics, Audio,
-Exports`), imports, editable Lumetri values by property index, audio effects, track names, markers for strong moments
+Exports`), imports, editable Lumetri values by property index (indices seen on Premiere 26.3 in another workflow; re-read on your version), audio effects, track names, markers for strong moments
 and proposals, frame-level checks and the export. The agent applies it only while holding this project's lease and
 the machine's Premiere lease, one verified step at a time, with checkpoints and backups. Effects stay editable;
 nothing is baked into your media.
@@ -135,7 +135,7 @@ export), but this end-to-end remaster path has **not yet been exercised live in 
 
 Without Premiere, `remaster.py preview` renders review files: the faithful chain (deinterlace, deblock, denoise,
 exposure, colour balance, saturation, sharpening, deshake, upscaling, high-pass, noise reduction, loudness gain with a
-safety limiter), a split before/after, short experiments, and recomposed vertical and square cuts. Every preview is
+sample-peak safety limiter; check true peak with `audio_qa.py`), a split before/after, short experiments, and recomposed vertical and square cuts. Every preview is
 labelled `premiere_sequence: false` and called a preview, never an edit. Titles and music are not rendered there.
 
 ## Social media repurposing
@@ -204,7 +204,8 @@ model, like any metadata; frames and thumbnails follow the per-project viewing c
 
 - yt-dlp follows YouTube's changes; when YouTube asks for sign-in or rate-limits, the tool stops and says so.
 - The Data API backend gives dates, durations, captions flag and licence, but no stream formats (no `fetch` from it).
-- Quality thresholds were calibrated on synthetic degradations; content such as grain or flat graphics moves them.
+- Quality thresholds were calibrated on synthetic degradations; content such as grain, dithered gradients or flat
+  graphics moves them (a clean animated film measured a bit-plane "noise" of 0.58, so the noise threshold is 0.75).
 - Cut detection misses dissolves; reframing by edge energy does not know who matters.
 - Upscaling interpolates; it cannot recover detail lost to a low-resolution upload.
 - The Premiere path is generated and tested offline; live application is pending.
@@ -225,7 +226,7 @@ model, like any metadata; frames and thumbnails follow the per-project viewing c
 
 ## How it was tested
 
-- **Automated (CI):** `tests/test_youtube.py`, 19 cases. YouTube is **mocked** (a fake `yt-dlp` executable and a mock
+- **Automated (CI):** `tests/test_youtube.py`, 24 cases. YouTube is **mocked** (a fake `yt-dlp` executable and a mock
   Data API on 127.0.0.1); Premiere is **simulated** (generated XML and apply lists checked against the connector's
   allow and deny lists); every media step is **real** ffmpeg on synthetic clips.
 - **End-to-end smoke test, executed for real** on an openly licensed film (Big Buck Bunny, © Blender Foundation,

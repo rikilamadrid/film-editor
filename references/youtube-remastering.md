@@ -47,8 +47,9 @@ Priority: 1 original camera footage, 2 original editing project or master export
 Studio download, Google Takeout), 4 authorised YouTube download. A YouTube copy is a re-encoded delivery file: say so,
 and search for originals before committing to a remaster.
 
-- **Authorisation** is recorded once per archive: `yt_archive.py rights --basis owner|licence|permission --note "…"`.
-  `fetch` refuses without it. Never infer ownership from a channel name; ask once ("Are these your own videos, or
+- **Authorisation** is recorded once per archive and scoped to its channel: `yt_archive.py rights --basis
+  owner|licence|permission --note "…"` (add `--channel UC…` for each channel when the archive holds several).
+  `fetch` refuses without it, and refuses videos from channels it does not cover. Never infer ownership from a channel name; ask once ("Are these your own videos, or
   licensed for reuse?").
 - **Never** bypass DRM, sign-in, age or membership gates, and never use browser cookies (yt-dlp runs with
   `--ignore-config --no-cookies-from-browser`). Private, members-only or DRM videos: ask for the Studio or Takeout
@@ -108,10 +109,11 @@ inspect rendered frames (with consent), and reject what does not serve the film.
 - `remaster.py preview PLAN DIR [--compare split] [--start S --duration D]` renders an H.264 review file. Its
   `.preview.json` says `premiere_sequence: false`. Call it "an FFmpeg preview", never an edit or a sequence. It
   approximates the planned grade and audio chain; titles and music are not rendered. Run `verify_export.py` on it.
-- `remaster.py build PLAN DIR --proj CODE` writes edit_build intents and FCP XML for `{PROJ} YT original-reference v01`
-  (never edited afterwards) and `{PROJ} {DELIV} restoration|remaster|dcut vNN`, plus `*_premiere-apply_vNN.json`: bins
+- `remaster.py build PLAN DIR --proj CODE` writes edit_build intents and FCP XML for `{PROJ} YT original-reference v01 <id>`
+  (built once per film, never edited afterwards) and `{PROJ} {DELIV} restoration|remaster|dcut vNN <id>`, plus `*_premiere-apply_vNN.json`: bins
   (`Remaster/<id>/Sources|Sequences|Experiments|Graphics|Audio|Exports`), imports, Lumetri values by property index
-  (re-read with `get_clip_effects` first), audio effects, markers for strong moments and proposals, frame-level checks
+  (re-read with `get_clip_effects` first; unverified on this path), audio effects, source-time markers on the source
+  clip (never on the reference sequence), frame-level checks
   (`export_frame` with `returnImage:false`, compared with the preview and the original) and the export.
 - Only the session holding the project lease and the Premiere lease applies the list, step by step, with every rule in
   `premiere.md` (checkpoint, verify after each mutation, lock music, never overwrite). Effects stay editable; nothing

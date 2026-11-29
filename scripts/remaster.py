@@ -205,8 +205,9 @@ def issues_from(m, size):
     if m.get("blur_median") and m["blur_median"] > 8:
         add("softness", "medium" if m["blur_median"] > 11 else "low", f"blurdetect median {m['blur_median']:.1f}",
             "light sharpening only; never invent detail")
-    if m.get("noise_median") is not None and m["noise_median"] > 0.3:
-        add("noise", "high" if m["noise_median"] > 0.6 else "medium", f"bit-plane noise {m['noise_median']:.2f}",
+    # bit-plane noise: clean synthetic 0.07, heavy grain 1.0, but a clean dithered animation measured 0.58
+    if m.get("noise_median") is not None and m["noise_median"] > 0.75:
+        add("noise", "high" if m["noise_median"] > 0.9 else "medium", f"bit-plane noise {m['noise_median']:.2f}",
             "temporal denoise, mild; keep grain character")
     if m.get("block_median") is not None and m["block_median"] > 25:
         add("compression artefacts", "high" if m["block_median"] > 45 else "medium", f"blockdetect median {m['block_median']:.1f}",
@@ -241,10 +242,11 @@ def cmd_assess(a):
     AF, RF = ff_lib()
     src = Path(a.source).expanduser().resolve()
     out = Path(a.out).expanduser().resolve()
+    if a.video_id:
+        C.valid_video_id(a.video_id)
     if not src.is_file():
         sys.exit(f"not a file: {src}")
-    protected = [src.parent] + [Path(*src.parts[:i + 1]) for i, part in enumerate(src.parts) if C.SOURCE_DIR_RE.match(part)]
-    if any(C.inside(out, p) for p in protected):
+    if writes_next_to_source(src, out):
         sys.exit(f"REFUSING to write analysis next to the source media ({out}); use <project>/.film-editor/remaster/<id>/")
     out.mkdir(parents=True, exist_ok=True)
     pr = AF.probe(src)
@@ -333,7 +335,7 @@ def cmd_assess(a):
     # moments
     def vis(s):
         return ((s["contrast"] or 0) / 200 + (1 - min(1, (s["blur"] or 8) / 16)) + min(1, (s["sat"] or 0) / 90) * 0.5
-                + (s.get("replay") or 0) * 1.5 + (0.3 if (s.get("loudness") or -40) > (m["audio"] or {}).get("integrated_lufs", -23) else 0))
+                + (s.get("replay") or 0) * 1.5 + (0.3 if (s.get("loudness") or -40) > ((m["audio"] or {}).get("integrated_lufs") or -23) else 0))
     usable = [s for s in shots if s["len"] >= 0.8]
     strong = sorted(usable, key=lambda s: -vis(s))[:8]
     repetitive = []
@@ -374,6 +376,18 @@ def cmd_assess(a):
     print(f"{len(shots)} shots (median {pacing['median']} s), {len(issues)} issue(s): "
           f"{', '.join(i['kind'] for i in issues) or 'none'}; recommended: {rec['mode']} -> {out / 'assessment.md'}")
     return 0
+
+
+def writes_next_to_source(src, out):
+    """True when OUT is inside a source folder (NN - Source/Footage/…) or beside the media itself. A
+    `.film-editor` folder under the media's parent (a project root holding an in-place master) is allowed."""
+    for i, part in enumerate(src.parts[:-1]):
+        if C.SOURCE_DIR_RE.match(part) and C.inside(out, Path(*src.parts[:i + 1])):
+            return True
+    if C.inside(out, src.parent):
+        rel = Path(os.path.relpath(out, src.parent)).parts
+        return ".film-editor" not in rel
+    return False
 
 
 def load_heatmap(a):
@@ -555,13 +569,38 @@ def corrections(asm, mode, upscale=False, target_height=None, deliverable="yt"):
         target = LOUD_TARGET.get(deliverable, -16.5)
         if a.get("integrated_lufs") is not None:
             ops.append({"op": "loudness", "params": {"target_lufs": target, "gain_db": r(target - a["integrated_lufs"], 2),
-                                                     "true_peak_limit_dbtp": -2.0},
-                        "reason": f"measured {a['integrated_lufs']} LUFS; gain applied last, safety limiter only"})
+                                                     "peak_ceiling_db": -2.0},
+                        "reason": f"measured {a['integrated_lufs']} LUFS; gain applied last, safety (sample-peak) limiter "
+                                  "only; check true peak with audio_qa.py"})
     return ops
 
 
 def segments_original(asm):
     return [{"src_in": s["start"], "src_out": s["end"], "shot": s["i"]} for s in asm["shots"]]
+
+
+def drop_black(asm, segs, min_keep=0.4):
+    """Split segments around interior black (dips and gaps inside the film) and drop the black: a proposal for
+    creative and director's-cut plans only. Black at the very start and end of the film is left alone."""
+    dur = asm["probe"]["duration"]
+    black = [b for b in asm["pacing"].get("black") or [] if b["start"] > 0.5 and b["end"] < dur - 0.5]
+    out = []
+    for sg in segs:
+        parts = [(sg["src_in"], sg["src_out"])]
+        for b in black:
+            nxt = []
+            for a0, a1 in parts:
+                if b["end"] <= a0 or b["start"] >= a1:
+                    nxt.append((a0, a1))
+                    continue
+                nxt += [x for x in ((a0, b["start"]), (b["end"], a1)) if x[1] - x[0] >= min_keep]
+            parts = nxt
+        for a0, a1 in parts:
+            piece = dict(sg, src_in=r(a0, 3), src_out=r(a1, 3))
+            if (a0, a1) != (sg["src_in"], sg["src_out"]):
+                piece["note"] = (sg.get("note", "") + "; interior black removed (proposal)").lstrip("; ")
+            out.append(piece)
+    return out
 
 
 def creative_segments(asm, deliverable):
@@ -578,7 +617,7 @@ def creative_segments(asm, deliverable):
             seg["src_out"] = r(s["start"] + keep, 3)
             seg["note"] = "long hold trimmed to two thirds (proposal)"
         segs.append(seg)
-    return segs
+    return drop_black(asm, segs)
 
 
 def vertical_x(asm, shot):
@@ -605,7 +644,7 @@ def directors_cut_treatments(asm):
         for i in order:
             s = shots[i]
             out.append({"src_in": s["start"], "src_out": r(min(s["end"], s["start"] + cap), 3) if cap else s["end"], "shot": i})
-        return out
+        return drop_black(asm, out)
     return [
         {"name": "A — cold open", "idea": "open on the strongest (most replayed) moment, then return to the beginning; "
                                          "the opening makes a promise the film keeps", "segments": segs(order_a)},
@@ -679,23 +718,84 @@ def cmd_plan(a):
     return 0
 
 
+PARAM_RANGES = {
+    "brightness": (-0.5, 0.5), "contrast": (0.5, 2.0), "factor": (0.5, 2.0), "amount": (0.0, 1.0),
+    "luma_spatial": (0.0, 10.0), "luma_temporal": (0.0, 15.0), "height": (144, 4320), "u_offset": (-64, 64),
+    "v_offset": (-64, 64), "hz": (10, 200), "reduction_db": (0, 40), "floor_db": (-120, 0), "gain_db": (-40, 40),
+    "target_lufs": (-30, -5), "peak_ceiling_db": (-10, 0), "max_crop_pct": (0, 20)}
+PARAM_WORDS = {"mode": {"bwdif"}, "strength": {"weak", "strong"}, "scope": {"selected shots"}, "filter": {"lanczos"}}
+KNOWN_OPS = {"deinterlace", "deblock", "denoise", "exposure", "white_balance", "saturation", "stabilise", "sharpen",
+             "upscale", "audio_denoise", "audio_highpass", "loudness"}
+MODE_KEYS = {"faithful": {"treatments", "selected", "proposals"}, "creative": {"treatments", "selected"},
+             "directors-cut": set()}
+
+
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
 def validate(plan):
+    """Mode rules plus input safety: everything that later reaches ffmpeg or a file name is checked here."""
     probs = []
+    if not isinstance(plan, dict):
+        return ["not a plan"]
     mode = plan.get("mode")
     if mode not in MODES:
         return [f"unknown mode {mode!r}"]
+    if plan.get("kind") != "film-editor/remaster-plan":
+        probs.append("not a Film Editor remaster plan")
+    src = plan.get("source")
+    if not isinstance(src, str) or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", src) or not Path(src).is_file():
+        probs.append("source must be an existing local file (no URLs or protocols)")
+    if plan.get("video_id") is not None and not C.VIDEO_ID_RE.match(str(plan["video_id"])):
+        probs.append("video_id is not a YouTube video ID")
+    size = plan.get("size")
+    if not (isinstance(size, list) and len(size) == 2 and all(isinstance(x, int) and 144 <= x <= 8192 for x in size)):
+        probs.append("size must be two integers between 144 and 8192")
+    if plan.get("fps") is not None and not (_num(plan["fps"]) and 1 <= plan["fps"] <= 240):
+        probs.append("fps out of range")
+    if plan.get("deliverable") not in DELIVERABLES:
+        probs.append("unknown deliverable")
+    for k in sorted(MODE_KEYS[mode] & set(plan)):
+        probs.append(f"a {mode} plan cannot carry '{k}'")
+    for c in plan.get("corrections") or []:
+        if c.get("op") not in KNOWN_OPS and c.get("op") not in STRUCTURAL:
+            probs.append(f"unknown correction {c.get('op')!r}")
+        for k, v in (c.get("params") or {}).items():
+            if k in PARAM_RANGES:
+                lo, hi = PARAM_RANGES[k]
+                if not (_num(v) and lo <= v <= hi):
+                    probs.append(f"{c.get('op')}.{k} must be a number in [{lo}, {hi}]")
+            elif k in PARAM_WORDS:
+                if v not in PARAM_WORDS[k]:
+                    probs.append(f"{c.get('op')}.{k} must be one of {sorted(PARAM_WORDS[k])}")
+            else:
+                probs.append(f"{c.get('op')}: unexpected parameter {k!r}")
     segs = plan.get("segments") or []
+    if not segs:
+        probs.append("a plan needs at least one segment")
     for i, s in enumerate(segs):
+        if not (_num(s.get("src_in")) and _num(s.get("src_out")) and s["src_in"] >= 0):
+            return probs + [f"segment {i}: in/out must be non-negative numbers"]
         if s["src_out"] <= s["src_in"]:
             probs.append(f"segment {i}: out-point not after in-point")
+        if s.get("frame") not in (None, "fill", "fit"):
+            probs.append(f"segment {i}: frame must be fill or fit")
+        if s.get("x") is not None and not (_num(s["x"]) and 0 <= s["x"] <= 1):
+            probs.append(f"segment {i}: x must be in [0, 1]")
     if mode == "faithful":
         bad = [c["op"] for c in plan.get("corrections", []) if c["op"] in STRUCTURAL]
         if bad:
             probs.append(f"faithful restoration cannot contain structural operations: {bad}")
         if plan.get("treatments") or plan.get("proposals"):
             probs.append("faithful restoration cannot carry creative treatments or proposals")
-        asm = C.read_json(plan.get("assessment") or "", None)
-        if asm and segs != segments_original(asm):
+        try:
+            asm = C.read_json(plan.get("assessment") or "", None)
+        except (OSError, ValueError):
+            asm = None
+        if not asm or "shots" not in asm:
+            probs.append("faithful restoration: its assessment cannot be read, so shot integrity cannot be checked")
+        elif segs != segments_original(asm):
             probs.append("faithful restoration must keep every original shot, in order and untrimmed")
         if any(s.get("frame") not in (None, "fill") or s.get("x") not in (None, 0.5) for s in segs):
             probs.append("faithful restoration cannot reframe")
@@ -730,7 +830,7 @@ def video_filters(ops, src_size, fps):
         elif o["op"] == "denoise":
             vf.append(f"hqdn3d={p['luma_spatial']}:{p['luma_spatial'] * 0.75:.2f}:{p['luma_temporal']}:{p['luma_temporal'] * 0.75:.2f}")
         elif o["op"] == "stabilise":
-            vf.append("deshake=rx=24:ry=24")
+            vf.append("deshake=rx=32:ry=32")
         elif o["op"] == "exposure":
             vf.append(f"eq=brightness={p['brightness']}:contrast={p['contrast']}")
         elif o["op"] == "white_balance":
@@ -756,11 +856,12 @@ def audio_filters(ops):
         elif o["op"] == "audio_denoise":
             af.append(f"afftdn=nr={p['reduction_db']}:nf={max(-80, min(-20, p['floor_db']))}")
         elif o["op"] == "loudness":
-            gain, tp = p["gain_db"], p["true_peak_limit_dbtp"]
+            gain, tp = p["gain_db"], p["peak_ceiling_db"]
     if gain:
         af.append(f"volume={gain}dB")
     if tp is not None:
-        af.append(f"alimiter=limit={10 ** (tp / 20):.4f}:level=disabled")
+        # alimiter works on sample peaks: keep 1 dB below the ceiling for inter-sample (true) peaks
+        af.append(f"alimiter=limit={10 ** ((tp - 1.0) / 20):.4f}:level=disabled")
     return af
 
 
@@ -798,10 +899,36 @@ def cmd_preview(a):
     sw, sh = (C.read_json(plan["assessment"]) or {}).get("probe", {}).get("display_size", [W, H])
     src_aspect = sw / sh
     fc, labels = [], []
-    sar_fix = "setsar=1"
+    compare = a.compare == "split" and plan["mode"] == "faithful"
+    # Seek instead of decoding the whole source: one fast-seeking input per segment for short lists, otherwise
+    # one input limited to the span the segments cover.
+    per_seg = len(segs) <= 40
+    inputs = []
+    if per_seg:
+        for s in segs:
+            inputs += ["-ss", f"{s['src_in']:.3f}", "-t", f"{s['src_out'] - s['src_in']:.3f}", "-i", src]
+    else:
+        lo, hi = min(s["src_in"] for s in segs), max(s["src_out"] for s in segs)
+        inputs += ["-ss", f"{lo:.3f}", "-t", f"{hi - lo:.3f}", "-i", src]
+    def vin(i, s):
+        if per_seg:
+            return f"[{i}:v]", f"[{i}:a]", ""
+        off = lo
+        return ("[0:v]", "[0:a]", f"trim=start={s['src_in'] - off:.3f}:end={s['src_out'] - off:.3f},")
+    def ain(i, s):
+        v, aud, trim = vin(i, s)
+        return aud, trim.replace("trim=", "atrim=")
     for i, s in enumerate(segs):
-        chain = [f"trim=start={s['src_in']:.3f}:end={s['src_out']:.3f}", "setpts=PTS-STARTPTS"] + vf_fix
-        frame, x = s.get("frame", "fill"), s.get("x", 0.5)
+        v, _, trim = vin(i, s)
+        head = f"{v}{trim}setpts=PTS-STARTPTS"
+        if compare:
+            fc.append(f"{head},split[r{i}][o{i}]")
+            fc.append(f"[o{i}]scale={target_w}:{target_h},setsar=1,format=yuv420p[os{i}]")
+            head = f"[r{i}]null"
+        # work at preview size (never upscaled here): corrections such as deshake cost far less on small frames
+        chain = [head, f"scale=-2:'min(ih,{max(target_h, target_w)})':flags=bicubic"] + vf_fix
+        x = s.get("x", 0.5)
+        frame = s.get("frame") or ("fit" if abs(W / H - src_aspect) > 0.02 else "fill")
         if plan.get("mode") != "faithful" and abs(W / H - src_aspect) > 0.02:
             if frame == "fit":
                 chain += [f"split[f{i}a][f{i}b];[f{i}a]scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
@@ -809,45 +936,46 @@ def cmd_preview(a):
                           f"[f{i}b]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease[fg{i}];"
                           f"[bg{i}][fg{i}]overlay=(W-w)/2:(H-h)/2"]
             else:
-                chain += [f"scale=-2:{target_h}", f"crop={target_w}:{target_h}:"
-                          f"'max(0,min(iw-{target_w},{x:.4f}*iw-{target_w}/2))':0"]
+                chain += [f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase",
+                          f"crop={target_w}:{target_h}:'max(0,min(iw-{target_w},{x:.4f}*iw-{target_w}/2))':'(ih-{target_h})/2'"]
         else:
             chain.append(f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
                          f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2")
-        chain += [sar_fix, "format=yuv420p"]
-        fc.append(f"[0:v]{','.join(chain)}[v{i}]")
+        chain += ["setsar=1", "format=yuv420p"]
+        fc.append(f"{','.join(chain)}[v{i}]")
         labels.append(f"[v{i}]")
         if with_audio:
-            fc.append(f"[0:a]atrim=start={s['src_in']:.3f}:end={s['src_out']:.3f},asetpts=PTS-STARTPTS,"
-                      f"aformat=sample_rates=48000:channel_layouts=stereo[a{i}]")
+            aud, atrim = ain(i, s)
+            fc.append(f"{aud}{atrim}asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo[a{i}]")
             labels.append(f"[a{i}]")
     fc.append(f"{''.join(labels)}concat=n={len(segs)}:v=1:a={1 if with_audio else 0}[vc]" + ("[ac]" if with_audio else ""))
     vlast = "[vc]"
-    if a.compare == "split" and plan["mode"] == "faithful":
+    if compare:
+        fc.append("[vc]null[vcc]")
         # left half original, right half remastered, same frames: a before/after for review
-        orig = []
-        for i, s in enumerate(segs):
-            orig.append(f"[0:v]trim=start={s['src_in']:.3f}:end={s['src_out']:.3f},setpts=PTS-STARTPTS,"
-                        f"scale={target_w}:{target_h},setsar=1,format=yuv420p[o{i}]")
-        fc += orig + [f"{''.join(f'[o{i}]' for i in range(len(segs)))}concat=n={len(segs)}:v=1:a=0[oc]",
-                      f"[oc]crop=iw/2:ih:0:0[ol]", f"[vc]crop=iw/2:ih:iw/2:0[vr]",
-                      f"[ol][vr]hstack=inputs=2,drawbox=x=iw/2-1:y=0:w=2:h=ih:color=white@0.8:t=fill[vs]"]
+        fc += [f"{''.join(f'[os{i}]' for i in range(len(segs)))}concat=n={len(segs)}:v=1:a=0[oc]",
+               "[oc]crop=iw/2:ih:0:0[ol]", "[vcc]crop=iw/2:ih:iw/2:0[vr]",
+               "[ol][vr]hstack=inputs=2,drawbox=x=iw/2-1:y=0:w=2:h=ih:color=white@0.8:t=fill[vs]"]
         vlast = "[vs]"
+    fc.append(f"{vlast}setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vt]")
+    vlast = "[vt]"
     alast = None
     if with_audio:
         fc.append(f"[ac]{','.join(af_fix) if af_fix else 'anull'}[af]")
         alast = "[af]"
-    tag = f"{vid}_{plan['mode']}_{plan['deliverable']}_preview" + ("_compare" if a.compare == "split" and plan["mode"] == "faithful" else "")
+    tag = f"{vid}_{plan['mode']}_{plan['deliverable']}_preview" + ("_compare" if compare else "")
     dest = C.next_version(out, tag, ".mp4")
     script = out / f".{dest.stem}.filter.txt"
     script.write_text(";\n".join(fc))
-    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-i", src, "-filter_complex_script", str(script), "-map", vlast]
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", *inputs, "-filter_complex_script", str(script), "-map", vlast]
     if alast:
         cmd += ["-map", alast, "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
     cmd += ["-c:v", "libx264", "-preset", a.preset, "-crf", "18", "-pix_fmt", "yuv420p", "-r", str(a.fps or plan.get("fps") or 30),
             "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-movflags", "+faststart", str(dest)]
     p = subprocess.run(cmd, capture_output=True, text=True)
     if p.returncode != 0:
+        dest.unlink(missing_ok=True)
+        script.unlink(missing_ok=True)
         sys.exit(f"ffmpeg preview failed: {p.stderr[-600:]}")
     label = {"kind": "ffmpeg-preview", "premiere_sequence": False, "mode": plan["mode"], "deliverable": plan["deliverable"],
              "plan": str(Path(a.plan).resolve()), "file": dest.name, "segments": len(segs), "created": C.now(),
@@ -866,7 +994,7 @@ LUMETRI_INDEX = {"temperature": 14, "tint": 15, "saturation": 16, "exposure": 19
 ALLOWED_TOOLS = {"get_status", "get_project_info", "create_checkpoint", "create_bin", "import_media", "move_project_item",
                  "get_sequences", "set_active_sequence", "get_active_sequence", "rename_sequence", "clone_sequence",
                  "get_timeline_clips", "apply_effect", "get_clip_effects", "set_effect_property", "get_effect_property",
-                 "rename_track", "set_track_locked", "add_markers", "get_markers", "export_frame", "get_export_presets",
+                 "rename_track", "set_track_locked", "add_markers", "add_project_item_marker", "get_markers", "export_frame", "get_export_presets",
                  "export_sequence", "set_clip_transform", "get_clip_transform", "set_keyframe_interpolation"}
 
 
@@ -901,34 +1029,44 @@ def cmd_build(a):
     fps = round(plan.get("fps") or 30)
     deliv = DELIV_CODE[plan["deliverable"]]
     src = plan["source"]
+    vid = plan.get("video_id") or C.slug(Path(src).stem, 30)
     def ver(stage):
         n = 1
-        while (out / f"{code}_{deliv}_{stage}_v{n:02d}.intent.json").exists():
+        while (out / f"{code}_{deliv}_{stage}_{vid}_v{n:02d}.intent.json").exists():
             n += 1
         return n
     asm = C.read_json(plan["assessment"])
+    sw, sh = asm["probe"]["display_size"]
+    src_aspect = sw / sh
     last_frame = round(asm["probe"]["duration"] - 1.5 / (plan.get("fps") or 30), 3)   # edit_build rejects out-points past the last frame
     stage = {"faithful": "restoration", "creative": "remaster", "directors-cut": "dcut"}[plan["mode"]]
     v = ver(stage)
-    seqs = []
-    if plan["mode"] == "faithful" or not (out / f"{code}_YT_original-reference_v01.intent.json").exists():
-        ref = {"name": f"{code} YT original-reference v01", "size": [1920, 1080] if W >= H else [W, H], "fps": fps,
+    seqs, built = [], []
+    ref_stem = f"{code}_YT_original-reference_{vid}_v01"
+    ref_intent = C.read_json(out / f"{ref_stem}.intent.json")
+    if ref_intent:                                  # one reference per film, built once and never rewritten
+        if ref_intent.get("media", {}).get("S") != src:
+            sys.exit(f"{ref_stem} already exists for another source; use another output folder")
+        xmlp = out / (re.sub(r"[^A-Za-z0-9_.-]+", "_", ref_intent["name"]) + ".xml")
+        built.append({"kind": "original-reference", "sequence": ref_intent["name"], "intent": str(out / f"{ref_stem}.intent.json"),
+                      "xml": str(xmlp) if xmlp.exists() else None, "build_log": "existing reference reused"})
+    else:
+        ref = {"name": f"{code} YT original-reference v01 {vid}", "size": [1920, 1080] if W >= H else [W, H], "fps": fps,
                "media": {"S": src}, "chapters": [{"name": "Original", "items": [
                    {"clip": "S", "len": last_frame,
                     "at": 0, "audio": "sync", "frame": "fit", "note": "untouched original, for comparison"}]}]}
-        seqs.append(("original-reference", ref, f"{code}_YT_original-reference_v01"))
+        seqs.append(("original-reference", ref, ref_stem))
     items = []
     for s in plan["segments"]:
         s = dict(s, src_out=min(s["src_out"], last_frame))
         it = {"clip": "S", "len": round(s["src_out"] - s["src_in"], 3), "at": s["src_in"], "audio": "sync",
-              "frame": s.get("frame", "fill" if W / H == 16 / 9 else "fit"), "note": s.get("note", f"shot {s.get('shot')}")}
+              "frame": s.get("frame") or ("fill" if abs(W / H - src_aspect) <= 0.02 else "fit"), "note": s.get("note", f"shot {s.get('shot')}")}
         if "x" in s and s.get("frame", "fill") == "fill":
             it["x"] = s["x"]
         items.append(it)
-    main = {"name": f"{code} {deliv} {stage} v{v:02d}", "size": [W, H], "fps": fps, "media": {"S": src},
+    main = {"name": f"{code} {deliv} {stage} v{v:02d} {vid}", "size": [W, H], "fps": fps, "media": {"S": src},
             "chapters": [{"name": plan["mode"], "items": items}]}
-    seqs.append((stage, main, f"{code}_{deliv}_{stage}_v{v:02d}"))
-    built = []
+    seqs.append((stage, main, f"{code}_{deliv}_{stage}_{vid}_v{v:02d}"))
     for kind, intent, stem in seqs:
         ip = out / f"{stem}.intent.json"
         C.write_json(ip, intent)
@@ -953,13 +1091,15 @@ def cmd_build(a):
         if b["xml"]:
             steps.append({"tool": "import_media", "args": {"paths": [b["xml"]], "bin": f"{bin_root}/Sequences"},
                           "check": f"sequence '{b['sequence']}' exists; get_timeline_clips matches the edl.md; rename tracks after import"})
-    steps.append({"tool": "rename_track", "args": {"trackType": "audio", "trackIndex": 0, "name": "DIA/LOC original"}})
     steps.append({"tool": "set_active_sequence", "args": {"name": main["name"]}, "check": "re-read get_active_sequence"})
+    steps.append({"tool": "rename_track", "args": {"sequence": main["name"], "trackType": "audio", "trackIndex": 0,
+                                                   "name": "DIA/LOC original"}})
     if lv:
         steps.append({"tool": "apply_effect", "args": {"effectName": "Lumetri Color", "target": "every clip on V1 of " + main["name"]},
                       "editable": True})
         steps.append({"tool": "get_clip_effects", "purpose": "resolve Lumetri property indices on this Premiere version "
-                                                              "(names repeat; indices below were seen on 26.3)"})
+                                                              "(names repeat; indices below were seen on 26.3 in another "
+                                                              "workflow; unverified for this path)"})
         for k, val in lv.items():
             steps.append({"tool": "set_effect_property", "args": {"effectName": "Lumetri Color", "propertyIndex": LUMETRI_INDEX[k],
                                                                   "property": k, "value": val},
@@ -981,8 +1121,8 @@ def cmd_build(a):
     if plan["mode"] != "faithful":
         marks += [{"time": x["at"], "name": "long hold", "comment": x["why"]} for x in asm["moments"]["long_holds"]]
         marks += [{"time": x["at"], "name": "look-alike shots", "comment": x["why"]} for x in asm["moments"]["repetitive"]]
-    steps.append({"tool": "add_markers", "args": {"sequence": "original-reference", "markers": sorted(marks, key=lambda m: m["time"])},
-                  "note": "source-time markers on the original reference, for review"})
+    steps.append({"tool": "add_project_item_marker", "args": {"item": Path(src).name, "markers": sorted(marks, key=lambda m: m["time"])},
+                  "note": "markers in source time on the source clip (never on the original-reference sequence)"})
     steps += [
         {"tool": "export_frame", "args": {"returnImage": False, "outputPath": "<project>/.film-editor/frames/<seq>_<t>.png",
                                           "times": [s["start"] + 0.5 for s in asm["moments"]["strong"][:4]]},
@@ -1023,13 +1163,15 @@ def cmd_mezzanine(a):
     if not pr:
         sys.exit(f"no video stream in {src}")
     out = Path(a.out)
-    out.mkdir(parents=True, exist_ok=True)
-    copy_ok = pr["codec"] in ("h264", "hevc") and src.suffix.lower() not in (".mov", ".mp4")
-    if pr["codec"] in ("h264", "hevc") and src.suffix.lower() in (".mov", ".mp4") and (pr.get("audio") or {}).get("codec") in ("aac", "pcm_s16le", None):
+    if writes_next_to_source(src, out.resolve()):
+        sys.exit(f"REFUSING to write next to the source media ({out})")
+    copy_ok = pr["codec"] in ("h264", "hevc")
+    if copy_ok and src.suffix.lower() in (".mov", ".mp4", ".m4v") and (pr.get("audio") or {}).get("codec") in ("aac", "pcm_s16le", None):
         print(f"not needed: {src.name} is {pr['codec']} in {src.suffix}; import it directly")
         return 0
+    out.mkdir(parents=True, exist_ok=True)
     dest = C.next_version(out, f"{src.stem}_mezzanine", ".mov")
-    vargs = ["-c:v", "copy"] if copy_ok else ["-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le"]
+    vargs = (["-c:v", "copy"] + (["-tag:v", "hvc1"] if pr["codec"] == "hevc" else [])) if copy_ok else ["-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le"]
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-i", str(src), "-map", "0:v:0", "-map", "0:a:0?", *vargs,
            "-c:a", "pcm_s16le", "-ar", "48000", str(dest)]
     p = subprocess.run(cmd, capture_output=True, text=True)

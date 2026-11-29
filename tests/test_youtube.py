@@ -350,7 +350,7 @@ def api_backend_paginates_and_redacts_the_key():
             env = {"FILM_EDITOR_HOME": t, "FILM_EDITOR_YTDLP": str(Path(t) / "absent"),
                    "FILM_EDITOR_YOUTUBE_API_BASE": f"http://127.0.0.1:{srv.server_port}",
                    "FILM_EDITOR_YOUTUBE_API_KEY": "AIzaFAKEKEYfakekeyfakekey123"}
-            rc, out = run("yt_archive.py", "discover", "@creator_one", "--backend", "api", "--page-size", "3", env=env)
+            rc, out = run("yt_archive.py", "discover", "@creator_one", "--backend", "api", "--page-size", "200", env=env)
             assert rc == 0, out
             man = json.loads((Path(t) / "archives/youtube/creator-one/archive.json").read_text())
             assert set(man["videos"]) == set(VIDS), man["videos"].keys()
@@ -684,7 +684,7 @@ def premiere_package_uses_only_allowed_connector_tools():
         apply = json.loads(sorted(pk.glob("*premiere-apply*.json"))[0].read_text())
         assert apply["status"].startswith("planned: NOT executed")
         names = [s["sequence"] for s in apply["sequences"]]
-        assert names == ["TST YT original-reference v01", "TST YT restoration v01"], names
+        assert names == ["TST YT original-reference v01 film", "TST YT restoration v01 film"], names
         for s in apply["sequences"]:
             ET.parse(s["xml"])                                    # well-formed FCP XML from edit_build
         deny = json.loads((ROOT / "assets/harness/claude-settings.json").read_text())["permissions"]["deny"]
@@ -702,16 +702,144 @@ def mezzanine_only_when_needed_and_never_in_place():
     needs_ffmpeg()
     with tempfile.TemporaryDirectory() as t:
         t = Path(t)
-        mp4 = clip(t / "a.mp4", 2)
+        (t / "src").mkdir()
+        mp4 = clip(t / "src/a.mp4", 2)
         rc, out = run("remaster.py", "mezzanine", mp4, t / "mez")
         assert rc == 0 and "not needed" in out
-        webm = t / "b.webm"
+        webm = t / "src/b.webm"
         ff("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=2", "-f", "lavfi", "-i", "sine=d=2",
            "-c:v", "libvpx-vp9", "-b:v", "200k", "-deadline", "realtime", "-c:a", "libopus", "-shortest", webm)
         before = webm.read_bytes()
         rc, out = run("remaster.py", "mezzanine", webm, t / "mez")
         assert rc == 0 and "ProRes" in out, out
         assert list((t / "mez").glob("b_mezzanine_v01.mov")) and webm.read_bytes() == before
+
+
+def variant_film(t, name, w, h, audio=True):
+    t = Path(t)
+    parts = [clip(t / f"{name}{i}.mp4", 2, w=w, h=h, pattern=pat, tone=300 + 200 * i)
+             for i, pat in enumerate(("testsrc2", "smptebars", "rgbtestsrc"))]
+    film = t / f"{name}_src" / f"{name}.mp4"
+    film.parent.mkdir()
+    ins = sum((["-i", str(x)] for x in parts), [])
+    if audio:
+        ff(*ins, "-filter_complex", "[0:v][0:a][1:v][1:a][2:v][2:a]concat=n=3:v=1:a=1[v][a]", "-map", "[v]", "-map", "[a]",
+           "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", film)
+    else:
+        ff(*ins, "-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]", "-map", "[v]",
+           "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", film)
+    return film
+
+
+@case
+def non_16x9_vertical_and_silent_sources_preview_in_every_mode():
+    needs_ffmpeg()
+    with tempfile.TemporaryDirectory() as t:
+        for name, w, h, audio in (("sd43", 640, 480, True), ("phone", 360, 640, True), ("silent", 640, 360, False)):
+            film = variant_film(t, name, w, h, audio)
+            out = Path(t) / "proj/.film-editor/remaster" / name
+            rc, o = run("remaster.py", "assess", film, out, "--quick", "--frames", "2")
+            assert rc == 0, o
+            for mode, deliv in (("faithful", "yt"), ("creative", "yt"), ("creative", "reel"), ("creative", "square"),
+                                ("directors-cut", "yt")):
+                rc, o = run("remaster.py", "plan", out / "assessment.json", out / "plans", "--mode", mode, "--deliverable", deliv)
+                assert rc == 0, (name, mode, deliv, o)
+            for plan in sorted((out / "plans").glob("*.plan.json")):
+                rc, o = run("remaster.py", "preview", plan, out / "previews", "--height", "240", "--preset", "ultrafast")
+                assert rc == 0, (name, plan.name, o)
+            assert not list((out / "previews").glob("*.filter.txt"))
+            sizes = set()
+            for mp4 in (out / "previews").glob("*.mp4"):
+                p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=width,height",
+                                    "-of", "csv=p=0", str(mp4)], capture_output=True, text=True)
+                sizes.add(p.stdout.strip())
+            assert {"426,240", "240,426", "240,240"} <= sizes, (name, sizes)
+
+
+@case
+def validation_rejects_unsafe_or_mixed_plans():
+    needs_ffmpeg()
+    R = load("remaster")
+    with tempfile.TemporaryDirectory() as t:
+        film, a = assessed(t)
+        plans = Path(t) / "plans"
+        run("remaster.py", "plan", a / "assessment.json", plans, "--mode", "faithful")
+        run("remaster.py", "plan", a / "assessment.json", plans, "--mode", "creative")
+        fp = json.loads(sorted(plans.glob("*faithful*"))[0].read_text())
+        cp = json.loads(sorted(plans.glob("*creative*"))[0].read_text())
+        assert not R.validate(fp) and not R.validate(cp)
+        bad = [dict(fp, source="concat:/etc/passwd|x"), dict(fp, source="http://example.com/a.mp4"),
+               dict(fp, video_id="../../etc"), dict(fp, assessment=str(Path(t) / "missing.json")),
+               dict(fp, corrections=[{"op": "exposure", "params": {"brightness": "0.1,drawtext=text=x", "contrast": 1}}]),
+               dict(fp, corrections=[{"op": "upscale", "params": {"height": 99999, "filter": "lanczos"}}]),
+               dict(cp, treatments=[{}]), dict(cp, segments=[]), dict(fp, mode="weird")]
+        for b in bad:
+            assert R.validate(b), b
+        assert any("assessment cannot be read" in x for x in R.validate(dict(fp, assessment="")))
+
+
+@case
+def packages_for_two_films_never_overwrite_each_other():
+    needs_ffmpeg()
+    with tempfile.TemporaryDirectory() as t:
+        pk = Path(t) / "premiere"
+        built = {}
+        for name in ("one", "two"):
+            film = variant_film(t, name, 640, 360)
+            out = Path(t) / "proj/.film-editor/remaster" / name
+            run("remaster.py", "assess", film, out, "--quick", "--frames", "1")
+            for mode in ("faithful", "creative"):
+                rc, o = run("remaster.py", "plan", out / "assessment.json", out / "plans", "--mode", mode)
+                assert rc == 0, o
+                rc, o = run("remaster.py", "build", sorted((out / "plans").glob(f"*{mode}*"))[0], pk, "--proj", "TST")
+                assert rc == 0, o
+            built[name] = film
+        for name, film in built.items():
+            ref = json.loads((pk / f"TST_YT_original-reference_{name}_v01.intent.json").read_text())
+            assert Path(ref["media"]["S"]) == film.resolve()
+            assert film.name in (pk / f"TST_YT_original-reference_v01_{name}.xml").read_text()
+        applies = sorted(pk.glob("*premiere-apply*.json"))
+        assert len(applies) == 4, [p.name for p in applies]
+        for ap in applies:
+            steps = json.loads(ap.read_text())["steps"]
+            order = [s.get("tool") for s in steps]
+            assert order.index("set_active_sequence") < order.index("rename_track")
+            assert "add_markers" not in order and "add_project_item_marker" in order
+
+
+@case
+def rights_are_scoped_to_the_channel():
+    needs_ffmpeg()
+    with tempfile.TemporaryDirectory() as t:
+        media = clip(Path(t) / "synthetic.mp4", 4)
+        d, env = fetch_env(t, media)
+        info = json.loads((d / "videos" / "EEEEEEEEEE5.json").read_text())
+        info["channel_id"] = "UCyyyyyyyyyyyyyyyyyyyyyy"
+        (d / "videos" / "EEEEEEEEEE5.json").write_text(json.dumps(info))
+        run("yt_archive.py", "discover", "EEEEEEEEEE5", "--name", "creator-one", "--refresh", env=env)
+        rc, out = run("yt_archive.py", "rights", "--basis", "owner", "--note", "mine", env=env)
+        assert rc == 1 and "several channels" in out, out
+        rc, out = run("yt_archive.py", "rights", "--basis", "owner", "--note", "mine", "--channel", "UCxxxxxxxxxxxxxxxxxxxxxx", env=env)
+        assert rc == 0, out
+        proj = project(t)
+        rc, out = run("yt_acquire.py", "fetch", "EEEEEEEEEE5", "--project", proj, env=env)
+        assert rc == 3 and "not this video's channel" in out, out
+        rc, out = run("yt_acquire.py", "fetch", "AAAAAAAAAA1", "--project", proj, env=env)
+        assert rc == 0, out
+        rc, out = run("yt_acquire.py", "fetch", "AAAAAAAAAA1", "--project", proj, "--source-dir", "../escape", env=env)
+        assert rc != 0 and not (Path(t) / "escape").exists()
+
+
+@case
+def assess_allows_an_in_place_master_at_the_project_root():
+    needs_ffmpeg()
+    with tempfile.TemporaryDirectory() as t:
+        proj = project(t)
+        master = clip(proj / "master_export.mp4", 2)
+        rc, out = run("remaster.py", "assess", master, proj / ".film-editor/remaster/master", "--quick", "--frames", "1")
+        assert rc == 0, out
+        rc, out = run("remaster.py", "assess", master, proj / "analysis", "--quick")
+        assert rc != 0 and "REFUSING" in out
 
 
 # ---------------------------------------------------------------- routing and documentation
