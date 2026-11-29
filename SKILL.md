@@ -1,10 +1,10 @@
 ---
 name: film-editor
-description: Acts as editor and assistant editor for personal films in Adobe Premiere Pro through the premiere-connector MCP (prmcp), with the user as creative director. Covers footage analysis and shot catalogues, reference-film analysis and a personal reference library, creative treatments, music selection and beat analysis, paper edits, rough and fine cuts, colour, sound design, titles and motion graphics, independent creative review, checks that the right person stays on screen and in frame, platform versions (YouTube, Reels, square) and verified exports. Use when the user wants to edit, cut, recut, review or export a film, travel film, reel, trailer or montage, analyse footage or a reference video, save a reference, choose or cut to music, make titles or graphics, try alternates, grade, mix, or resume an editing project.
+description: Acts as editor and assistant editor for personal films in Adobe Premiere Pro through the premiere-connector MCP (prmcp), with the user as creative director. Covers footage analysis and shot catalogues, reference-film analysis and a personal reference library, creative treatments, music selection and beat analysis, paper edits, rough and fine cuts, colour, sound design, titles and motion graphics, independent creative review, checks that the right person stays on screen and in frame, platform versions (YouTube, Reels, square), verified exports, and remastering published YouTube films (archive search, originals, restoration, director's cuts, reels). Use when the user wants to edit, cut, recut, review or export a film, travel film, reel, trailer or montage, analyse footage or a reference video, save a reference, choose or cut to music, make titles or graphics, try alternates, grade, mix, resume an editing project, or browse, restore or remaster their YouTube archive.
 license: MIT
 compatibility: Designed for Claude Code and Codex on macOS. Premiere editing needs Adobe Premiere Pro with the prmcp premiere-connector MCP server and panel; analysis, music, audio and QA scripts need Python 3.11+ and ffmpeg/ffprobe; motion graphics and OCR use Swift on macOS.
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
   author: "Lamadrid Labs"
   repository: "https://github.com/rikilamadrid/film-editor"
 ---
@@ -55,6 +55,14 @@ The director can enter at any stage, say "resume", or give a direct instruction 
 
 Details for every stage, including its gate, are in `references/workflow.md`.
 
+## Published films and the YouTube archive
+
+When the director wants to revisit films already published (browse or search their channel, find the originals
+behind a video, download, restore or remaster one, make a director's cut, or turn archived films into reels), follow
+`references/youtube-remastering.md`. Discovery is metadata only; acquisition needs a recorded authorisation and never
+bypasses DRM or sign-in; a YouTube copy is never treated as the master. Faithful restoration, creative remaster and
+director's cut are separate modes and plans, never silently mixed. An FFmpeg preview is never called a Premiere edit.
+
 ## Production orchestration
 
 For multi-workstream production, the root agent orchestrates and delegates complete workstreams using the authorised harness's native agents when available. Keep independent workers productive while the Premiere lease holder edits. Start independent QA on each completed export as soon as it is available. Follow `references/orchestration.md` for dependencies, actual dispatch and evidence, model selection and the single-agent fallback. The root may also be the sole Premiere operator if the work can be coordinated without duplicating other execution.
@@ -86,6 +94,7 @@ When a director asks for a curated screening, preserve its option count. Keep re
 - `references/creative-review.md`: the independent creative review of an export. Use it at stage 8 and before delivery.
 - `references/footage-analysis.md`: running `scripts/analyze_footage.py` and `scripts/music_analysis.py`, and how to read their results. Use it for stages 2, 3 and 5.
 - `references/subject-and-action.md`: films about a person: subject identity per used window from attributes (never a poster frame or VLM recognition), the director's protected corrections, subject-relevance QA for a cut, whole-shot visibility and subject-aware reframing (`scripts/frame_track.py`), moments found from sound (`scripts/action_events.py`), action montages, eyelines and cutaways, diptychs and triptychs, the plan-to-XML builder (`scripts/edit_build.py`) and the polite local VLM client (`scripts/vlm_client.py`). Use it at stages 3, 6, 7, 9 and 12 whenever a film follows a person or an event.
+- `references/youtube-remastering.md`: published films: archive discovery and search (`scripts/yt_archive.py`), source recovery and authorised acquisition with provenance (`scripts/yt_acquire.py`), measured assessment, the three remastering modes, FFmpeg previews and Premiere packages (`scripts/remaster.py`), social editions. Use it whenever a request mentions the YouTube channel, a published video, restoring or remastering.
 - `references/premiere.md`: verified connector capabilities, editing recipes, versioning and experiments, checkpoints and recovery. Read it before any Premiere edit.
 - `references/delivery-qa.md`: platform specs, export presets, the QA checklist, `scripts/verify_export.py` and `scripts/audio_qa.py`. Use it for stages 11 to 13.
 - `references/publication.md`: stage 13 publication package: thumbnail art direction (real footage only, three concepts, the film's type, small-size readability checks, 1280×720 JPG under 2 MB with editable sources, contact sheet, independent pick), titles, the description template and the rights note. Thumbnail renderer: `scripts/thumb_render.swift` (to be added).

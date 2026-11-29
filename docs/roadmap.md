@@ -10,6 +10,16 @@ Everything under "What it can do today" in the [README](../README.md#what-it-can
 
 Production capabilities from two personal productions: per-window subject verdicts with protected director corrections and a subject QA for whole cuts, whole-shot visibility and subject-aware reframing, sound-event discovery of moments, action montages, eyeline and cutaway search with a polite local VLM client, the intent-to-XML builder with source-duration validation, and shot-by-shot render matching with an edge scan. See the [changelog](../CHANGELOG.md).
 
+## Released in 1.2.0
+
+YouTube Archive & Creative Remastering: archive discovery, search and recommendations, source recovery by
+fingerprint, authorised acquisition with provenance, measured assessment, faithful / creative / director's-cut plans,
+FFmpeg previews, Premiere packages and social editions. See [YouTube Archive & Creative Remastering](youtube-archive.md).
+
+Next for it: live verification of the remaster apply list in Premiere (and a helper that applies it step by step),
+subject-aware vertical recomposition by default on macOS, chapter cards rendered automatically, caption download into
+dialogue search once local transcription lands, and audio fingerprints robust to re-mixes.
+
 ## Next (deferred from 1.1.0)
 
 - An intent language for paper edits (lengths in bars of each chapter's cue, fixed structural anchors, date order between anchors, laugh in-points from sound events), generating `edit_build.py` intents.

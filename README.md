@@ -43,9 +43,45 @@ Film Editor is not a language model, a video generator or a replacement for Prem
 | Platform versions | YouTube 16:9 and Reels 9:16 (native portrait footage first) | Verified; square 1:1 specified and checked by QA, not yet produced |
 | People and action | Who is on screen per used window (attributes, never recognition), the director's protected corrections, subject QA for a cut, whole-shot framing and subject-aware reframes, moments found from cheers and laughter, action montages, eyeline and cutaway search | Verified in two personal productions; optional local VLM and macOS detectors |
 | Plan-built cuts | Editorial intent to FCP XML (diptychs and triptychs, J-led sound, delayed picture, peak cap per shot), source ranges validated against the media, render checked shot by shot | Verified in Premiere 26.3 (`edit_build.py`, `render_match.py`) |
+| Published films | YouTube archive discovery and search, ranked remaster candidates, originals found by fingerprint, authorised acquisition with provenance, measured assessment, faithful / creative / director's-cut plans, labelled FFmpeg previews, Premiere packages, vertical and square editions | New in 1.2.0: tested offline and on an openly licensed film; live Premiere application pending |
 | Delivery | Export presets, `verify_export.py` QA, publication package (thumbnail direction, titles, rights note) | Verified (export QA); publication package documented |
 
 Each Premiere technique's exact status is in [`references/capability-matrix.md`](references/capability-matrix.md). Features in development are listed in the [roadmap](docs/roadmap.md), not here.
+
+## YouTube Archive & Creative Remastering
+
+Your published films are an archive worth revisiting. Film Editor can catalogue your YouTube channel, recommend which
+films deserve a second life, look for the original footage behind them, acquire an authorised copy when nothing better
+exists, measure what the film needs, and then restore it, remaster it or reimagine it, in Premiere or as an FFmpeg
+preview, including reels, Shorts and square cuts.
+
+**Why:** old uploads were often graded, mixed and paced to the habits of their year, and only you have the originals.
+A careful restoration or a new edit can give them back their quality and their story, without losing what made them
+yours.
+
+| | |
+|---|---|
+| Inputs | Channel URL or `@handle`, playlist URL, video URL or ID, or a list of them |
+| Discovery | Metadata only (nothing downloaded): dates, durations, resolutions, codecs, captions, chapters, most-replayed moments, licence; paginated, cached, incremental, duplicates flagged; search, filter and ranked recommendations with reasons |
+| Sources | Originals first (camera footage → project or master → Studio/Takeout → YouTube). Read-only fingerprint search of your disks; authorised YouTube downloads without re-encoding, verified, hashed, read-only, with provenance |
+| Assessment | Shots and pacing, exposure, colour, noise, blocking, sharpness, shake, loudness, clipping, strong and repetitive moments, 9:16 and 1:1 windows, all measured from the file |
+| Modes | **Faithful restoration** (corrections only), **creative remaster** (story order kept, editing brought up to date), **director's cut** (a new interpretation); separate, versioned, never mixed silently |
+| Premiere | FCP XML for a clean original-reference sequence and versioned remaster sequences, plus an ordered apply list (bins, editable Lumetri, audio, markers, checks, export) for the lease-holding session. Generated and tested offline; live application pending |
+| FFmpeg fallback | Labelled previews: before/after split, short experiments, vertical and square recompositions. Never called a Premiere edit |
+| Social editions | Reels, Shorts, square, trailers, highlights and compilations across films, recomposed per shot rather than centre-cropped |
+| Dependencies | ffmpeg (required); [yt-dlp](https://github.com/yt-dlp/yt-dlp) (optional, Unlicense) or your own YouTube Data API key (optional); nothing bundled |
+| Privacy | Your own or licensed videos only, authorisation recorded before any download, no browser cookies, no DRM or sign-in bypass; archives and media stay on your machine |
+
+Try:
+
+> Review my YouTube channel @yourhandle and recommend films worth revisiting.
+>
+> Find the original footage for my 2018 vacation video. Look in /Volumes/Archive.
+>
+> Restore it faithfully, show me a before/after, then make a 60-second reel from it.
+
+Full guide with configuration, complete workflows, limitations and troubleshooting:
+[YouTube Archive & Creative Remastering](docs/youtube-archive.md).
 
 ## Quick start
 
@@ -109,7 +145,7 @@ flowchart LR
 ```
 
 - **Agent:** the model and harness you already use. Film Editor does not include a model.
-- **Skill:** `SKILL.md` (always loaded when relevant, under 150 lines) routes to 24 focused [`references/`](references) loaded only when a task needs them.
+- **Skill:** `SKILL.md` (always loaded when relevant, under 150 lines) routes to 25 focused [`references/`](references) loaded only when a task needs them.
 - **Scripts:** standard-library Python, Swift on macOS, and `ffmpeg`. They run on your machine.
 - **Connector:** an MCP server plus a Premiere panel, installed and licensed separately.
 - **Verification:** after every timeline change and every export, the agent re-reads or measures before reporting.
@@ -125,6 +161,8 @@ Details: [Architecture](docs/architecture.md).
 | ffmpeg / ffprobe | Analysis, audio measurement, export QA | Yes | Tested (macOS, Linux CI) |
 | Swift (Xcode CLT) | Motion-graphics renderer, frame OCR, person/face and sound-event detectors | Optional | Tested on macOS |
 | llama.cpp + a local vision model | Attribute and per-frame questions for subject checks, eyelines and cutaways | Optional | Tested in production |
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) | YouTube archive discovery and authorised acquisition | Optional | Tested (2026.08.19) |
+| YouTube Data API v3 (your key) | Archive discovery without yt-dlp | Optional | Tested against a mock server |
 | Apple Photos, iCloud retrieval | Find and fetch library media on demand | Optional | In development |
 | whisper.cpp | Local multilingual transcription with timestamps | Optional | In development |
 
@@ -155,6 +193,7 @@ Details: [Privacy](docs/privacy.md).
 ## Documentation
 
 - [Getting started](docs/getting-started.md): install, connect Premiere, set up a project, first session
+- [YouTube Archive & Creative Remastering](docs/youtube-archive.md): revisit, restore and remaster published films
 - [Workflows](docs/workflows.md): travel reels, vertical films, experiments, multi-format productions
 - [Architecture](docs/architecture.md) · [Integrations](docs/integrations.md) · [Compatibility](docs/compatibility.md)
 - [Privacy](docs/privacy.md) · [Troubleshooting](docs/troubleshooting.md) · [Roadmap](docs/roadmap.md)
