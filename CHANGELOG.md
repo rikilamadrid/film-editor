@@ -8,7 +8,16 @@ All notable changes to Film Editor, by Lamadrid Labs. The format follows [Keep a
 
 ## Unreleased
 
-Nothing yet. The Media Intelligence capabilities being validated in a documentary production (Apple Photos integration, local transcription, incremental ingestion; see `docs/roadmap.md`) move to the next minor release.
+### Added
+- `references/motion-design.md`: text on footage (shaped local ink pool plus fine contour, phone-size maths, entrances readable from frame 3, measured contrast on the real export, the OCR limit on tracked small caps) and panel-synchronised counting reveals.
+- `references/sound-and-music.md`: selective score, matching several recordings into one instrument world, entries and exits on measured breaths, accents harvested from the score, rights per recording (evidence, checksums, undocumented-instrument risk, Content ID).
+- `references/sound-mixing.md` §9: ducking by situation, final-level stems with a linked safety limiter as an allowed route, loudness reasoning when dialogue limits the level.
+
+### Changed
+- The "scrim, not outlines" line in `motion-design.md` now allows a shaped local scrim with a fine contour; the "no baked ducking" line in `sound-and-music.md` now allows final-level stems when the NLE cannot host the automation.
+- `docs/roadmap.md`: planned scripts for these techniques.
+
+Nothing else yet. The Media Intelligence capabilities being validated in a documentary production (Apple Photos integration, local transcription, incremental ingestion; see `docs/roadmap.md`) move to the next minor release.
 
 ## 1.1.0 — 2026-11-28
 

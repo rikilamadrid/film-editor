@@ -30,6 +30,15 @@ These are being built in a long-form documentary production (a personal film tha
 - **Dialogue discovery**: search transcripts for moments (laughter, a phrase, a name) and jump to the timecode.
 - **Privacy policies for processing**: which assets may be analysed locally only, and which may be viewed by a cloud agent.
 
+## Planned from the 2026 family-film production (documented in references, not yet code)
+
+- `scripts/ink_pool.py`: render the local ink pool, contour and optical-weight layers from a glyph alpha with ffmpeg.
+- `scripts/readability.py`: un-composite, phone-scale APCA/WCAG, per-frame worst case and Vision OCR proxy, plus a union alpha bounding-box tool.
+- `scripts/count_reveal.py`: panel-synchronised counting graphics and accents JSON from a timing table, with a face-zone tabulation helper.
+- `scripts/mix_envelope.py` and `scripts/stem_mix.py`: the duck and carve envelope, harvested accents, stems that sum exactly, the gain step and the linked 4×-oversampled safety limiter, with a keyframe export.
+- `scripts/music_source.py`: offline checksum verification and source records for licensed recordings.
+Each needs synthetic-fixture tests before merging.
+
 ## Experimental
 
 - Codex as the editing harness (adapters exist; not yet exercised end to end).
