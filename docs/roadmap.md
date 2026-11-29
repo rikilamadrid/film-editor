@@ -42,6 +42,7 @@ Each needs synthetic-fixture tests before merging.
 ## Experimental
 
 - Codex as the editing harness (adapters exist; not yet exercised end to end).
+- Planned `scripts/cover_render`: generic cover generation (candidate-frame scoring with Vision face quality, face-region sharpness and aesthetics; typography overlay in the film's type; readability check with clearance, WCAG/APCA contrast and OCR at phone and grid-tile size; grid-safe zones), generalised from a production generator. Needs synthetic-fixture tests.
 - `thumb_render.swift` for thumbnails from the publication spec (the spec exists; the renderer does not).
 
 ## Future exploration

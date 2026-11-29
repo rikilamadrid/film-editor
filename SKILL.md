@@ -51,7 +51,7 @@ The director can enter at any stage, say "resume", or give a direct instruction 
 | 10 | Colour and sound design | graded, mixed sequence |
 | 11 | Platform adaptations | per-deliverable sequences |
 | 12 | Technical and editorial QA | `.film-editor/qa/`, QA section of `editing/export-spec.md` |
-| 13 | Final exports, publication package and handover | `exports/`, `exports/thumbnails/`, `editing/handover.md` |
+| 13 | Final exports, publication package and handover | `exports/`, `exports/thumbnails/` (YouTube thumbnail and Instagram cover by default), `editing/handover.md` |
 
 Details for every stage, including its gate, are in `references/workflow.md`.
 
@@ -88,7 +88,7 @@ When a director asks for a curated screening, preserve its option count. Keep re
 - `references/subject-and-action.md`: films about a person: subject identity per used window from attributes (never a poster frame or VLM recognition), the director's protected corrections, subject-relevance QA for a cut, whole-shot visibility and subject-aware reframing (`scripts/frame_track.py`), moments found from sound (`scripts/action_events.py`), action montages, eyelines and cutaways, diptychs and triptychs, the plan-to-XML builder (`scripts/edit_build.py`) and the polite local VLM client (`scripts/vlm_client.py`). Use it at stages 3, 6, 7, 9 and 12 whenever a film follows a person or an event.
 - `references/premiere.md`: verified connector capabilities, editing recipes, versioning and experiments, checkpoints and recovery. Read it before any Premiere edit.
 - `references/delivery-qa.md`: platform specs, export presets, the QA checklist, `scripts/verify_export.py` and `scripts/audio_qa.py`. Use it for stages 11 to 13.
-- `references/publication.md`: stage 13 publication package: thumbnail art direction (real footage only, three concepts, the film's type, small-size readability checks, 1280×720 JPG under 2 MB with editable sources, contact sheet, independent pick), titles, the description template and the rights note. Thumbnail renderer: `scripts/thumb_render.swift` (to be added).
+- `references/publication.md`: stage 13 publication package, including the default pair of a YouTube thumbnail and an Instagram cover on real frames of the finished film (grid-safe zones, measured verification), thumbnail art direction (real footage only, three concepts, the film's type, small-size readability checks, 1280×720 JPG under 2 MB with editable sources, contact sheet, independent pick), titles, the description template and the rights note. Renderers: `scripts/thumb_render.swift` and `scripts/cover_render` (to be added).
 - `references/storage.md`: disk tiers, retention classes, post-export housekeeping, Premiere cache guidance, `scripts/storage.py`. Use it at session start, before renders and imports, after export and QA, and at handoff.
 - `references/environments.md`: accounts and harnesses, project adapters, leases, handing off to another account or harness. Use it when session start is blocked, before a switch, and when setting up a new project.
 - `assets/templates/`: copy a template into `<project root>/editing/` the first time it's needed.
@@ -116,6 +116,7 @@ When a director asks for a curated screening, preserve its option count. Keep re
 - **Revisions are cumulative.** Improving one aspect never authorises removing successful elements. New feedback is additive unless the director explicitly asks to remove or replace. Keep `editing/creative-continuity.md` with a positive ledger of established strengths and the version where each was best, and before delivery compare against that best version, not just the previous one, so that no strength disappears or becomes inaudible without the director's word. Technical work never costs a creative strength (`references/workflow.md`, "Revisions are cumulative").
 - **Right subject, whole shot.** Judge who is on screen per used window, never from a poster frame, and never by asking a model to recognise someone; the director's corrections override every rule. Verify framing across the whole shot, not one frame: a reframe that loses the subject becomes a full-frame or paper composition. Present VLM-found matches (eyelines, cutaways, makes) as "VLM-supported, director to confirm".
 - **Source ranges inside the media, shots checked as rendered.** Validate every source out-point against the media duration before placing or importing (`edit_build.py --validate`), and check built cuts shot by shot with `render_match.py` as well as `verify_export.py`.
+- **Every finished video ships with a YouTube thumbnail and an Instagram cover** built on real frames of the finished film, unless the director disables it (`references/publication.md`).
 - **Vocabulary with restraint.** Use the editorial vocabulary where it serves a moment, always eased and motivated; a simple cut is often best. No transition packs, constant ramps, repeated flashes or whooshes.
 
 ## Creative profile
