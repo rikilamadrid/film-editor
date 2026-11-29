@@ -87,7 +87,7 @@ These are restrained starting values, not aesthetic prohibitions. Anticipation, 
 
 The 9:16 figures are a cautious reading of third-party guides, because Instagram publishes no official safe zones. Check the Reel in the app preview.
 
-Recompose for each format; never scale a 16:9 graphic into 9:16. `--size` renders the same spec at another shape, which is right for centred single lines only. The sandbox chapter card at 104 px nearly touches the edges at 1080 wide: for portrait, give it its own spec with stacked lines or a smaller size. Legibility comes from a soft scrim or a darker shot, not from shadows or outlines.
+Recompose for each format; never scale a 16:9 graphic into 9:16. `--size` renders the same spec at another shape, which is right for centred single lines only. The sandbox chapter card at 104 px nearly touches the edges at 1080 wide: for portrait, give it its own spec with stacked lines or a smaller size. Legibility comes from a darker shot, a better placement, or a soft local scrim shaped to the letters with a fine contour (see "Text on footage" below), not from offset drop shadows, boxes, bands or heavy strokes.
 
 ## Element recipes
 
@@ -106,3 +106,31 @@ Recompose for each format; never scale a 16:9 graphic into 9:16. `--size` render
 | Product, software demo graphic | pointing at part of a screen | — | `rect` highlight and a `line` callout drawing on, then a label |
 
 Rows that say "native Premiere" are built in Premiere, not rendered. Generated graphics go to a video track above the picture, on their own track so they are easy to replace.
+
+## Text on footage: local ink pool, phone-size maths, measured contrast
+
+Use for titles, cards, dates and captions over footage that can be bright, in films watched on phones. Not needed on a flat designed ground. If a title still fails on a very bright shot, change the placement or the shot first.
+
+**The device.** Each word carries a small pool of the film's dark ink colour (a warm near-black): blur the glyph alpha, gain it, blur again, so the pool is shaped like the letters and fades within about one x-height. No offset and no hard edge, so it is not a shadow, box or band. Add a 1–2 px soft contour (alpha dilated 1 px, lightly blurred) to hold hairlines after phone compression. If a face has no bold cut, build weight by drawing the ink 8–9 times at sub-pixel offsets (about 0.6 px for small caps, 0.85–1.15 px for display), more at small sizes. In a collage, clip the pool to the panel the text belongs to. Raise pool and contour strength when a worst frame fails. The renderer has no blur or stroke, so the layers are pre-rendered with ffmpeg (dilation, gblur) from the glyph alpha and placed as `image` layers.
+
+**Phone-size maths** (inferred viewing sizes: a phone about 390 pt wide, 3×): 16:9 inline is 0.203 pt per frame pixel at 1920 px; 9:16 full screen is 0.361 pt per pixel at 1080 px. Measure the face's real glyph height (small caps can be only about 0.35 em, a didone italic x-height about 0.45 em); a label at 30 px of such a face is under 2.5 pt tall. Starting targets: small-caps captions at least about 3.3 pt (about 46 px at 16:9), labels about 3.8 pt (54 px), display x-height at least 8 pt. Tracking about 0.085 em reads better at small size than 0.15–0.2 em. Instagram publishes no safe zones: keep ink inside about x 60–960 and y 250 to 1500 and above the right-hand button column; check in the app preview. On 16:9 keep text out of the lowest 120 px (desktop progress bar) and flag any exception.
+
+**Entrances readable from frame 3.** The whole word arrives at once (no per-letter mask, which leaves it incomplete for a third of a second); soft to sharp in about 10 frames at 30 fps (two pre-blurred stages then the vector ink), with a 6–16 px eased move. The pool arrives 3 frames before the letters, and on exit the letters fade 4 frames before the pool. Exits are 8–12 frame fades that finish inside the clip or on a shot change.
+
+**Measure on the real export, numbers only.** (1) Recover the background by un-compositing the old graphic from the export: where alpha < 0.92, B = (E − a·Y_old)/(1 − a) in gamma space; inpaint pixels where old text was ever opaque; report the reconstruction error (about 0.3 code values on a clean export). (2) Composite the new graphic over B in gamma space. (3) Scale 16:9 to 1170×658 (390 pt at 3×); measure 9:16 at 1080×1920. (4) Core = graphic pixels with alpha ≥ 0.6 and luma ≥ 200; ring = 2–5 px outside, excluding the graphic's own antialiased edge. (5) WCAG = (L_core median + .05)/(L_ring p90 + .05) and APCA |Lc| with text = core median, background = ring p90; use every second frame after the entrance and report the minimum as well as the median. (6) Apple Vision OCR (`scripts/ocr_frames.swift`) on phone-pixel crops at entrance +2/+4/+6/+10 frames. Acceptance used: small text Lc ≥ 60 and WCAG ≥ 4.5 at the median, large display Lc ≥ 45, legible within 3–4 frames, held clear of faces by measured clearance. **OCR limit:** Vision under-reads small tracked small caps at 11–16 phone px (it failed on labels that measured Lc 85–90), so use contrast as the primary metric there and OCR for display words and numbers.
+
+**Pitfalls.** A bright opening shot (sky, window) is the worst case for a title: measure the title on its actual shot. Re-measure on the final export after any content change (a pass predicted from an earlier cut failed once the footage behind it got brighter). Use flat brightness plates (luma 150/200/250) as labelled proxies when footage does not exist yet. Clip a scrim at a boundary that must stay clear (for example just above a face) and measure the gap on the graphic's own alpha. Check installed font styles; do not request a bold that would be faked.
+
+*Measured:* contrast, frames to legible, OCR, bboxes, glyph heights. *Inferred:* phone sizes, UI zones, gamma-space compositing, behaviour after H.264 (re-check on the delivery export).
+
+## Panel-synchronised counting reveals (collage grammar)
+
+Use in a short vertical film that builds a visible grammar of 1, 2, 3, 4 panels and wants a playful, elegant count. Only on the **first appearance of each configuration**; later reappearances get no numbers. A diptych shown before the counted first appearance spends the grammar.
+
+1. One graphic per configuration, one number per panel, each landing on its own panel's first frame. Existing panel stagger (for example +8, +15, +22 frames, hard cuts) is the rhythm; do not retime panels unless the music needs it.
+2. **Placement: numbers gather toward the frame's centre at the seams.** Each number sits inside its panel, about 64 px from the panel edge, hugging the seam nearest the centre (panels above centre just above their lower seam, others just below their upper seam). Four tiles form a 2×2 cluster at the cross-hair.
+3. **Choose the zone by face tracks.** Run local face detection over each panel's real frames and tabulate hits per candidate zone. In the production, top-of-panel zones had faces in 50–100 % of frames and seam zones in none.
+4. Clip each number's ink pool to its own panel.
+5. Motion: drop 14 px with a tiny outBack settle, sharp by +10 frames, hold the last number at least 1.5 s, exit in order 3 frames apart with a 10-frame fade; 75–90 frames at 30 fps.
+6. **Timing table.** Drive everything from one JSON (per configuration: track, duration, exit frames and stagger; per panel: word, screen rect, clip, `start_frame`). When the beat grid moves, edit it, move the panels identically in the NLE and re-render under a new tag (never overwriting). Publish an accents JSON per number (`t_cut_s`, `t_land_s` about +10 frames, `t_exit_s`, `frame`) for the sound editor.
+7. Measure each number like any text.
