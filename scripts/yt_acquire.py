@@ -17,7 +17,7 @@ Commands:
       never overwrites. Refuses DRM, live, private, members-only or sign-in-only videos and never uses browser
       cookies. --quality proxy writes a small analysis proxy to the archive's proxies/ folder (no project needed).
       Requires a recorded authorisation: `yt_archive.py rights` for the archive, or --rights/--note here.
-  import PATH --video-id ID --project ROOT --kind original|project|master|takeout|studio [--copy] [--note TEXT]
+  yt_acquire.py import PATH --video-id ID --project ROOT --kind original|project|master|takeout|studio [--copy] [--note TEXT]
       Registers a source you already have. By default it is referenced in place (hashed, never moved); --copy
       makes an APFS clone (or a verified copy) under ROOT/00 - Source/recovered/<id>/<kind>/, read-only.
   find-sources VIDEO_ID --project ROOT --search DIR [DIR ...] [--reference FILE] [--archive DIR]
