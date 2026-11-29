@@ -124,8 +124,11 @@ An agent session cannot verify licences; it can only make sure the question is a
 
 ### Publication package (stage 13)
 
-Before handover of a film meant for public upload, check against `references/publication.md`:
-- three thumbnails are 1280×720 JPG files under 2 MB, made from real footage or photographs only, with no altered identities;
+Before handover of any finished film (unless the director has explicitly disabled cover assets), check against `references/publication.md`:
+- one YouTube thumbnail (1280×720) and one Instagram cover (1080×1920) exist, each on a real frame of the finished film, with source frame and timecode recorded;
+- the Instagram cover keeps text and faces inside both centre crops (3:4 y 240 to 1680, 1:1 y 420 to 1500);
+- measured: text clearance from the face box, text contrast (WCAG/APCA) on the real background, and Vision OCR (`scripts/ocr_frames.swift`) at phone full-screen and about 390 px wide grid-tile size; where family frames cannot be viewed, these measurements are the verification and the director looks at the image;
+- for a public upload, three concept thumbnails are 1280×720 JPG files under 2 MB, made from real footage or photographs only, with no altered identities;
 - each one is readable at about 360×202 and 168×94;
 - the spec JSON and the render script are in `exports/thumbnails/source/`;
 - the contact sheet exists;

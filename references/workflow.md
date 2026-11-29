@@ -138,9 +138,10 @@ Conventions:
 - **Purpose:** deliver final files and leave the project easy to reopen.
 - **Inputs:** the QA-passed versions.
 - **Steps:** make the final exports, never overwriting earlier files. Hash them. Save the project only with the director's approval, after a dated backup. List sequences, licences, title specs and open items. Clean up only temporary files the agent created, and only with agreement.
-- **Publication package:** for each film going public, make three thumbnail concepts (cinematic, editorial, contemporary) from real footage or photographs, a contact sheet, an independent reviewer's pick, three title options plus a recommendation, the description, and a rights note that keeps creative approval apart from publication rights. Follow `references/publication.md`.
+- **Default cover assets:** every finished video gets one YouTube thumbnail (16:9) and one Instagram cover (vertical), each built on a real frame of the finished film, with the source frame and timecode recorded, verified by local measurement (`references/publication.md` sections 0, 3b, 3c). Skip only if the director has explicitly disabled it; record that in `editing/state.md`.
+- **Publication package:** for each film going public, in addition, make three thumbnail concepts (cinematic, editorial, contemporary) from real footage or photographs, a contact sheet, an independent reviewer's pick, three title options plus a recommendation, the description, and a rights note that keeps creative approval apart from publication rights. Follow `references/publication.md`.
 - **Output:** files in `exports/`, `exports/thumbnails/` (thumbnails, editable sources, `YouTube Metadata.md`), plus `editing/handover.md`.
-- **Gate:** the director accepts the delivery. Publication also needs the rights note resolved.
+- **Gate:** the director accepts the delivery, including the two cover assets (or a recorded opt-out). Publication also needs the rights note resolved.
 - **Load:** `references/delivery-qa.md`, `references/publication.md`.
 
 ## Entering mid-way
