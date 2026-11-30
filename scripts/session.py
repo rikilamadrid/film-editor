@@ -13,8 +13,11 @@ account. It never switches accounts or credentials and never kills a process.
   session.py task      start|update|done|list|reclaim --project ROOT [--id SLUG] [--files F ...] [--note TEXT]
   session.py link      --project ROOT [--check]
   session.py connector [--node PATH --server PATH] [--check]   where this machine's premiere-connector lives
-  session.py preflight --project ROOT [--wait S] [--timeout S]  mandatory before Premiere work: live get_status
-                                                                 probe and denied-tool refusal check
+  session.py preflight --project ROOT [--wait S] [--timeout S]  live get_status probe and denied-tool refusal check
+  session.py startup   --project ROOT [--expect-project NAME] [--wait S] [--timeout S] [--note TEXT]
+                       the mandatory production start of the Premiere operator: connector live with the panel
+                       connected and an active project named, a denied tool refused, then the exclusive
+                       Premiere lease claimed and verified. Exit 0 only when all three hold.
 
 Handoff leftovers come in two kinds. --agents: sub-agents inside the outgoing
 harness process; they end when it ends, so once that process is confirmed gone
@@ -31,9 +34,9 @@ Every claim or takeover of a lease gets a new generation number (a renewal by
 the same holder keeps it). A session that resumes after a pause runs `check`
 before writing; it fails if the lease has passed to someone else.
 
-Exit codes: 0 clear, 2 blocked or conflict, 3 connector not configured (connector, link, preflight),
-4 Premiere did not answer in time (preflight: often a modal dialog), 5 server failed or panel not connected
-(preflight), 1 usage or internal error.
+Exit codes: 0 clear, 2 blocked or conflict, 3 connector not configured (connector, link, preflight, startup),
+4 Premiere did not answer in time (preflight, startup: often a modal dialog), 5 server failed or panel not
+connected (preflight, startup), 1 usage or internal error.
 
 What this is and is not. The register and the leases are a shared record that
 cooperating sessions read before acting. They are not a security boundary: an
@@ -1233,7 +1236,11 @@ def cmd_preflight(a):
     """Production-startup check before any Premiere work, run by the single operator (the session that will
     hold the Premiere lease). Starts the connector through scripts/premiere_client.py, so it proves the server,
     the panel and the client-side deny list live, not only that configuration files exist."""
-    project = project_dir(a.project)
+    return preflight(a, project_dir(a.project))[0]
+
+
+def preflight(a, project):
+    """(exit code, probe report or None). Prints the preflight lines."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import premiere_client as prc
     blockers, notes = [], []
@@ -1241,7 +1248,7 @@ def cmd_preflight(a):
     if not paths or any(not Path(x).is_file() for x in paths):
         print("connector   : NOT CONFIGURED or files missing; run `session.py connector --check`")
         print("result      : unavailable — Premiere work is unavailable; analysis, music and QA still work")
-        return 3
+        return 3, None
     print(f"connector   : node {paths[0]} · server {paths[1]}")
     env = environment(a.harness)
     port = port_owner(env)
@@ -1250,7 +1257,7 @@ def cmd_preflight(a):
         print(f"BLOCKED: connector port {PORT} belongs to another session (pid {port['pid']}). That session is the "
               "Premiere operator; this one is not. Do not start a second server, do not kill it, do not probe through it.")
         print("result      : blocked")
-        return 2
+        return 2, None
     if port["state"] == "unknown":
         notes.append("listeners on the connector port cannot be inspected here; make sure no other session operates Premiere")
     if env["harness"] in ("claude-code", "codex"):
@@ -1269,9 +1276,10 @@ def cmd_preflight(a):
         for n in notes:
             print(f"NOTE: {n}")
         print(f"result      : {label}")
-        return e.code if e.code in (3, 4, 5) else 2
+        return (e.code if e.code in (3, 4, 5) else 2), None
     print(f"live probe  : get_status connected · {len(r['refused'])}/{len(r['checked'])} denied tools refused by "
           "the client without reaching the server")
+    print(f"project     : {r.get('project') or 'NONE — get_status names no active project'}")
     first = r["status"].strip().splitlines()
     if first:
         print("get_status  : " + " ".join(l.strip() for l in first)[:240])
@@ -1283,7 +1291,78 @@ def cmd_preflight(a):
     for b in blockers:
         print(f"BLOCKED: {b}")
     print("result      : " + ("blocked" if blockers else "ready — this session may operate Premiere once it holds the Premiere lease"))
-    return 2 if blockers else 0
+    return (2 if blockers else 0), r
+
+
+def exclusive_premiere(env, project):
+    """Problems that stop this session from being the one Premiere operator (empty when it is): it must hold the
+    machine-wide Premiere lease, for this project, at an unchanged generation; no other session may own the
+    connector port; and no other harness session may be open in the project."""
+    problems = []
+    state, lease = lease_state(PREMIERE_LEASE, env)
+    if state != "mine":
+        problems.append(f"the Premiere lease is {state}" + (f" (holder {describe(lease['holder'])})" if lease else ""))
+    elif lease.get("project") != str(project):
+        problems.append(f"the Premiere lease is yours but for another project ({lease.get('project')})")
+    loss = lost(PREMIERE_LEASE, env, project)
+    if loss:
+        problems.append(loss)
+    port = port_owner(env)
+    if port["state"] == "other":
+        problems.append(f"connector port {PORT} belongs to another session (pid {port['pid']})")
+    elif port["state"] == "unknown":
+        problems.append(f"listeners on connector port {PORT} cannot be inspected, so another operator cannot be ruled out")
+    others = other_sessions(project, env)
+    if others is None:
+        problems.append("processes cannot be inspected, so another session in this project cannot be ruled out")
+    elif others:
+        problems.append("another session is open in this project: "
+                        + ", ".join(f"pid {o['pid']} ({o['harness']})" for o in others))
+    return problems
+
+
+def cmd_startup(a):
+    """The mandatory production start of the single Premiere operator. Three checks, in order, each stopping
+    the start: (1) the connector answers live and get_status reports the panel connected and names the active
+    project (the expected one, with --expect-project); (2) every denied tool is refused before it reaches the
+    server; (3) this session takes the exclusive Premiere lease (`claim --premiere`) and is verified to hold it
+    alone. Nothing in Premiere is mutated."""
+    project = project_dir(a.project)
+    print("-- 1-2. connector live, active project, deny list")
+    rc, report = preflight(a, project)
+    if rc:
+        print("startup     : NOT READY — no Premiere work (fix the connector result above first)")
+        return rc
+    name = report.get("project")
+    if not name:
+        print("BLOCKED: get_status names no active project. Ask the director to open the production's project; "
+              "never open or switch projects yourself.")
+        print("startup     : NOT READY")
+        return 2
+    if a.expect_project and name != a.expect_project:
+        print(f"BLOCKED: the active project is {name!r}, not {a.expect_project!r}. Stop; never switch projects.")
+        print("startup     : NOT READY")
+        return 2
+    print("-- 3. exclusive Premiere lease")
+    env = environment(a.harness)
+    state, lease = lease_state(PREMIERE_LEASE, env)
+    if state == "mine" and lease.get("project") == str(project) and lease_state(lease_path(project), env)[0] == "mine":
+        print(f"lease       : already held (generation {lease.get('generation', 'unrecorded')})")
+    else:
+        rc = cmd_claim(argparse.Namespace(project=str(project), premiere=True, note=a.note or "startup",
+                                          outstanding_cleared=False, harness=a.harness))
+        if rc:
+            print("startup     : NOT READY — the Premiere lease was not taken; work read-only")
+            return 2
+    problems = exclusive_premiere(environment(a.harness), project)
+    for pr in problems:
+        print(f"BLOCKED: {pr}")
+    if problems:
+        print("startup     : NOT READY — this session is not the only Premiere operator; mutate nothing")
+        return 2
+    print(f"startup     : READY — sole Premiere operator for {project.name} ({name}); "
+          "run `check --premiere` before each batch of mutations")
+    return 0
 
 
 def main():
@@ -1325,6 +1404,13 @@ def main():
     s.add_argument("--project", required=True, help="project root (holds a .prproj or CLAUDE.md)")
     s.add_argument("--wait", type=float, default=15.0, help="seconds to wait for the Premiere panel to connect")
     s.add_argument("--timeout", type=float, help="seconds per connector call (default 90)")
+    s = sub.add_parser("startup", help="mandatory production start: connector + active project, deny-list refusal, "
+                                       "exclusive Premiere lease")
+    s.add_argument("--project", required=True, help="project root (holds a .prproj or CLAUDE.md)")
+    s.add_argument("--expect-project", help="the Premiere project that must be active, e.g. 'My Film.prproj'")
+    s.add_argument("--wait", type=float, default=15.0, help="seconds to wait for the Premiere panel to connect")
+    s.add_argument("--timeout", type=float, help="seconds per connector call (default 90)")
+    s.add_argument("--note", default="", help="recorded with the lease claim")
     s = sub.add_parser("authorise")
     s.add_argument("--label", required=True)
     s.add_argument("--basis", required=True, help="what the director said, quoted, and when")
@@ -1332,7 +1418,7 @@ def main():
     a = p.parse_args()
     return {"status": cmd_status, "authorise": cmd_authorise, "claim": cmd_claim, "check": cmd_check,
             "release": cmd_release, "handoff": cmd_handoff, "task": cmd_task, "link": cmd_link, "connector": cmd_connector,
-            "preflight": cmd_preflight}[a.cmd](a)
+            "preflight": cmd_preflight, "startup": cmd_startup}[a.cmd](a)
 
 
 if __name__ == "__main__":

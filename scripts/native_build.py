@@ -7,16 +7,25 @@ scripts/premiere_client.py, so the deny list is enforced. See references/premier
 limitations this encodes.
 
   native_build.py --plan PLAN.json --name "SEQ v01" --project ROOT --expect-project "My Film.prproj" [--pkg SPEC.json ...]
-                  [--bin "02 Sequences"] [--gfx-bin "03 Graphics"] [--fps 30] [--save] [--remove-empty-tracks]
+                  [--bin "02 Sequences"] [--gfx-bin "03 Graphics"] [--stills-bin "02 Photos/Stills"] [--fps 30]
+                  [--media-root DIR] [--limiter-ceiling -2.5 | --no-limiter] [--save] [--remove-empty-tracks]
   native_build.py --plan PLAN.json --name "SEQ v01" --dry-run        track allocation only; no Premiere
 
 PLAN: size [W, H], optional fps, video[] (kind clip|img|photo|mov, src, path?, t0, t1, sourceIn/sourceOut, x, y,
 scale, cropLR/cropTB or crop{l,t,r,b}, box [x, y, w, h] + crop_anchor [ax, ay] for cover-fit, role (picture | panel
 | photo | background), slide{from_x, to_x, t:[a, b]}, keyframes[{prop, t_seq, value, ease}], lumetri{name: value},
-look "bw", blend, opacity), audio[] (src, t0, t1, sourceIn, sourceOut, gain, fin, fout, env[[dt, dB]], role),
-markers[], track_names{tier: name}.
+motion[{prop: position|scale, keys[{t, v, ease}]}] in plan coordinates (re-based after cover-fit), freeze_at
+(seconds: a still of that source frame, extracted with ffmpeg, replaces the clip), look "bw" | "xerox", blend,
+opacity, id), audio[] (src, t0, t1, sourceIn, sourceOut, gain, fin, fout, env[[dt, dB]], role),
+markers[{time|t, name, comment, type, color, duration}], track_names{tier: name}.
 Package spec: graphics_layers[] (file, role, z_order, seq_in, seq_out, src_in, src_out, under_picture,
-native_keyframes[]).
+native_keyframes[]), photos[] (plan_video = a plan video id, file = a PNG already sized to its box,
+box_xywh_px [x, y, w, h], native_keyframes[]): the plan item is replaced by that PNG at 100 %, centred in the box.
+A layer file is looked up next to the spec, then under --project.
+
+Every audio clip gets a Hard Limiter as a safety ceiling (default -2.5 dB with Limit True Peak on; --no-limiter
+turns it off). It is a ceiling, not the loudness step: loudness is native_finish.py's gain-only offset.
+Track names lose the characters Premiere refuses (\\ / : * ? " < > |), which it answers with a modal dialog.
 
 Exit codes: 0 built and read back clean, 1 usage or plan error, 2 refused or a tool failed, 3 connector not
 configured, 4 Premiere timeout, 5 server/panel failure, 6 built but the readback found problems, 7 lease or
@@ -32,6 +41,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import premiere_client as prc  # noqa: E402
+import premiere_levels as levels  # noqa: E402
 
 PICTURE_TIERS = ["background", "picture", "panel", "photo"]     # bottom to top; graphics go above all of them
 AUDIO_TIERS = ["spine", "secondary", "ambience"]
@@ -44,13 +54,48 @@ READBACK_TOLERANCE_FRAMES = 1
 # have Saturation, etc.), so set_effect_property by name hits the wrong one: address by index.
 LUMETRI = {"temperature": 14, "tint": 15, "saturation": 16, "exposure": 19, "contrast": 20, "highlights": 21,
            "shadows": 22, "whites": 23, "blacks": 24}
-LOOKS = {"bw": {"saturation": 0}}
+LOOKS = {"bw": {"saturation": 0}, "xerox": {"saturation": 0, "contrast": 45, "blacks": -20}}
+KEYFRAME_PROPS = {"position": ("Motion", "Position"), "scale": ("Motion", "Scale"), "rotation": ("Motion", "Rotation"),
+                  "opacity": ("Opacity", "Opacity"), "cropLeft": ("Motion", "Crop Left"),
+                  "cropRight": ("Motion", "Crop Right"), "cropTop": ("Motion", "Crop Top"),
+                  "cropBottom": ("Motion", "Crop Bottom")}
+TRACK_NAME_FORBIDDEN = set('\\/:*?"<>|')     # Premiere answers these with a blocking "Invalid Track Name" dialog
+MARKER_TYPES = ("comment", "chapter", "segmentation", "weblink")
+# EXIF orientations 5-8 store the picture rotated by 90 degrees: displayed width and height are swapped
+EXIF_TRANSPOSED = {5, 6, 7, 8}
 
 
 class BuildError(Exception):
     def __init__(self, message, code=1):
         super().__init__(message)
         self.code = code
+
+
+def track_name(name):
+    """A track name Premiere accepts without a modal dialog."""
+    return "".join("-" if ch in TRACK_NAME_FORBIDDEN else ch for ch in str(name)).strip() or "TRACK"
+
+
+def oriented_size(width, height, rotation=0, exif_orientation=1):
+    """Displayed size of a stored frame: a +-90/270 degree rotation (video side data) or an EXIF orientation of
+    5-8 (photos) swaps width and height. ffprobe reports the stored size; Premiere places the displayed one."""
+    turned = (round(float(rotation or 0)) % 180 == 90) != (int(exif_orientation or 1) in EXIF_TRANSPOSED)
+    return (float(height), float(width)) if turned else (float(width), float(height))
+
+
+def normalise_markers(markers):
+    """Plan markers to add_markers arguments: `t` is accepted for `time`, an unknown type becomes a comment, and
+    empty fields are dropped."""
+    out = []
+    for m in markers:
+        t = m.get("time", m.get("t"))
+        if t is None:
+            raise BuildError(f"marker {m!r} has no time")
+        mk = dict(time=t, name=m.get("name", ""), comment=m.get("comment"),
+                  type=m.get("type") if m.get("type") in MARKER_TYPES else "comment",
+                  color=m.get("color"), duration=m.get("duration"))
+        out.append({k: v for k, v in mk.items() if v is not None})
+    return out
 
 
 def snap(t, fps):
@@ -153,21 +198,60 @@ def cover_fit(src_w, src_h, box, anchor=(0.5, 0.5)):
     return round(scale * 100, 3), crop, x, y
 
 
-def load_plan(plan_path, pkgs, fps=None):
+def package_photos(pkgs, gfx_bin="03 Graphics"):
+    """{plan video id: replacement} from the packages' photos[]: a PNG already sized to its box."""
+    subst = {}
+    for sp in pkgs:
+        spec = json.loads(Path(sp).read_text())
+        root = Path(sp).resolve().parent
+        for ph in spec.get("photos", []):
+            if ph.get("plan_video") in subst:
+                raise BuildError(f"two packages replace plan video {ph['plan_video']!r}")
+            bx, by, bw, bh = ph["box_xywh_px"]
+            subst[ph["plan_video"]] = dict(src=Path(ph["file"]).name, path=str(root / ph["file"]),
+                                           bin=f"{gfx_bin}/{spec.get('id', Path(sp).resolve().parent.name)} photos",
+                                           x=bx + bw / 2, y=by + bh / 2, keyframes=ph.get("native_keyframes", []))
+    return subst
+
+
+def layer_path(spec_root, file, project=None):
+    """A package layer next to its spec, else under the project root (specs may reference earlier packages)."""
+    for base in (spec_root, project):
+        if base is not None and (Path(base) / file).exists():
+            return str(Path(base) / file)
+    raise BuildError(f"layer file missing: {file} (looked next to the spec and under the project root)")
+
+
+def load_plan(plan_path, pkgs, fps=None, project=None, gfx_bin="03 Graphics"):
     plan = json.loads(Path(plan_path).read_text())
     fps = float(fps or plan.get("fps") or 30)
     if "size" not in plan:
         raise BuildError("plan has no size [W, H]")
+    subst = package_photos(pkgs, gfx_bin)
     vids = []
     for v in plan.get("video", []):
         if v["kind"] == "mov":
             continue                                  # graphics layers come from package specs
-        vids.append(dict(v, t0=snap(v["t0"], fps), t1=snap(v["t1"], fps)))
+        v = dict(v, t0=snap(v["t0"], fps), t1=snap(v["t1"], fps))
+        if "anchor" in v and "crop_anchor" not in v:
+            v["crop_anchor"] = v["anchor"]
+        if v.get("id") is not None and v["id"] in subst:
+            ph = subst.pop(v["id"])
+            # the package PNG is the treated photo at its box size: 100 %, no crop, no look, its own keyframes
+            v = dict(v, kind="photo", src=ph["src"], path=ph["path"], bin=ph["bin"], x=ph["x"], y=ph["y"], scale=100,
+                     box=None, crop=None, cropLR=0, cropTB=0, look=None, lumetri=None, motion=[], slide=None,
+                     keyframes=ph["keyframes"], freeze_at=None)
+        elif v.get("freeze_at") is not None:
+            v["still"] = True                         # extracted at build time (the connector has no frame hold)
+        vids.append(v)
+    if subst:
+        raise BuildError(f"package photos name plan videos that do not exist: {sorted(subst)}")
     for sp in pkgs:
         spec = json.loads(Path(sp).read_text())
         root = Path(sp).resolve().parent
         for g in spec.get("graphics_layers", []):
-            vids.append(dict(kind="mov", src=Path(g["file"]).name, path=str(root / g["file"]), role=g.get("role"),
+            vids.append(dict(kind="mov", src=Path(g["file"]).name, path=layer_path(root, g["file"], project),
+                             role=g.get("role"),
                              t0=snap(g["seq_in"], fps), t1=snap(g["seq_out"], fps), sourceIn=g.get("src_in", 0),
                              sourceOut=g.get("src_out"), z=g.get("z_order", 0),
                              under_picture=g.get("under_picture", False), keyframes=g.get("native_keyframes", [])))
@@ -251,19 +335,38 @@ def check_open_project(call, expect_name, project_root):
 class Builder:
     def __init__(self, client, plan, fps, vids, auds, args):
         self.s, self.plan, self.fps, self.vids, self.auds, self.a = client, plan, fps, vids, auds, args
-        self.nodes, self.dims = {}, {}
+        self.nodes, self.dims, self.bins = {}, {}, set()
 
     def call(self, tool, **kw):
         return self.s.call_json(tool, **kw)
 
-    def node(self, src, path=None):
+    def ensure_bin(self, path):
+        """Create the bin (and its parents) when no bin of that name exists yet. Premiere may accept a second bin
+        with the same name, so an existing one is never created again."""
+        parts = [p for p in str(path).split("/") if p]
+        for k in range(1, len(parts) + 1):
+            sub = "/".join(parts[:k])
+            if sub in self.bins:
+                continue
+            leaf = parts[k - 1]
+            if not [h for h in self.call("find_project_items", query=leaf, type="bin") if h.get("name") == leaf]:
+                try:
+                    self.call("create_bin", name=leaf, parentBinPath="/".join(parts[:k - 1]))
+                except prc.ClientError as e:
+                    if e.code != 2:                # a tool error is reported by the import that follows
+                        raise
+            self.bins.add(sub)
+
+    def node(self, src, path=None, bin_path=None):
         if src in self.nodes:
             return self.nodes[src]
         def find():
             return [h for h in self.call("find_project_items", query=src) if h["name"] == src and h.get("type") != "bin"]
         hits = find()
         if not hits and path:
-            self.call("import_media", filePaths=[path], targetBinPath=self.a.gfx_bin)
+            target = bin_path or self.a.gfx_bin
+            self.ensure_bin(target)
+            self.call("import_media", filePaths=[path], targetBinPath=target)
             hits = find()
         if not hits:
             raise BuildError(f"project item not found: {src}", 2)
@@ -288,7 +391,37 @@ class Builder:
                 self.call("remove_clip", clipId=oc, includeLinked=False)
         return len(other)
 
+    def still(self, v):
+        """A clip with freeze_at becomes a PNG of that exact source frame (Premiere's frame hold is not exposed)."""
+        src = Path(v["path"]) if v.get("path") else Path(self.a.media_root or Path(self.a.plan).resolve().parent) / v["src"]
+        if not src.is_file():
+            raise BuildError(f"{v['src']}: freeze_at needs the source file (plan `path` or --media-root); {src} not found")
+        out_dir = Path(self.a.plan).resolve().parent / "stills"
+        out_dir.mkdir(exist_ok=True)
+        png = out_dir / f"{Path(v['src']).stem}_f{float(v['freeze_at']):.3f}.png"
+        if not png.exists():
+            subprocess.run(["ffmpeg", "-v", "error", "-n", "-ss", f"{float(v['freeze_at']):.3f}", "-i", str(src),
+                            "-frames:v", "1", str(png)], check=True)
+        return dict(v, kind="photo", src=png.name, path=str(png), bin=self.a.stills_bin, sourceIn=0, sourceOut=None)
+
+    def keyframes(self, v):
+        """Package keyframes plus plan motion[], re-based from the plan's position and scale to the placed ones
+        (cover-fit moves the centre and changes the scale)."""
+        kfs = list(v.get("keyframes") or [])
+        px, py = v.get("plan_xy") or (None, None)
+        psc = v.get("plan_scale")
+        for m in v.get("motion") or []:
+            for k in m["keys"]:
+                val = k["v"]
+                if m["prop"] == "position" and px is not None and "x" in v:
+                    val = [val[0] - px + v["x"], val[1] - py + v["y"]]
+                elif m["prop"] == "scale" and psc:
+                    val = val * v["scale"] / psc
+                kfs.append({"prop": m["prop"], "t_seq": k["t"], "value": val, "ease": k.get("ease", "linear")})
+        return kfs
+
     def transform(self, v, cid):
+        v = dict(v, plan_xy=(v.get("x"), v.get("y")) if "x" in v else (None, None), plan_scale=v.get("scale"))
         if v.get("box") and v["kind"] != "mov":
             sw, sh = self.source_dims(self.node(v["src"], v.get("path")))
             scale, crop, x, y = cover_fit(sw, sh, v["box"], tuple(v.get("crop_anchor", (0.5, 0.5))))
@@ -320,17 +453,18 @@ class Builder:
                       interpolation="ease")
         elif tr:
             self.call("set_clip_transform", clipId=cid, **tr)
-        for kf in v.get("keyframes") or []:
-            prop, t = kf["prop"], snap(kf["t_seq"], self.fps)
+        for kf in self.keyframes(v):
+            prop = kf["prop"]
+            if prop not in KEYFRAME_PROPS:
+                raise BuildError(f"{v['src']}: keyframe property {prop!r} is not supported")
+            # a key outside the clip is lost: clamp it to the clip's first and last frame
+            t = min(max(snap(kf["t_seq"], self.fps), v["t0"]), snap(v["t1"] - 1 / self.fps, self.fps))
             if prop == "position":
                 self.call("set_clip_transform", clipId=cid, x=kf["value"][0], y=kf["value"][1], time=t)
-            elif prop in ("scale", "opacity", "rotation"):
-                self.call("set_clip_transform", clipId=cid, time=t, **{prop: kf["value"]})
             else:
-                raise BuildError(f"{v['src']}: keyframe property {prop!r} is not supported")
+                self.call("set_clip_transform", clipId=cid, time=t, **{prop: kf["value"]})
             if kf.get("ease", "linear") != "linear":
-                effect, name = ("Opacity", "Opacity") if prop == "opacity" else \
-                    ("Motion", {"position": "Position", "scale": "Scale", "rotation": "Rotation"}[prop])
+                effect, name = KEYFRAME_PROPS[prop]
                 self.call("set_keyframe_interpolation", clipId=cid, effect=effect, property=name, keyframe={"time": t},
                           interpolation=kf["ease"])
         values = dict(LOOKS.get(v.get("look"), {}), **(v.get("lumetri") or {}))
@@ -373,15 +507,17 @@ class Builder:
                 for k in range(n):
                     try:
                         self.call("rename_track", trackType=kind, trackIndex=first + k,
-                                  name=names.get(tier, tier.upper()) + (f" {k + 1}" if n > 1 else ""))
+                                  name=track_name(names.get(tier, tier.upper()) + (f" {k + 1}" if n > 1 else "")))
                     except prc.ClientError as e:
                         print(f"NOTE: rename_track: {e}")
-        placed, removed = [], 0
+        placed, removed, limited = [], 0, 0
         for i, v in enumerate(self.vids):
+            if v.get("still"):
+                v = self.still(v)
             dur = v["t1"] - v["t0"]
             sin = float(v.get("sourceIn") or 0.0)
             sout = v.get("sourceOut") if v["kind"] in ("clip", "mov") and v.get("sourceOut") else sin + dur
-            r = self.call("overwrite_clip", nodeId=self.node(v["src"], v.get("path")), trackType="video",
+            r = self.call("overwrite_clip", nodeId=self.node(v["src"], v.get("path"), v.get("bin")), trackType="video",
                           trackIndex=vmap[i], sourceIn=sin, sourceOut=sout, time=v["t0"])
             cid = [p for p in r["placed"] if p["trackType"] == "video"][0]["clipId"]
             removed += self.only(r["placed"], "video", cid)
@@ -407,11 +543,19 @@ class Builder:
                               **({"volumeDb": x["gain"]} if x.get("gain") else {}))
                 for dt, db in x.get("env") or []:
                     self.call("set_clip_volume", clipId=cid, volumeDb=db, time=snap(x["t0"] + dt, self.fps))
+                if a.limiter_ceiling is not None:
+                    # safety ceiling only; Maximum Amplitude is normalised (1.0 = 0 dB, linear in dB to 0 = -100 dB)
+                    self.call("apply_effect", clipId=cid, effectName="Hard Limiter")
+                    self.call("set_effect_property", clipId=cid, effect="Hard Limiter", property=1,
+                              value=round(levels.db_to_limiter(a.limiter_ceiling), 4))
+                    self.call("set_effect_property", clipId=cid, effect="Hard Limiter",
+                              property=levels.LIMIT_TRUE_PEAK_INDEX, value=1)
+                    limited += 1
         finally:
             for i in range(nv):
                 self.call("set_track_locked", trackType="video", trackIndex=i, locked=False)
         if self.plan.get("markers"):
-            self.call("add_markers", markers=self.plan["markers"])
+            self.call("add_markers", markers=normalise_markers(self.plan["markers"]))
         clips = self.call("get_timeline_clips", trackType="all")["clips"]
         problems = readback(placed, clips, len(self.vids), len(self.auds), self.fps)
         if a.remove_empty_tracks and not problems:
@@ -420,7 +564,8 @@ class Builder:
             self.call("save_project")
         return dict(sequence=a.name, plan=str(a.plan), packages=[str(p) for p in a.pkg],
                     built_at=time.strftime("%Y-%m-%dT%H:%M:%S"), video_items=len(self.vids), audio_items=len(self.auds),
-                    video_tracks=nv, audio_tracks=na, linked_halves_removed=removed, readback_problems=problems,
+                    video_tracks=nv, audio_tracks=na, linked_halves_removed=removed,
+                    limiter_ceiling_db=a.limiter_ceiling, limited_audio_clips=limited, readback_problems=problems,
                     saved=bool(a.save and not problems))
 
 
@@ -433,6 +578,13 @@ def main(argv=None):
     ap.add_argument("--expect-project", help="the open Premiere project's name, e.g. 'My Film.prproj'; anything else stops")
     ap.add_argument("--bin", default="", help="bin path to move the new sequence into")
     ap.add_argument("--gfx-bin", default="03 Graphics", help="bin for imported package graphics")
+    ap.add_argument("--stills-bin", default="02 Photos/Stills", help="bin for freeze_at stills")
+    ap.add_argument("--media-root", help="folder holding the plan's sources, for freeze_at (default: the plan's folder)")
+    lim = ap.add_mutually_exclusive_group()
+    lim.add_argument("--limiter-ceiling", type=float, default=-2.5,
+                     help="Hard Limiter safety ceiling on every audio clip, dB (default -2.5; 0 .. -100)")
+    lim.add_argument("--no-limiter", dest="limiter_ceiling", action="store_const", const=None,
+                     help="no Hard Limiter on the audio clips")
     ap.add_argument("--fps", type=float, help="frame rate (default: the plan's fps, else 30)")
     ap.add_argument("--save", action="store_true", help="save_project after a clean readback (ask the director first)")
     ap.add_argument("--remove-empty-tracks", action="store_true", help="after a clean readback, on the new sequence only")
@@ -442,7 +594,9 @@ def main(argv=None):
     ap.add_argument("--assume-lease", action="store_true", help=argparse.SUPPRESS)   # tests against a fake server only
     a = ap.parse_args(argv)
     try:
-        plan, fps, vids, auds = load_plan(a.plan, a.pkg, a.fps)
+        if a.limiter_ceiling is not None:
+            levels.db_to_limiter(a.limiter_ceiling)            # 0 .. -100 dB, else a usage error
+        plan, fps, vids, auds = load_plan(a.plan, a.pkg, a.fps, a.project, a.gfx_bin)
         vmap, vt, nv, amap, at, na = layout(vids, auds, fps)
         print(f"plan {a.plan}: {len(vids)} video items on {nv} tracks {vt}; {len(auds)} audio on {na} tracks {at}")
         if a.dry_run:
@@ -455,7 +609,8 @@ def main(argv=None):
             raise BuildError("a live build needs --project and --expect-project")
         if not a.assume_lease:
             check_lease(a.project)
-        with prc.open_client(a.project, a.timeout) as client:
+        log = Path(a.plan).resolve().parent / f"build_{a.name.replace(' ', '_')}.calls.jsonl"
+        with prc.open_client(a.project, a.timeout, log=log) as client:
             connected, text = client.status(wait=15)
             if not connected:
                 raise prc.ClientError(prc.NOT_CONNECTED, 5)

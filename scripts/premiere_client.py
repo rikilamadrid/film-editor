@@ -113,8 +113,9 @@ def denied_tools(project=None):
 class Client:
     """A stdio MCP client for one server process. Use as a context manager."""
 
-    def __init__(self, node, server, denied, timeout=90.0):
+    def __init__(self, node, server, denied, timeout=90.0, log=None):
         self.cmd = [node, server]
+        self.log = Path(log) if log else None          # optional JSONL audit of every tool call
         self.denied = set(denied)
         self.timeout = timeout
         self.proc = None
@@ -215,13 +216,25 @@ class Client:
     def list_tools(self):
         return [t["name"] for t in self.request("tools/list", label="tools/list").get("tools", [])]
 
+    def _audit(self, tool, arguments, text, is_error):
+        if not self.log:
+            return
+        try:
+            with self.log.open("a") as f:
+                f.write(json.dumps({"t": time.strftime("%Y-%m-%dT%H:%M:%S"), "tool": tool, "args": arguments,
+                                    "error": is_error, "out": text[:2000]}) + "\n")
+        except OSError:
+            pass                                     # the audit never stops an operation
+
     def call(self, tool, arguments=None, timeout=None):
         """{'tool', 'text', 'is_error'}; a denied tool raises before anything is sent."""
         if is_denied(tool, self.denied):
+            self._audit(tool, arguments or {}, "refused by the deny list", True)
             raise ClientError(f"{tool} is denied for this project; it was not sent to Premiere. "
                               "Never work around a denied tool: say it is unavailable.", 2)
         result = self.request("tools/call", {"name": tool, "arguments": arguments or {}}, timeout=timeout, label=tool)
         text = "\n".join(c.get("text", f"[{c.get('type', '?')}]") for c in result.get("content", []))
+        self._audit(tool, arguments or {}, text, bool(result.get("isError")))
         return {"tool": tool, "text": text, "is_error": bool(result.get("isError"))}
 
     def call_json(self, tool, **arguments):
@@ -233,6 +246,7 @@ class Client:
             self.call(tool)                       # raises the refusal
         result = self.request("tools/call", {"name": tool, "arguments": arguments}, label=tool)
         blocks = [c.get("text", "") for c in result.get("content", []) if c.get("type") == "text"]
+        self._audit(tool, arguments, "\n".join(blocks), bool(result.get("isError")))
         if result.get("isError"):
             raise ClientError(f"{tool}({json.dumps(arguments)[:300]}): {' '.join(blocks)[:800]}", 2)
         for b in blocks:
@@ -261,7 +275,19 @@ def is_connected(text):
     return isinstance(data, dict) and data.get("connected") is True
 
 
-def open_client(project=None, timeout=None):
+def status_project(text):
+    """The active project's name from a get_status answer, or None when it names none."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    proj = data.get("project") if isinstance(data, dict) else None
+    if isinstance(proj, dict):
+        proj = proj.get("name")
+    return proj if isinstance(proj, str) and proj.strip() else None
+
+
+def open_client(project=None, timeout=None, log=None):
     paths = connector_paths()
     if not paths:
         raise ClientError("premiere-connector is not configured on this machine: run "
@@ -271,7 +297,7 @@ def open_client(project=None, timeout=None):
         raise ClientError(f"premiere-connector files missing: {', '.join(missing)}", 3)
     if timeout is None:
         timeout = float(os.environ.get("FILM_EDITOR_PRC_TIMEOUT", "90"))
-    return Client(*paths, denied=denied_tools(project), timeout=timeout)
+    return Client(*paths, denied=denied_tools(project), timeout=timeout, log=log)
 
 
 def probe(project=None, wait=15.0, timeout=None):
@@ -304,6 +330,7 @@ def probe(project=None, wait=15.0, timeout=None):
             raise ClientError(f"denied tool {tool} was sent to the server: the deny list is not enforced", 2)
         connected, text = c.status(wait=wait)
         report["connected"], report["status"] = connected, text
+        report["project"] = status_project(text)
         if not connected:
             raise ClientError(NOT_CONNECTED + f" get_status said: {text.strip()[:300]}", 5)
     return report

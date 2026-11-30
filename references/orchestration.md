@@ -18,14 +18,14 @@ For a complete film, plan these as separate workstreams (one agent may hold more
 | Sound designer | DIA / LOC / AMB / SFX events, continuous beds, J/L offsets, foreground map | `foreground-vNN.json` (first), `sound-design-vNN.json`, source-problem list | picture cut points |
 | Music editor | phrase splices, entrances, recessions, absences | `music-vNN.json` | foreground map |
 | Mixing engineer | corrective processing per source, levels, automation, merged XML, reference mixdown | `processing-vNN.json`, `<film>_vNN.xml`, `tracks-vNN.json`, `mix-reference-vNN.wav`, `audio_qa.py` report | the three above |
-| Premiere operator (lease holder) | import, verification, conform, track names, easing, export, the gain-only loudness step | sequence, export, QA | merged XML |
+| Premiere operator (the orchestrator, lease holder) | import, verification, conform, track names, easing, export, the gain-only loudness step | sequence, export, QA | merged XML |
 | Independent reviewer(s) | picture and audio critique of the export; matched-loudness A/B; continuity check against the previous version | timestamped problem list | export |
 
 Write a short contract (one spec file per version) that every workstream reads first: the director's briefs condensed, films in scope, inputs, outputs, ownership, verified technical facts and hard rules.
 
 ## Operate Premiere under one lease
 
-Only the session holding the Premiere lease operates the live timeline, after `session.py preflight` reported `ready` in that session. If workers lack the connector, the orchestrator is the operator and uses `scripts/premiere_client.py` (`premiere.md` §1); workers never call connector tools or the client. The root can hold that lease and edit while coordinating other workers. Workers prepare, inspect permitted exports and report findings outside the live connector. Continue to follow `environments.md`, `premiere.md` and the project’s approval and media rules.
+One orchestrator is the sole Premiere operator: it runs `session.py startup` (connector live with the active project named, a denied tool refused, the exclusive Premiere lease taken and verified) and then operates the live timeline, through the harness's connector tools or `scripts/premiere_client.py` (`premiere.md` §1). Workers (sub-agents) never call connector tools or the client, never open or write a `.prproj`, and never take, release or edit a lease; a brief that would need Premiere comes back to the orchestrator as a request. The orchestrator edits while coordinating the workers. Workers prepare, inspect permitted exports and report findings outside the live connector. Continue to follow `environments.md`, `premiere.md` and the project’s approval and media rules.
 
 Confirm the intended project ID and, for sequence-targeted work, the active sequence ID immediately before each mutation. Re-read the active sequence ID after activation and the timeline after each mutation. Use the documented checkpoint and dry-run requirements. Batch only supported operations that can preserve these checks and whose partial results can be identified before a retry. On a mismatch or partial failure, stop the batch, inspect current state and resume only the remaining operations on the verified target.
 

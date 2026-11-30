@@ -29,6 +29,15 @@ journal, and incremental multi-part Takeout ingestion into vault envelopes. See 
 Next for it: a schema-2 library page across all collections with a local mirror, a live Premiere reopen check of
 relinked projects, and a non-hard-link publication fallback for drives without hard links.
 
+## Released in 1.5.0
+
+The mandatory production startup (`session.py startup`: active project named, deny-list refusal, exclusive Premiere
+lease verified), the native builder's package photos, stills, crop keyframes and per-clip safety limiter, and the
+concert-first editing principle.
+
+Next for it: a live re-run of the skill's `native_build.py` in production (its behaviours were verified with the
+production builder it generalises), and read-back of transforms, crops and effect values.
+
 ## Released in 1.4.0
 
 Connector preflight as a mandatory production-startup step (`session.py preflight`: live `get_status`, denied-tool

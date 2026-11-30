@@ -85,6 +85,30 @@ system for multi-panel compositions and type, and split-flap board transitions f
 being validated in a production. They land here, with when to use them and when not, once they have been used in a
 finished film, generalised and tested. Until then, do not propose them as established recipes.
 
+## 8. Concert films: concert first
+
+**What.** A concert film is the music, seen. Long musical passages carry it: 10–20 s and more on one moment, cut on
+the music's own structure (phrase, verse, chorus, a solo's entry, the band's breath), not on every beat. Titles
+are short, 1–2 s: a song name, a place, a time, on a downbeat or a phrase start. Graphics are punctuation: they
+mark a section or a song change and leave, they do not run over the music as a second film.
+
+**Why.** The audience came for the performance. Interruptions (a title every few bars, a graphic system always on
+screen, cuts on every kick) break the one thing a concert recording can give: the feeling of being there through
+a whole passage.
+
+**How.**
+- Build the cut from the audio spine first: pick the passages that hold musically, place them whole, then decide
+  where picture may change inside each one (a phrase boundary, a visual event that answers the music).
+- Lengths follow the platform but the passages stay long: a 5–7 min long-form film is a handful of whole passages;
+  a 90–120 s vertical film is two or three, not a montage of fragments.
+- A title appears for 1–2 s on a structural point and is gone before the next phrase; a recurring title system
+  (one place, one typeface) reads faster than a new design per song.
+- Graphics enter at section changes and exit on a downbeat; a frame or panel system that stays for a whole song
+  counts as an interruption unless the director chose it.
+
+**When not.** A documentary about the band, the trip or the people is a different film: the concert is then one
+voice among others and can be cut as such. Ask which film it is.
+
 ## How to propose them
 
 In the treatment (stage 4), offer a structure as one of the directions, with a 10–20 second study of its first two cells or compositions, and say which moments would fill it. Record the chosen system (counts and cells, collage list with their relationships, grounds and motif) in `editing/paper-edit.md` so later rounds keep it.

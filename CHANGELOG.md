@@ -10,6 +10,26 @@ All notable changes to Film Editor, by Lamadrid Labs. The format follows [Keep a
 
 Nothing yet.
 
+## 1.5.0 — 2026-11-30
+
+The production startup becomes one mandatory command, the native builder gains the techniques validated in a concert production, and the unified orchestration model (one orchestrator, the sole Premiere operator) is written into the skill.
+
+### Added
+- **`session.py startup --project ROOT [--expect-project NAME]`**, the mandatory production start of the Premiere operator. Three checks, in order, each stopping the start: the connector answers live and `get_status` reports the panel connected **and names the active project** (the expected one); every denied tool is refused before it reaches the server; the session takes the exclusive Premiere lease (`claim --premiere`) and is verified to hold it alone (for this project, at its generation, no other session on the connector port or open in the project). Exit 0 only with `startup: READY`; it mutates nothing in Premiere. `preflight` now prints the active project. Tests: fake MCP server for the connector steps, the lease step in-process with the harness identity stubbed.
+- `native_build.py`: package `photos[]` (a box-sized PNG replaces the plan item at 100 % in its box, with the package's keyframes), `freeze_at` stills (ffmpeg extracts the exact source frame; `--media-root`, `--stills-bin`), keyframes on the four crops (plate wipes), keyframe times clamped to the clip, plan `motion[]` re-based after cover-fit, the `xerox` look preset (Lumetri saturation 0, contrast 45, blacks −20), markers normalised (`t` for `time`, unknown types become comments), bins created when an import needs them, layer files looked up next to the spec then under `--project` (a missing one stops before Premiere), and a JSONL audit of every connector call next to the plan.
+- `native_build.py` puts a **Hard Limiter safety ceiling on every audio clip** (`--limiter-ceiling`, default −2.5 dB = Maximum Amplitude 0.975 with Limit True Peak on; `--no-limiter`), converted with `premiere_levels.py` and recorded in the build report.
+- `premiere_client.Client(log=...)` and `open_client(log=...)`: optional per-call audit; `status_project()` reads the active project's name from `get_status`.
+- `tests/fake_premiere_mcp.py` reproduces locked tracks redirecting a linked half to the next unlocked track (overwrite onto a locked track fails), `create_bin`, and a `get_status` with no active project.
+- Regression tests (no Premiere): linked video/audio halves removed by clip id wherever they landed, photo orientation (`oriented_size`: EXIF orientations 5–8 and ±90°/270° rotation side data swap width and height; the portrait fit uses Premiere's dimensions), crop calculations (same aspect needs no crop, the crop leaves exactly the box visible, anchors), numeric parameter normalisation (Lumetri and looks by index, Hard Limiter values, track names, markers).
+- `references/creative-structures.md` §8 **Concert films: concert first**: long musical passages cut on musical structure, titles 1–2 s, graphics as punctuation, and when not to.
+- `references/premiere.md` §3: the native build's role → track mapping (background → picture → panel → photo → graphics by `z_order`; audio spine → secondary → ambience).
+- `references/sound-mixing.md` §5: finishing loudness natively (export, ebur128 measurement, one gain-only offset on every track, re-export), and the safety-ceiling limiter's normalised scale.
+
+### Changed
+- `native_build.py` replaces the characters Premiere refuses in track names (`\ / : * ? " < > |`), which otherwise open a blocking "Invalid Track Name" dialog that times out every later call.
+- `SKILL.md`, `references/orchestration.md`, README, getting started and troubleshooting describe the unified model: one orchestrator runs the operation and is the sole Premiere operator after `startup`; sub-agents never touch Premiere, a `.prproj` or the leases, and never run the connector or the client.
+- `native_build.py` stops before Premiere when a package layer file is missing (it used to fail at import).
+
 ## 1.4.0 — 2026-11-30
 
 Premiere Connector verification becomes a permanent production-startup requirement, and the creative-structure, layout and typography techniques from two productions are released.

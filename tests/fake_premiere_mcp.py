@@ -5,6 +5,8 @@ It keeps a small in-memory project (items, one sequence's tracks and clips) and 
 behaviours the skill's builders must handle, as observed on Premiere 26.3:
   - overwrite_clip of a video with audio also places its linked audio on the same-index audio track;
   - overwrite_clip of audio from an item with video also places the linked VIDEO on a new top video track;
+  - a linked half aimed at a LOCKED track is not blocked: it is redirected to the next unlocked track of its
+    kind (a new one if none is free), so locking never replaces removing the unwanted half;
   - mutations answer with two JSON text blocks: the result, then a change report.
 
 Behaviour from the environment:
@@ -14,6 +16,7 @@ Behaviour from the environment:
   FAKE_LOG        file: every request is appended as one JSON line
   FAKE_CRASH      'init': exit before answering initialize, with a message on stderr
   FAKE_PROJECT    the open project's name (default Sandbox.prproj)
+  FAKE_NO_PROJECT 'yes': get_status reports the panel connected but no active project
   FAKE_SHIFT      an item name whose placements land 0.5 s late (to test readback)
   FAKE_PROJECT_PATH  the open project's path (default /tmp/sandbox.prproj)
   FAKE_OTHER_OPEN  a second open project's name
@@ -37,7 +40,7 @@ TOOLS = ["get_status", "get_project_info", "get_active_sequence", "get_timeline_
          "get_project_item_info", "overwrite_clip", "unlink_clip", "remove_clip", "set_clip_transform",
          "set_keyframe_interpolation", "apply_effect", "set_effect_property", "set_clip_volume", "fade_clip_volume",
          "add_markers", "set_track_locked", "remove_empty_tracks", "save_project", "set_active_sequence",
-         "export_sequence", "get_track_volume", "set_track_volume",
+         "export_sequence", "get_track_volume", "set_track_volume", "create_bin",
          "save_project_as", "close_project", "create_proxy", "relink_media", "set_scratch_disks", "set_xmp_metadata"]
 TOOLS += [t for t in os.environ.get("FAKE_EXPOSE", "").split(",") if t]
 
@@ -51,7 +54,7 @@ ITEMS = {
 }
 state = {"status_calls": 0, "next": 0, "items": {n: {"nodeId": f"n{i}", "name": n, "type": "clip"}
                                                  for i, n in enumerate(ITEMS)},
-         "sequences": [], "clips": [], "locked": set(), "volumes": {}}
+         "sequences": [], "clips": [], "locked": set(), "volumes": {}, "bins": set()}
 if os.environ.get("FAKE_SEQUENCE"):
     state["sequences"].append({"id": "seq-1", "name": os.environ["FAKE_SEQUENCE"], "videoTracks": 3, "audioTracks": 4})
 
@@ -100,11 +103,23 @@ def place(item, kind, track, start, dur):
     return clip
 
 
+def unlocked(kind, track):
+    """Locked tracks redirect a linked half to the next unlocked track (adding one), as Premiere does."""
+    key = "videoTracks" if kind == "video" else "audioTracks"
+    while (kind, track) in state["locked"]:
+        track += 1
+    if track >= seq()[key]:
+        seq()[key] = track + 1
+    return track
+
+
 def tool(name, args):
     if name == "get_status":
         state["status_calls"] += 1
         if not connected():
             return text({"connected": False, "port": 8095})
+        if os.environ.get("FAKE_NO_PROJECT") == "yes":
+            return text({"connected": True, "premiere": "26.3.0", "project": None})
         return text({"connected": True, "premiere": "26.3.0",
                      "project": {"name": os.environ.get("FAKE_PROJECT", "Sandbox.prproj")}})
     if name == "get_project_info":
@@ -153,14 +168,27 @@ def tool(name, args):
         has_v, has_a, _ = ITEMS[n]
         dur = args["sourceOut"] - args["sourceIn"]
         kind, track = args["trackType"], args["trackIndex"]
+        if (kind, track) in state["locked"]:
+            return text({"error": f"{kind} track {track} is locked"}, error=True)
         placed = [place(n, kind, track, args["time"], dur)]
         if kind == "video" and has_a:
-            placed.append(place(n, "audio", track, args["time"], dur))
+            placed.append(place(n, "audio", unlocked("audio", track), args["time"], dur))
         if kind == "audio" and has_v:
             seq()["videoTracks"] += 1                     # linked video lands on a new top track
-            placed.append(place(n, "video", seq()["videoTracks"] - 1, args["time"], dur))
+            placed.append(place(n, "video", unlocked("video", seq()["videoTracks"] - 1), args["time"], dur))
         return text({"placed": [{k: c[k] for k in ("clipId", "trackType", "trackIndex")} for c in placed]},
                     {"changes": [c["clipId"] for c in placed]})
+    if name == "set_track_locked":
+        key = (args["trackType"], args["trackIndex"])
+        (state["locked"].add if args["locked"] else state["locked"].discard)(key)
+        return text({"locked": args["locked"]}, {"changes": ["lock"]})
+    if name == "create_bin":
+        path = "/".join(x for x in (args.get("parentBinPath"), args["name"]) if x)
+        if path in state["bins"]:
+            return text({"error": f"bin {path} exists"}, error=True)
+        state["bins"].add(path)
+        state["items"]["bin:" + path] = {"nodeId": f"b{len(state['bins'])}", "name": args["name"], "type": "bin"}
+        return text({"created": path}, {"changes": ["bin"]})
     if name == "remove_clip":
         state["clips"] = [c for c in state["clips"] if c["clipId"] != args["clipId"]]
         return text({"removed": args["clipId"]}, {"changes": [args["clipId"]]})

@@ -68,6 +68,18 @@ The reference is the director's approved reference mix, recorded in `~/.film-edi
    It must barely touch: if integrated loudness moves by more than 0.2 LU, or the problem list shows more than a handful of limited windows, go back to the mix.
 4. Re-measure the final file with `verify_export.py` and `audio_qa.py`. Never overwrite an export.
 
+### Finishing loudness natively (export, measure, offset, re-export)
+
+When the mix lives in Premiere, the last step is gain only and is done there (`scripts/native_finish.py`,
+`premiere.md` §6b): export the sequence, measure the file with ffmpeg `ebur128` (integrated loudness, loudness
+range, true peak), apply **one** dB offset to every audio track's volume (relative to each track's current value,
+so the balance is untouched), re-export and measure again; repeat until within tolerance (a few rounds at most).
+The numbers reported are the delivered file's. If the offset would push true peak above the ceiling, reduce the
+offset and report the shortfall instead of adding a limiter. A per-clip Hard Limiter placed at build time
+(Maximum Amplitude is normalised: 1.0 = 0 dB, linear in dB to 0 = −100 dB, so −2.5 dB is 0.975) is a safety
+ceiling only. Check the loudness range against the previous version: a sharp drop means something is limiting.
+Measured is not heard: the director's listening verdict still decides.
+
 ## 6. Editable Premiere audio via FCP XML (verified in production)
 
 `scripts/audio_xml.py PLAN.json OUT.xml` writes audio tracks in the structure Premiere itself exports. It was written during a production and imported into Premiere 26.3 with exact results. Reuse or extend it; do not invent another dialect.
