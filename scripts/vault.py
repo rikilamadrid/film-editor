@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Copy-first offline Film Vault storage. No originals are removed or overwritten.
+"""Copy-first offline Film Vault storage. Originals are never overwritten or silently removed.
 
 Commands: register VAULT; status; archive SOURCE --destination RELATIVE;
-verify RELATIVE; restore RELATIVE --destination PATH; dependencies SOURCE --output JSON.
+verify RELATIVE; restore RELATIVE --destination PATH; dependencies SOURCE --output JSON;
+relink PRPROJ_COPY --from OLD_ROOT --to NEW_ROOT --output NEW_PRPROJ (offline path rewrite of a copy);
+reclaim-plan SOURCE --archive RELATIVE --output PLAN.json (read-only proposal);
+reclaim-apply PLAN.json --confirm TOKEN [--permanent] (re-verified, journalled, Trash by default);
+ops [--all] (unfinished operations from the journal).
 Use --config FILE after the command (default FILM_EDITOR_HOME/vault.json).
-A mounted volume UUID and vault sentinel must match before every vault operation.
+A mounted volume UUID and vault marker must match before every vault operation; a disconnected
+or swapped drive fails closed and no substitute directory is ever created at its mount point.
 Archives are versioned by the destination name chosen by the caller; conflicting
 content is refused rather than replaced. Premiere dependency scans are read-only.
 """
@@ -19,6 +24,7 @@ from pathlib import Path, PurePosixPath
 import plistlib
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -29,6 +35,11 @@ import xml.etree.ElementTree as ET
 
 SCHEMA = 1
 MARKER = '.film-editor-vault.json'
+JOURNAL = 'vault-operations.jsonl'
+PATH_TAGS = {'filepath', 'actualmediafilepath', 'relativepath', 'proxyfilepath', 'pathurl', 'mediafilepath'}
+APFS_CAVEAT = ('Logical bytes are exact for the listed files. Physical recovery on APFS is not guaranteed: clones, '
+               'shared extents, hard links, compression and snapshots can keep blocks allocated. Items moved to the '
+               'Trash free no space until the Trash is emptied. Measure free space after removal.')
 
 
 class VaultError(ValueError):
@@ -124,6 +135,99 @@ def read_json(path):
     if Path(path).is_symlink():
         raise VaultError('refusing a symlink JSON source')
     return json.loads(Path(path).read_text())
+
+
+def home_dir():
+    return Path(os.environ.get('FILM_EDITOR_HOME', Path.home() / '.film-editor')).expanduser()
+
+
+class Journal:
+    """Append-only JSON-lines record of vault operations; survives crashes and harness restarts."""
+
+    def __init__(self, path=None):
+        self.path = Path(path) if path else home_dir() / JOURNAL
+
+    def append(self, record):
+        import fcntl
+        if self.path.is_symlink():
+            raise VaultError('refusing a symlink operations journal')
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        line = (json.dumps(record, ensure_ascii=False, sort_keys=True) + '\n').encode()
+        fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            os.write(fd, line)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def records(self):
+        if not self.path.is_file():
+            return []
+        out = []
+        for line in self.path.read_text(errors='replace').splitlines():
+            try:
+                item = json.loads(line)
+            except ValueError:
+                continue  # a torn final line from a crash is ignored, never repaired in place
+            if isinstance(item, dict) and item.get('op_id'):
+                out.append(item)
+        return out
+
+    @contextlib.contextmanager
+    def operation(self, name, args, resume=None):
+        op = {'op_id': str(uuid.uuid4()), 'operation': name}
+        self.append(dict(op, event='started', at=now(), pid=os.getpid(), host=socket.gethostname(),
+                         args=args, resume=resume))
+        context = {'op_id': op['op_id'], 'result': None,
+                   'action': lambda **fields: self.append(dict(op, event='action', at=now(), **fields))}
+        try:
+            yield context
+        except BaseException as e:
+            kind = 'interrupted' if isinstance(e, KeyboardInterrupt) else 'failed'
+            self.append(dict(op, event=kind, at=now(), error=f'{type(e).__name__}: {e}'))
+            raise
+        if context.get('failed'):
+            self.append(dict(op, event='failed', at=now(), error=str(context['failed']), result=context['result']))
+        else:
+            self.append(dict(op, event='finished', at=now(), result=context['result']))
+
+    def unfinished(self, include_all=False):
+        ops = {}
+        for r in self.records():
+            item = ops.setdefault(r['op_id'], {'op_id': r['op_id'], 'operation': r.get('operation'), 'actions': 0})
+            if r.get('event') == 'started':
+                item.update({k: r.get(k) for k in ('args', 'resume', 'pid', 'host')}, started_at=r.get('at'), state='started')
+            elif r.get('event') == 'action':
+                item['actions'] += 1
+            else:
+                item.update(state=r.get('event'), ended_at=r.get('at'), error=r.get('error'))
+        latest = {}
+        for item in ops.values():
+            if 'started_at' not in item:
+                continue
+            key = (item['operation'], json.dumps(item.get('args'), sort_keys=True))
+            if key not in latest or item['started_at'] >= latest[key]['started_at']:
+                latest[key] = item
+        out = []
+        for item in (ops.values() if include_all else latest.values()):
+            if 'started_at' not in item or (item['state'] == 'finished' and not include_all):
+                continue
+            if item['state'] == 'started':
+                alive = item.get('host') == socket.gethostname() and pid_alive(item.get('pid'))
+                item['state'] = 'running' if alive else 'interrupted'
+            out.append(item)
+        return sorted(out, key=lambda i: i['started_at'])
+
+
+def pid_alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except PermissionError:
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
 
 
 def walk_error(error):
@@ -228,6 +332,7 @@ class Vault:
         self.config_path = Path(config).expanduser()
         self.inspector = inspector or volume_identity
         self._active_identity = None
+        self.journal = Journal(self.config_path.parent / JOURNAL)
 
     def register(self, root):
         root = Path(root).expanduser()
@@ -261,13 +366,28 @@ class Vault:
         if not mount.is_absolute() or not root.is_relative_to(mount):
             raise VaultError('vault is outside the reported mount point')
 
+    def registered_root(self):
+        """The configured vault path, without touching the volume (for overlap checks only)."""
+        try:
+            return Path(read_json(self.config_path)['root'])
+        except (OSError, ValueError, KeyError):
+            return None
+
     def connected(self, force=False):
+        if not self.config_path.is_file():
+            raise VaultError(f'no Film Vault registered in {self.config_path}; connect the drive and run register')
         config = read_json(self.config_path)
         if config.get('schema_version') != SCHEMA:
             raise VaultError('unsupported vault configuration')
         root = Path(config['root'])
+        if not root.exists() and not root.is_symlink():
+            raise VaultError(f'Film Vault disconnected: {root} is not present. Connect the drive and rerun; '
+                             'no substitute folder is created.')
         if not root.is_dir() or root.is_symlink():
             raise VaultError('vault disconnected: registered directory is absent or a symlink')
+        if config.get('mount_point') and not os.path.ismount(config['mount_point']):
+            raise VaultError(f'Film Vault disconnected: {config["mount_point"]} is not a mounted volume; '
+                             'a plain folder at that path is never used as the vault.')
         if self._active_identity and not force:
             remembered, device = self._active_identity
             mount = Path(remembered['mount_point'])
@@ -279,7 +399,10 @@ class Vault:
         self._validate_identity(root, current)
         if any(current.get(k) != config.get(k) for k in ('volume_uuid', 'mount_point')):
             raise VaultError('vault disconnected or swapped: volume identity differs')
-        sentinel = read_json(safe_under(root, MARKER))
+        marker = safe_under(root, MARKER)
+        if not marker.is_file():
+            raise VaultError('vault swapped or reformatted: the vault marker is missing on the mounted volume')
+        sentinel = read_json(marker)
         if sentinel.get('vault_id') != config.get('vault_id') or sentinel.get('volume_uuid') != config.get('volume_uuid'):
             raise VaultError('vault marker does not match registration')
         return root, config
@@ -298,7 +421,12 @@ class Vault:
             self._active_identity = (checked, root.stat().st_dev)
             try:
                 yield root
-            except BaseException:
+            except OSError as e:
+                # An I/O error is reported as a disconnect when the drive vanished mid-operation.
+                try:
+                    self.connected(force=True)
+                except VaultError as gone:
+                    raise VaultError(f'{gone} The operation stopped; rerun the same command to resume.') from e
                 raise
             else:
                 self.connected(force=True)
@@ -315,7 +443,10 @@ class Vault:
 
     def load_manifest(self, root, relative):
         folder = self.archive_path(root, relative)
-        doc = read_json(safe_under(folder, 'manifest.json'))
+        manifest = safe_under(folder, 'manifest.json')
+        if not manifest.is_file():
+            raise VaultError(f'no archive manifest at {relative}; check the vault-relative archive path')
+        doc = read_json(manifest)
         validate_manifest(doc)
         return folder, doc
 
@@ -366,6 +497,11 @@ class Vault:
         return {'status': 'verified', 'file_count': doc['file_count'], 'total_bytes': doc['total_bytes']}
 
     def verify(self, relative):
+        with self.journal.operation('verify', {'archive': str(relative)}, resume=f'vault.py verify "{relative}"') as op:
+            op['result'] = self._verify(relative)
+            return op['result']
+
+    def _verify(self, relative):
         with self.locked() as root:
             folder, doc = self.load_manifest(root, relative)
             return self.verify_files(folder, doc)
@@ -433,6 +569,13 @@ class Vault:
                 os.symlink(link['target'], target)
 
     def archive(self, source, relative, exclude=()):
+        args = {'source': str(Path(source).expanduser()), 'archive': str(relative), 'exclude': list(exclude)}
+        resume = f'vault.py archive "{args["source"]}" --destination "{relative}"' + ''.join(f' --exclude "{e}"' for e in exclude)
+        with self.journal.operation('archive', args, resume=resume) as op:
+            op['result'] = self._archive(source, relative, exclude)
+            return op['result']
+
+    def _archive(self, source, relative, exclude=()):
         with self.locked() as root:
             given = Path(source).expanduser().resolve(strict=True)
             if given.is_relative_to(root) or root.is_relative_to(given):
@@ -465,6 +608,12 @@ class Vault:
                     'file_count': doc['file_count'], 'total_bytes': doc['total_bytes'], 'originals_retained': True}
 
     def restore(self, relative, destination):
+        args = {'archive': str(relative), 'destination': str(Path(destination).expanduser())}
+        with self.journal.operation('restore', args, resume=f'vault.py restore "{relative}" --destination "{args["destination"]}"') as op:
+            op['result'] = self._restore(relative, destination)
+            return op['result']
+
+    def _restore(self, relative, destination):
         with self.locked() as root:
             folder, doc = self.load_manifest(root, relative)
             self.verify_files(folder, doc)
@@ -480,6 +629,25 @@ class Vault:
                     raise VaultError(f'restored bytes failed verification: {e["path"]}')
             return {'status': 'restored', 'destination': str(destination), 'file_count': doc['file_count'],
                     'total_bytes': doc['total_bytes'], 'vault_copy_retained': True}
+
+    def reclaim_plan(self, source, relative, output, only=()):
+        args = {'source': str(Path(source).expanduser()), 'archive': str(relative), 'output': str(Path(output).expanduser())}
+        with self.journal.operation('reclaim-plan', args) as op:
+            op['result'] = _reclaim_plan(self, source, relative, output, only)
+            return op['result']
+
+    def reclaim_apply(self, plan_path, confirm, permanent=False, trash_dir=None):
+        args = {'plan': str(Path(plan_path).expanduser()), 'permanent': bool(permanent)}
+        with self.journal.operation('reclaim-apply', args,
+                                    resume=f'vault.py reclaim-apply "{args["plan"]}" --confirm TOKEN') as op:
+            op['result'] = _reclaim_apply(self, plan_path, confirm, permanent, trash_dir, op)
+            return op['result']
+
+    def relink(self, project, old_root, new_root, output):
+        args = {'project': str(project), 'from': str(old_root), 'to': str(new_root), 'output': str(output)}
+        with self.journal.operation('relink', args) as op:
+            op['result'] = relink(project, old_root, new_root, output, self.registered_root())
+            return {k: v for k, v in op['result'].items()}
 
 
 def dependencies(source):
@@ -524,21 +692,329 @@ def dependencies(source):
     return report
 
 
+def _decode_reference(raw):
+    """Return (kind, local path or None) for a stored Premiere reference."""
+    if raw.lower().startswith('file:'):
+        u = urllib.parse.urlsplit(raw)
+        if u.netloc and u.netloc != 'localhost':
+            return 'url', None
+        return 'url', urllib.parse.unquote(u.path)
+    if re.match(r'^[A-Za-z]:[\\/]', raw) or raw.startswith('\\\\'):
+        return 'windows', None
+    return ('absolute' if raw.startswith('/') else 'relative'), raw
+
+
+def _under(path, prefix):
+    return path == prefix or path.startswith(prefix.rstrip('/') + '/')
+
+
+def relink(project, old_root, new_root, output, vault_root=None):
+    """Rewrite absolute media path prefixes in a COPY of a Premiere project. Offline only.
+
+    The input is never modified and the output must be a new file. Projects inside the vault are
+    refused: restore first, then relink the restored working copy.
+    """
+    from xml.sax.saxutils import escape, unescape
+    project = Path(project).expanduser()
+    if project.is_symlink():
+        raise VaultError('relink input must not be a symlink')
+    project = project.resolve(strict=True)
+    output = Path(output).expanduser()
+    if output.is_symlink() or output.exists():
+        raise VaultError('relink output already exists; choose a new versioned .prproj filename')
+    output = output.resolve()
+    if project.suffix.lower() != '.prproj' or output.suffix.lower() != '.prproj':
+        raise VaultError('relink reads and writes .prproj files only')
+    if output == project:
+        raise VaultError('relink never edits a project in place')
+    if not output.parent.is_dir():
+        raise VaultError('relink output folder does not exist')
+    if vault_root:
+        vault_root = Path(vault_root)
+        for item in (project, output):
+            if item.is_relative_to(vault_root):
+                raise VaultError('relink never reads or writes projects inside the vault; restore a working copy first')
+    old = str(old_root).rstrip('/') or '/'
+    new = str(new_root).rstrip('/') or '/'
+    if not old.startswith('/') or not new.startswith('/'):
+        raise VaultError('--from and --to must be absolute POSIX path prefixes')
+    before = sha256(project)
+    raw = project.read_bytes()
+    compressed = raw[:2] == b'\x1f\x8b'
+    try:
+        text = (gzip.decompress(raw) if compressed else raw).decode('utf-8')
+    except (OSError, EOFError, UnicodeDecodeError) as e:
+        raise VaultError(f'project is not readable gzip/XML text: {e}') from e
+    pattern = re.compile(r'<(?P<tag>(?:[\w.-]+:)?(?P<local>' + '|'.join(sorted(PATH_TAGS)) +
+                         r'))(?P<attrs>(?:\s[^>]*)?)>(?P<value>[^<]*)</(?P=tag)>', re.I)
+    rewritten, unmatched, relative = {}, {}, {}
+
+    def replace(m):
+        stored = unescape(m.group('value'))
+        value = stored.strip()
+        field = m.group('local').lower()
+        kind, local = _decode_reference(value)
+        if kind == 'relative':
+            relative.setdefault(value, {'stored': value, 'field': field, 'occurrences': 0})['occurrences'] += 1
+            return m.group(0)
+        if local is None or not _under(local, old):
+            unmatched.setdefault(value, {'stored': value, 'field': field, 'kind': kind, 'occurrences': 0})['occurrences'] += 1
+            return m.group(0)
+        target = new + local[len(old.rstrip('/')):] if old != '/' else new + local
+        if kind == 'url':
+            u = urllib.parse.urlsplit(value)
+            encoded = urllib.parse.unquote(u.path) != u.path
+            path_part = urllib.parse.quote(target, safe='/') if encoded else target
+            replacement = urllib.parse.urlunsplit((u.scheme, u.netloc, path_part, u.query, u.fragment))
+            if not u.netloc and value.lower().startswith('file:///'):
+                replacement = u.scheme + '://' + path_part
+        else:
+            replacement = target
+        entry = rewritten.setdefault(value, {'field': field, 'kind': kind, 'old': value, 'new': replacement,
+                                             'target_exists': Path(target).is_file(), 'occurrences': 0})
+        entry['occurrences'] += 1
+        new_value = stored.replace(value, replacement, 1)
+        return f'<{m.group("tag")}{m.group("attrs")}>{escape(new_value)}</{m.group("tag")}>'
+
+    result_text = pattern.sub(replace, text)
+    try:
+        ET.fromstring(result_text.encode('utf-8'))
+    except ET.ParseError as e:
+        raise VaultError(f'rewritten project would not be well-formed XML; nothing written: {e}') from e
+    data = result_text.encode('utf-8')
+    if compressed:
+        data = gzip.compress(data)
+    fd, tmp = tempfile.mkstemp(prefix='.relink-', suffix='.prproj', dir=output.parent)
+    try:
+        with os.fdopen(fd, 'wb') as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.link(tmp, output)  # exclusive publication: never replaces an existing project
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    if sha256(project) != before:
+        raise VaultError('input project changed during relink; discard the new output')
+    missing = [r for r in rewritten.values() if not r['target_exists']]
+    return {'status': 'relinked_offline', 'verification': 'offline',
+            'limitations': ['XML path prefixes rewritten in a new copy only; the project has not been reopened in Premiere.',
+                            'Relative, Windows, network and unmatched references are reported, not changed.',
+                            'Open the new copy in Premiere and confirm media before editing; keep the original copy.'],
+            'source_project': str(project), 'source_unchanged': True, 'output': str(output),
+            'gzip': compressed, 'from': old, 'to': new,
+            'rewritten_count': sum(r['occurrences'] for r in rewritten.values()), 'rewritten': list(rewritten.values()),
+            'unmatched_count': sum(r['occurrences'] for r in unmatched.values()), 'unmatched': list(unmatched.values()),
+            'relative': list(relative.values()), 'missing_after_rewrite': [r['new'] for r in missing]}
+
+
+def plan_token(plan):
+    core = {k: plan.get(k) for k in ('vault_id', 'archive', 'source', 'candidates')}
+    return hashlib.sha256(json.dumps(core, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+def default_trash():
+    if sys.platform == 'darwin':
+        return Path.home() / '.Trash'
+    xdg = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share')) / 'Trash/files'
+    return xdg
+
+
+def _reclaim_plan(vault, source, relative, output, only=()):
+    source = Path(source).expanduser()
+    if source.is_symlink():
+        raise VaultError('reclaim source must not be a symlink')
+    source = source.resolve(strict=True)
+    if not source.is_dir():
+        raise VaultError('reclaim source must be a directory')
+    output = Path(output).expanduser()
+    if output.exists() or output.is_symlink():
+        raise VaultError('plan output already exists; choose a new filename')
+    output = output.resolve()
+    prefixes = [str(safe_relative(o)) for o in only]
+    with vault.locked() as root:
+        _, config = vault.connected()
+        if source.is_relative_to(root) or root.is_relative_to(source) or output.is_relative_to(root):
+            raise VaultError('reclaim source and plan must be outside the vault')
+        folder, doc = vault.load_manifest(root, relative)
+        if doc.get('status') != 'verified':
+            raise VaultError('archive is not verified; no reclaim plan is possible')
+        data = safe_under(folder, 'data')
+        entries = {e['path']: e for e in doc['entries']}
+        references = {}
+        for item in dependencies(source)['projects']:
+            for d in item['dependencies']:
+                if d.get('resolved_path'):
+                    references.setdefault(d['resolved_path'], set()).add(str(Path(item['project']).relative_to(source)))
+        candidates, excluded = [], []
+        for folder_name, dirs, files in os.walk(source, followlinks=False, onerror=walk_error):
+            for d in list(dirs):
+                if (Path(folder_name) / d).is_symlink():
+                    excluded.append({'path': str((Path(folder_name) / d).relative_to(source)), 'reason': 'symlink (never followed)'})
+                    dirs.remove(d)
+            for name in sorted(files):
+                p = Path(folder_name) / name
+                rel = str(p.relative_to(source))
+                if prefixes and not any(rel == x or rel.startswith(x + '/') for x in prefixes):
+                    continue
+                if p.is_symlink() or not p.is_file():
+                    excluded.append({'path': rel, 'reason': 'not a regular file'})
+                    continue
+                entry = entries.get(rel)
+                if entry is None:
+                    excluded.append({'path': rel, 'reason': 'not in the verified archive manifest'})
+                    continue
+                st = p.stat()
+                if st.st_size != entry['size']:
+                    excluded.append({'path': rel, 'reason': 'changed since archiving (size differs)'})
+                    continue
+                checksum = sha256(p)
+                after = p.stat()
+                if (st.st_ino, st.st_size, st.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns):
+                    excluded.append({'path': rel, 'reason': 'changed while hashing'})
+                    continue
+                if checksum != entry['sha256']:
+                    excluded.append({'path': rel, 'reason': 'changed since archiving (checksum differs)'})
+                    continue
+                vault.connected()
+                copy = safe_under(data, rel)
+                if not copy.is_file() or copy.stat().st_size != entry['size'] or sha256(copy) != checksum:
+                    excluded.append({'path': rel, 'reason': 'vault copy missing or not byte-identical'})
+                    continue
+                candidates.append({'path': rel, 'size': st.st_size, 'sha256': checksum, 'mtime_ns': st.st_mtime_ns,
+                                   'inode': st.st_ino, 'device': st.st_dev, 'hard_links': st.st_nlink,
+                                   'vault_path': str(copy.relative_to(root)),
+                                   'premiere_project': p.suffix.lower() == '.prproj',
+                                   'prproj_referenced_by': sorted(references.get(str(p), ()))})
+        candidates.sort(key=lambda c: c['path'])
+        plan = {'schema_version': SCHEMA, 'kind': 'film-vault-reclaim-plan', 'created_at': now(),
+                'vault_id': config['vault_id'], 'volume_uuid': config['volume_uuid'], 'archive': str(relative),
+                'archive_verified_at': doc.get('verified_at'), 'source': str(source),
+                'source_matches_archive_source': str(source) == doc.get('source_root'), 'only': prefixes,
+                'candidates': candidates, 'excluded': excluded, 'file_count': len(candidates),
+                'logical_bytes': sum(c['size'] for c in candidates),
+                'prproj_referenced_count': sum(bool(c['prproj_referenced_by']) for c in candidates),
+                'apfs_caveat': APFS_CAVEAT,
+                'note': 'Proposal only. Nothing was removed. Applying needs the director\'s explicit approval and the token.'}
+        plan['token'] = plan_token(plan)
+        write_json(output, plan, exclusive=True)
+    return {'status': 'planned', 'plan': str(output), 'token': plan['token'], 'file_count': plan['file_count'],
+            'logical_bytes': plan['logical_bytes'], 'excluded_count': len(excluded),
+            'prproj_referenced_count': plan['prproj_referenced_count'], 'apfs_caveat': APFS_CAVEAT,
+            'apply_with': f'vault.py reclaim-apply "{output}" --confirm {plan["token"]}'}
+
+
+def _reclaim_apply(vault, plan_path, confirm, permanent, trash_dir, op):
+    plan = read_json(Path(plan_path).expanduser())
+    if plan.get('kind') != 'film-vault-reclaim-plan' or plan.get('schema_version') != SCHEMA:
+        raise VaultError('not a Film Vault reclaim plan')
+    if plan_token(plan) != plan.get('token'):
+        raise VaultError('plan was edited after it was generated; create a new plan')
+    if confirm != plan['token']:
+        raise VaultError('confirmation token does not match this plan; nothing removed')
+    source = Path(plan['source'])
+    if source.is_symlink() or not source.is_dir():
+        raise VaultError('plan source is missing or a symlink')
+    bucket = None
+    if not permanent:
+        trash = Path(trash_dir) if trash_dir else default_trash()
+        if not trash.is_dir() or trash.is_symlink() or trash.stat().st_dev != source.stat().st_dev:
+            raise VaultError('cannot move files to a Trash on the same volume as the source; nothing removed. '
+                             'Rerun with --permanent only if permanent deletion is approved.')
+        bucket = trash / f'Film Vault reclaim {plan["token"]}'
+    results = {'trashed': 0, 'removed': 0, 'skipped': 0, 'already_done': 0}
+    removed_bytes = 0
+    with vault.locked() as root:
+        _, config = vault.connected()
+        if config.get('vault_id') != plan['vault_id']:
+            raise VaultError('plan belongs to a different vault')
+        if source.is_relative_to(root):
+            raise VaultError('plan source is inside the vault')
+        folder, doc = vault.load_manifest(root, plan['archive'])
+        if doc.get('status') != 'verified':
+            raise VaultError('archive is no longer verified; nothing removed')
+        entries = {e['path']: e for e in doc['entries']}
+        data = safe_under(folder, 'data')
+        free_before = shutil.disk_usage(source).free
+        for c in plan['candidates']:
+            p = safe_under(source, c['path'])
+            record = {'path': c['path'], 'size': c['size'], 'sha256': c['sha256']}
+            parked = safe_under(bucket, c['path']) if bucket else None
+            if not p.exists() and not p.is_symlink():
+                done = parked is not None and parked.is_file() and sha256(parked) == c['sha256']
+                results['already_done' if done else 'skipped'] += 1
+                op['action'](action='already_trashed' if done else 'skipped', reason=None if done else 'file missing', **record)
+                continue
+            reason = None
+            st = p.lstat()
+            entry = entries.get(c['path'])
+            if p.is_symlink() or not p.is_file():
+                reason = 'no longer a regular file'
+            elif (st.st_size, st.st_mtime_ns, st.st_ino, st.st_dev) != (c['size'], c['mtime_ns'], c['inode'], c['device']):
+                reason = 'changed since the plan'
+            elif not entry or entry['sha256'] != c['sha256'] or entry['size'] != c['size']:
+                reason = 'archive manifest no longer matches the plan'
+            elif sha256(p) != c['sha256']:
+                reason = 'local checksum changed'
+            else:
+                vault.connected()
+                copy = safe_under(data, c['path'])
+                if not copy.is_file() or copy.stat().st_size != c['size'] or sha256(copy) != c['sha256']:
+                    reason = 'vault copy failed re-verification'
+            if reason:
+                results['skipped'] += 1
+                op['action'](action='skipped', reason=reason, **record)
+                continue
+            vault.connected()  # immediately before removal
+            if permanent:
+                os.unlink(p)
+                results['removed'] += 1
+                op['action'](action='removed', **record)
+            else:
+                if parked.exists() or parked.is_symlink():
+                    results['skipped'] += 1
+                    op['action'](action='skipped', reason='Trash destination already exists', **record)
+                    continue
+                parked.parent.mkdir(parents=True, exist_ok=True)
+                os.rename(p, parked)  # same device: a move, never a copy-and-delete
+                results['trashed'] += 1
+                op['action'](action='trashed', trash_path=str(parked), **record)
+            removed_bytes += c['size']
+        free_after = shutil.disk_usage(source).free
+    return {'status': 'applied', 'plan': str(plan_path), **results, 'logical_bytes_moved_or_removed': removed_bytes,
+            'trash_folder': str(bucket) if bucket else None, 'measured_free_change_bytes': free_after - free_before,
+            'apfs_caveat': APFS_CAVEAT, 'journal': str(vault.journal.path)}
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest='command', required=True)
-    default = Path(os.environ.get('FILM_EDITOR_HOME', Path.home() / '.film-editor')) / 'vault.json'
-    for cmd in ('register', 'status', 'archive', 'verify', 'restore', 'dependencies'):
+    default = home_dir() / 'vault.json'
+    commands = ('register', 'status', 'archive', 'verify', 'restore', 'dependencies', 'relink',
+                'reclaim-plan', 'reclaim-apply', 'ops')
+    for cmd in commands:
         c = sub.add_parser(cmd)
         c.add_argument('--config', type=Path, default=default)
-        if cmd in ('register', 'archive', 'verify', 'restore', 'dependencies'):
+        if cmd in ('register', 'archive', 'verify', 'restore', 'dependencies', 'relink', 'reclaim-plan', 'reclaim-apply'):
             c.add_argument('source')
         if cmd in ('archive', 'restore'):
             c.add_argument('--destination', required=True)
         if cmd == 'archive':
             c.add_argument('--exclude', action='append', default=[], help='explicit source-relative exclusion, logged in manifest')
-        if cmd == 'dependencies':
+        if cmd in ('dependencies', 'relink', 'reclaim-plan'):
             c.add_argument('--output', required=True, type=Path)
+        if cmd == 'relink':
+            c.add_argument('--from', dest='old_root', required=True)
+            c.add_argument('--to', dest='new_root', required=True)
+            c.add_argument('--report', type=Path, help='also write the relink report JSON to this new file')
+        if cmd == 'reclaim-plan':
+            c.add_argument('--archive', required=True, help='verified envelope, vault-relative')
+            c.add_argument('--only', action='append', default=[], help='limit to a source-relative folder or file')
+        if cmd == 'reclaim-apply':
+            c.add_argument('--confirm', required=True, help='token printed by reclaim-plan')
+            c.add_argument('--permanent', action='store_true', help='delete instead of moving to the Trash')
+        if cmd == 'ops':
+            c.add_argument('--all', action='store_true', help='include finished operations')
     args = p.parse_args(argv)
     try:
         vault = Vault(args.config)
@@ -559,6 +1035,20 @@ def main(argv=None):
             result = vault.archive(args.source, args.destination, args.exclude)
         elif args.command == 'verify':
             result = vault.verify(args.source)
+        elif args.command == 'relink':
+            if args.report and (args.report.exists() or args.report.suffix.lower() == '.prproj'):
+                raise VaultError('relink report must be a new non-.prproj file')
+            result = vault.relink(args.source, args.old_root, args.new_root, args.output)
+            if args.report:
+                write_json(args.report.expanduser(), result, exclusive=True)
+        elif args.command == 'reclaim-plan':
+            result = vault.reclaim_plan(args.source, args.archive, args.output, args.only)
+        elif args.command == 'reclaim-apply':
+            result = vault.reclaim_apply(args.source, args.confirm, args.permanent)
+        elif args.command == 'ops':
+            pending = vault.journal.unfinished(args.all)
+            result = {'journal': str(vault.journal.path), 'unfinished': len([o for o in pending if o['state'] != 'finished']),
+                      'operations': pending}
         else:
             result = vault.restore(args.source, args.destination)
         print(json.dumps(result, indent=2, ensure_ascii=False))

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Synthetic, offline vault roundtrip and safety checks; no real disks are touched."""
+import os as _os, tempfile as _tempfile
+_os.environ['FILM_EDITOR_HOME'] = _tempfile.mkdtemp(prefix='film-editor-test-home-')  # never the real journal
 import contextlib
 import gzip
 import importlib.util
@@ -264,6 +266,219 @@ class VaultTests(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(V.main(['dependencies', str(project), '--output', str(output)]), 1)
         self.assertEqual(project.read_bytes(), before)
+
+
+    # ------------------------------------------------------------ journal and ops
+    def journal_events(self):
+        return [json.loads(l) for l in (self.config.parent / V.JOURNAL).read_text().splitlines()]
+
+    def test_operations_journal_records_finish_failure_and_interruption(self):
+        self.vault.archive(self.source, 'journal')
+        self.vault.verify('journal')
+        with self.assertRaises(V.VaultError):
+            self.vault.verify('absent-archive')
+        events = self.journal_events()
+        self.assertEqual([e['event'] for e in events if e['operation'] == 'archive'], ['started', 'finished'])
+        self.assertIn('vault.py archive', events[0]['resume'])
+        pending = self.vault.journal.unfinished()
+        self.assertEqual([(o['operation'], o['state']) for o in pending], [('verify', 'failed')])
+        # A hard-killed process leaves only its start record; a dead PID reads as interrupted.
+        self.vault.journal.append({'op_id': 'crashed', 'operation': 'restore', 'event': 'started', 'at': V.now(),
+                                   'pid': 999999999, 'host': V.socket.gethostname(), 'args': {'archive': 'journal'},
+                                   'resume': 'vault.py restore ...'})
+        states = {o['operation']: o['state'] for o in self.vault.journal.unfinished()}
+        self.assertEqual(states['restore'], 'interrupted')
+        # A later successful run of the same operation resolves the earlier failure.
+        (self.disk / 'absent-archive').mkdir()
+        self.vault.archive(self.source, 'absent-archive')
+        self.vault.verify('absent-archive')
+        self.assertNotIn('verify', {o['operation'] for o in self.vault.journal.unfinished()})
+        with open(self.config.parent / V.JOURNAL, 'a') as torn:
+            torn.write('{"op_id": "torn"')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(V.main(['ops', '--config', str(self.config)]), 0)
+        self.assertEqual(json.loads(out.getvalue())['operations'][0]['operation'], 'restore')
+
+    def test_every_command_fails_cleanly_when_disconnected_without_creating_paths(self):
+        self.vault.archive(self.source, 'present')
+        plan = self.root / 'plan.json'
+        self.vault.reclaim_plan(self.source, 'present', plan)
+        token = json.loads(plan.read_text())['token']
+        shutil.move(str(self.disk), str(self.root / 'unplugged'))
+        calls = {'status': lambda: self.vault.status(), 'verify': lambda: self.vault.verify('present'),
+                 'archive': lambda: self.vault.archive(self.source, 'other'),
+                 'restore': lambda: self.vault.restore('present', self.root / 'r'),
+                 'reclaim-plan': lambda: self.vault.reclaim_plan(self.source, 'present', self.root / 'p2.json'),
+                 'reclaim-apply': lambda: self.vault.reclaim_apply(plan, token, trash_dir=self.root)}
+        for name, call in calls.items():
+            with self.subTest(name), self.assertRaisesRegex(V.VaultError, 'disconnected'):
+                call()
+        self.assertFalse(self.disk.exists())
+        self.assertFalse((self.root / 'r').exists())
+        self.assertTrue((self.source / 'original.bin').exists())
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(V.main(['status', '--config', str(self.config)]), 1)
+        self.assertIn('Film Vault disconnected', err.getvalue())
+        self.assertIn('no substitute folder', err.getvalue())
+        # A plain folder recreated at the path is not a mounted volume and is never used.
+        self.disk.mkdir()
+        with patch.object(V.os.path, 'ismount', return_value=False):
+            with self.assertRaisesRegex(V.VaultError, 'not a mounted volume'):
+                self.vault.status()
+        with self.assertRaisesRegex(V.VaultError, 'marker is missing'):
+            self.vault.status()
+        self.assertEqual(list(self.disk.iterdir()), [])
+        with self.assertRaisesRegex(V.VaultError, 'no Film Vault registered'):
+            V.Vault(self.root / 'none/vault.json').status()
+
+    def test_disconnect_mid_operation_is_reported_as_resumable(self):
+        real = self.vault.copy_entries
+        def unplug(*args, **kwargs):
+            shutil.move(str(self.disk), str(self.root / 'gone'))
+            raise FileNotFoundError('synthetic I/O failure')
+        with patch.object(self.vault, 'copy_entries', side_effect=unplug):
+            with self.assertRaisesRegex(V.VaultError, 'rerun the same command to resume'):
+                self.vault.archive(self.source, 'midway')
+        self.assertFalse(self.disk.exists())
+        self.assertEqual(self.vault.journal.unfinished()[0]['state'], 'failed')
+
+    # ------------------------------------------------------------ relink
+    def make_project(self, old_root, gzip_it=True):
+        clip = f'{old_root}/footage/clip 01.mov'
+        xml = ('<?xml version="1.0" encoding="UTF-8"?>\n<PremiereData Version="3">'
+               f'<Media><FilePath>{clip}</FilePath><ActualMediaFilePath>{clip}</ActualMediaFilePath>'
+               f'<RelativePath>../footage/clip 01.mov</RelativePath></Media>'
+               f'<Media><PathURL>file://{V.urllib.parse.quote(old_root + "/audio/score & mix.wav")}</PathURL></Media>'
+               '<Media><FilePath>/Elsewhere/library/sfx.wav</FilePath></Media>'
+               '<Media><FilePath>C:\\\\Editing\\\\clip.mp4</FilePath></Media>'
+               '<Title>Kept &amp; unchanged</Title></PremiereData>').encode()
+        project = self.root / 'restored/edit.prproj'
+        project.parent.mkdir(exist_ok=True)
+        project.write_bytes(gzip.compress(xml) if gzip_it else xml)
+        return project
+
+    def test_relink_rewrites_a_copy_and_reports_every_reference(self):
+        new_root = self.root / 'restored'
+        (new_root / 'footage').mkdir(parents=True)
+        (new_root / 'footage/clip 01.mov').write_bytes(b'clip')
+        project = self.make_project('/Volumes/Old Drive/Old Production')
+        before = project.read_bytes()
+        output = self.root / 'restored/edit relinked v01.prproj'
+        result = self.vault.relink(project, '/Volumes/Old Drive/Old Production', str(new_root), output)
+        self.assertEqual(project.read_bytes(), before)
+        self.assertEqual(result['verification'], 'offline')
+        self.assertIn('not been reopened in Premiere', result['limitations'][0])
+        self.assertEqual(result['rewritten_count'], 3)
+        self.assertEqual(result['unmatched_count'], 2)
+        self.assertEqual(len(result['relative']), 1)
+        self.assertEqual(result['missing_after_rewrite'], [new_root.as_uri().replace('%20', '%20') + '/audio/score%20%26%20mix.wav'])
+        text = gzip.decompress(output.read_bytes()).decode()
+        self.assertIn(f'<FilePath>{new_root}/footage/clip 01.mov</FilePath>', text)
+        self.assertNotIn('Old Production', text)
+        self.assertIn('Kept &amp; unchanged', text)
+        self.assertIn('/Elsewhere/library/sfx.wav', text)
+        self.assertEqual(V.dependencies(output)['missing_count'], 4)  # wav, sfx, Windows path, relative from new folder
+        with self.assertRaisesRegex(V.VaultError, 'already exists'):
+            self.vault.relink(project, '/Volumes/Old Drive/Old Production', str(new_root), output)
+        with self.assertRaisesRegex(V.VaultError, 'in place|already exists'):
+            self.vault.relink(project, '/a', '/b', project)
+        plain = self.make_project('/old', gzip_it=False)
+        out2 = self.root / 'plain-relinked.prproj'
+        self.assertFalse(self.vault.relink(plain, '/old', '/new', out2)['gzip'])
+        self.assertIn(b'<FilePath>/new/footage/clip 01.mov</FilePath>', out2.read_bytes())
+
+    def test_relink_refuses_projects_on_the_vault(self):
+        self.vault.archive(self.source, 'relink-archive')
+        archived = self.disk / 'relink-archive/data/nested/edit.prproj'
+        with self.assertRaisesRegex(V.VaultError, 'inside the vault'):
+            self.vault.relink(archived, '/a', '/b', self.root / 'out.prproj')
+        project = self.make_project('/old')
+        with self.assertRaisesRegex(V.VaultError, 'inside the vault'):
+            self.vault.relink(project, '/old', '/new', self.disk / 'out.prproj')
+        self.assertFalse((self.disk / 'out.prproj').exists())
+
+    # ------------------------------------------------------------ reclaim
+    def reclaim_fixture(self):
+        clip = self.source / 'footage/clip.mov'
+        clip.parent.mkdir()
+        clip.write_bytes(b'camera original')
+        project = self.source / 'nested/edit.prproj'
+        project.write_bytes(gzip.compress(f'<P><FilePath>{clip}</FilePath></P>'.encode()))
+        self.vault.archive(self.source, 'reclaim')
+        (self.source / 'original.bin').write_bytes(b'ORIGINAL synthetic source')  # same size, new bytes
+        (self.source / 'new-notes.txt').write_text('not archived')
+        trash = self.root / 'Trash'
+        trash.mkdir()
+        return clip, trash
+
+    def test_reclaim_plan_lists_only_identical_files_and_changes_nothing(self):
+        clip, _ = self.reclaim_fixture()
+        plan_path = self.root / 'plan.json'
+        result = self.vault.reclaim_plan(self.source, 'reclaim', plan_path)
+        plan = json.loads(plan_path.read_text())
+        self.assertEqual(sorted(c['path'] for c in plan['candidates']), ['footage/clip.mov', 'nested/edit.prproj'])
+        reasons = {e['path']: e['reason'] for e in plan['excluded']}
+        self.assertIn('checksum differs', reasons['original.bin'])
+        self.assertIn('not in the verified archive', reasons['new-notes.txt'])
+        self.assertEqual(plan['logical_bytes'], sum(c['size'] for c in plan['candidates']))
+        self.assertIn('APFS', plan['apfs_caveat'])
+        referenced = {c['path']: c['prproj_referenced_by'] for c in plan['candidates']}
+        self.assertEqual(referenced['footage/clip.mov'], ['nested/edit.prproj'])
+        self.assertEqual(result['token'], plan['token'])
+        self.assertTrue(clip.exists())
+        with self.assertRaisesRegex(V.VaultError, 'already exists'):
+            self.vault.reclaim_plan(self.source, 'reclaim', plan_path)
+        only = self.vault.reclaim_plan(self.source, 'reclaim', self.root / 'only.json', only=['footage'])
+        self.assertEqual(only['file_count'], 1)
+
+    def test_reclaim_apply_requires_token_reverifies_and_moves_to_trash(self):
+        clip, trash = self.reclaim_fixture()
+        plan_path = self.root / 'plan.json'
+        token = self.vault.reclaim_plan(self.source, 'reclaim', plan_path)['token']
+        with self.assertRaisesRegex(V.VaultError, 'token'):
+            self.vault.reclaim_apply(plan_path, 'wrong', trash_dir=trash)
+        edited = json.loads(plan_path.read_text())
+        edited['candidates'].append(dict(edited['candidates'][0], path='original.bin'))
+        tampered = self.root / 'tampered.json'
+        tampered.write_text(json.dumps(edited))
+        with self.assertRaisesRegex(V.VaultError, 'edited'):
+            self.vault.reclaim_apply(tampered, token, trash_dir=trash)
+        # The project changes after planning: it is skipped, the clip is moved to the Trash.
+        (self.source / 'nested/edit.prproj').write_bytes(b'saved again')
+        result = self.vault.reclaim_apply(plan_path, token, trash_dir=trash)
+        self.assertEqual((result['trashed'], result['skipped']), (1, 1))
+        self.assertFalse(clip.exists())
+        parked = trash / f'Film Vault reclaim {token}/footage/clip.mov'
+        self.assertEqual(parked.read_bytes(), b'camera original')
+        self.assertTrue((self.disk / 'reclaim/data/footage/clip.mov').is_file())
+        self.assertEqual((self.source / 'nested/edit.prproj').read_bytes(), b'saved again')
+        actions = [e for e in self.journal_events() if e['event'] == 'action']
+        self.assertEqual({a['action'] for a in actions}, {'trashed', 'skipped'})
+        again = self.vault.reclaim_apply(plan_path, token, trash_dir=trash)
+        self.assertEqual(again['already_done'], 1)
+
+    def test_reclaim_apply_skips_when_vault_copy_no_longer_matches(self):
+        clip, trash = self.reclaim_fixture()
+        plan_path = self.root / 'plan.json'
+        token = self.vault.reclaim_plan(self.source, 'reclaim', plan_path)['token']
+        (self.disk / 'reclaim/data/footage/clip.mov').write_bytes(b'damaged vault')
+        result = self.vault.reclaim_apply(plan_path, token, trash_dir=trash)
+        self.assertEqual(result['trashed'], 1)  # only the unchanged project
+        self.assertTrue(clip.exists())
+
+    def test_reclaim_apply_refuses_without_same_volume_trash_unless_permanent(self):
+        clip, _ = self.reclaim_fixture()
+        plan_path = self.root / 'plan.json'
+        token = self.vault.reclaim_plan(self.source, 'reclaim', plan_path)['token']
+        with self.assertRaisesRegex(V.VaultError, 'permanent'):
+            self.vault.reclaim_apply(plan_path, token, trash_dir=self.root / 'no-trash')
+        self.assertTrue(clip.exists())
+        result = self.vault.reclaim_apply(plan_path, token, permanent=True)
+        self.assertEqual(result['removed'], 2)
+        self.assertFalse(clip.exists())
+        self.assertTrue((self.disk / 'reclaim/data/footage/clip.mov').is_file())
 
 
 if __name__ == '__main__':
