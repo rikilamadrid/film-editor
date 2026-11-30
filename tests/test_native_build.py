@@ -256,6 +256,27 @@ class Levels(unittest.TestCase):
             pl.limiter_to_db(1.2)
         self.assertEqual(pl.LIMIT_TRUE_PEAK_INDEX, 7)
 
+    def test_deliver_never_overwrites_and_falls_back_without_hard_links(self):
+        tmp = Path(tempfile.mkdtemp(prefix="fe-dl-"))
+        try:
+            src, out = tmp / "f.r2.wav", tmp / "f.wav"
+            src.write_bytes(b"new")
+            real = os.link
+            os.link = lambda *a, **k: (_ for _ in ()).throw(OSError(1, "Operation not permitted"))
+            try:
+                nf.deliver(src, out)
+            finally:
+                os.link = real
+            self.assertEqual(out.read_bytes(), b"new")
+            self.assertFalse(src.exists())
+            src.write_bytes(b"newer")
+            with self.assertRaises(nb.BuildError):
+                nf.deliver(src, out)
+            self.assertEqual(out.read_bytes(), b"new")
+            self.assertTrue(src.exists())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_correction(self):
         self.assertEqual(nf.correction({"I": -16.4, "TP": -3}, -16.5, -2, 0.5), (0.0, None))
         self.assertEqual(nf.correction({"I": -20, "TP": -8}, -16.5, -2, 0.5), (3.5, None))

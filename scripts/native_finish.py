@@ -76,6 +76,22 @@ def correction(measured, target, tp_max, tol):
     return (0.0 if abs(off) < 0.05 else round(off, 2)), note
 
 
+def deliver(src, out):
+    """Move our own round file to --out without ever replacing a file there: a hard link where the filesystem
+    has them, else an exclusive-create copy (exFAT and many external drives have no hard links)."""
+    try:
+        os.link(src, out)
+    except FileExistsError:
+        raise BuildError(f"{out} appeared during the run; the result stays at {src}", 1)
+    except OSError:
+        try:
+            with open(src, "rb") as fin, open(out, "xb") as fout:
+                shutil.copyfileobj(fin, fout, 1024 * 1024)
+        except FileExistsError:
+            raise BuildError(f"{out} appeared during the run; the result stays at {src}", 1)
+    os.unlink(src)
+
+
 def round_path(out, n):
     return out.with_name(f"{out.stem}.r{n}{out.suffix}")
 
@@ -148,11 +164,7 @@ def main(argv=None):
             if a.save:
                 s.call_json("save_project")
         final = rounds[-1]
-        try:
-            os.link(final["file"], out)           # fails if --out appeared meanwhile: never overwrite an export
-        except FileExistsError:
-            raise BuildError(f"{out} appeared during the run; the result stays at {final['file']}", 1)
-        os.unlink(final["file"])
+        deliver(Path(final["file"]), out)
         final = dict(final, file=str(out))
         rounds[-1] = final
         qa = dict(sequence=a.sequence, file=str(out), preset=a.preset, target_lufs=a.target, tp_max=a.tp,

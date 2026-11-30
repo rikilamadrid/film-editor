@@ -11,7 +11,7 @@ Discover tools with ToolSearch (`+premiere-connector <keyword>`); never assume a
 0. **Connector preflight, every production start and after any connector restart:**
    `python3 scripts/session.py preflight --project <root>` (exit 0, `result: ready`). It refuses when another
    session owns port 8095 (when listeners cannot be inspected, it says so in a NOTE: confirm no other session
-   operates Premiere), that the harness deny rules are configured, then starts the connector through
+   operates Premiere); otherwise it checks that the harness deny rules are configured, then starts the connector through
    `scripts/premiere_client.py`, waits for the panel, proves `get_status` reports `connected: true`, and proves
    each denied tool is refused by the client without reaching the server. Results: 2 blocked (another session
    operates Premiere, or deny rules missing), 3 connector not configured, 4 timeout (usually a modal dialog in
