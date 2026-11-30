@@ -13,9 +13,6 @@ All notable changes to Film Editor, by Lamadrid Labs. The format follows [Keep a
 - `references/motion-design.md`: text on footage (shaped local ink pool plus fine contour, phone-size maths, entrances readable from frame 3, measured contrast on the real export, the OCR limit on tracked small caps) and panel-synchronised counting reveals.
 - `references/sound-and-music.md`: selective score, matching several recordings into one instrument world, entries and exits on measured breaths, accents harvested from the score, rights per recording (evidence, checksums, undocumented-instrument risk, Content ID).
 - `references/sound-mixing.md` §9: ducking by situation, final-level stems with a linked safety limiter as an allowed route, loudness reasoning when dialogue limits the level.
-- `scripts/layouts.py`: multi-clip composition helpers for `edit_build` stacks: diptych, triptych, a sequence of three windows from one clip around a sound-event peak (anticipation → action → reaction), quad, an offset single with negative space for type, and bands and tiles for vertical films. `layouts.py check INTENT.json` validates every composition: panels stay inside the frame, do not overlap, and only one is audible.
-- `frame_track.py --search`: when a crop cannot keep its subject in frame (`low`, `recompose` or `no-subject`), it scans the whole clip for a window of the same length that can, and reports `suggest: {at, coverage}`. Frames where the subject is lost count against a window.
-- `edit_build.py`: a chapter may set its own `paper` (a ground per section); an over-card may set `delay` (seconds after the shot starts) and `track` (a second graphics layer, e.g. captions under titles).
 
 ### Changed
 - The "scrim, not outlines" line in `motion-design.md` now allows a shaped local scrim with a fine contour; the "no baked ducking" line in `sound-and-music.md` now allows final-level stems when the NLE cannot host the automation.
@@ -39,6 +36,9 @@ Film Vault: copy-first permanent archive storage and restoration, with a private
 - `scripts/takeout_batch.py`: stable completed-part observations, partial-download exclusion, integrity-checked incremental Takeout imports, cross-part metadata reconciliation and explicit expected-part completeness.
 - `scripts/vault_catalogue.py`: a local portal connecting archived productions, final exports and historical-film records while preserving project catalogues.
 - Vault guide, agent workflow, natural-language examples, capability status and focused synthetic safety/round-trip tests. Personal volume identities, paths, media and migration evidence remain local.
+- `scripts/layouts.py`: multi-clip composition helpers for `edit_build` stacks: diptych, triptych, a sequence of three windows from one clip around a sound-event peak (anticipation → action → reaction), quad, an offset single with negative space for type, and bands and tiles for vertical films. `layouts.py check INTENT.json` validates every composition: panels stay inside the frame, do not overlap, and only one is audible.
+- `frame_track.py --search`: when a crop cannot keep its subject in frame (`low`, `recompose` or `no-subject`), it scans the whole clip for a window of the same length that can, and reports `suggest: {at, coverage}`. Frames where the subject is lost count against a window.
+- `edit_build.py`: a chapter may set its own `paper` (a ground per section); an over-card may set `delay` (seconds after the shot starts) and `track` (a second graphics layer, e.g. captions under titles).
 
 ### Safety and limits
 - Copy and verification precede any local-cleanup proposal; local removal needs explicit director approval. All originals, Takeout ZIPs and active productions are protected.
