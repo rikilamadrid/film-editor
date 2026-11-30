@@ -17,9 +17,10 @@ asymmetric top/bottom crop) it follows the subject through the WHOLE used window
      fit, the upper body (top 45 %) must be inside instead. Below --min-coverage (0.8) the shot is marked
      "recompose": use a full-frame or paper composition rather than cropping the subject out.
 
-  6. window search (--search): when a shot cannot keep its subject in the crop, scan the whole clip for a window
-     of the same length that can, and suggest that in-point (edit the intent's "at"); detections that cover the
-     whole clip are needed (with --detect they are computed and cached).
+  6. window search (--search): when a shot cannot keep its subject in the crop, scan the whole clip for the window
+     of the same length that keeps it best and, when that beats the current window, suggest its in-point (edit the
+     intent's "at"; check the suggested coverage, which can still be below --min-coverage); detections that cover
+     the whole clip are needed (with --detect they are computed and cached).
 
 Usage:
   frame_track.py PLAN.json OUT.json --detections DETS.jsonl [--fps 5] [--seeds SEEDS.json] [--min-coverage 0.8] [--search]
@@ -265,8 +266,9 @@ def main():
     ap.add_argument('--fps', type=float, default=5.0, help='detection rate inside each window (default 5)')
     ap.add_argument('--seeds'); ap.add_argument('--min-coverage', type=float, default=0.8)
     ap.add_argument('--search', action='store_true',
-                    help='for low/recompose/no-subject shots, scan the whole clip for a window of the same length that '
-                         'keeps the subject in the crop, and report it as "suggest": {at, coverage}')
+                    help='for low/recompose/no-subject shots, scan the whole clip for the window of the same length that '
+                         'keeps the subject in the crop best, and report it as "suggest": {at, coverage} when it '
+                         'beats the current window')
     ap.add_argument('--step', type=float, default=0.5, help='window step for --search (s)')
     a = ap.parse_args()
     if not (a.detections or a.detect):
