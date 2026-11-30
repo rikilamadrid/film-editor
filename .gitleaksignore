@@ -2,3 +2,5 @@
 4419ce130ac3c5f4636ef5c227629d633241850b:tests/test_youtube.py:generic-api-key:361
 # Replacement literal is also a deliberately invalid mock key; newer fixtures construct it.
 62c9d52c073a8049fe76cc247f905362fb886be8:tests/test_youtube.py:generic-api-key:361
+# Synthetic reclaim-plan confirmation argument in a test call, never a credential. Exact finding only.
+89096d7eb8ebfe94af5505c17221d33a2450deba:tests/test_vault.py:generic-api-key:476

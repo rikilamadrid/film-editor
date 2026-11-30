@@ -304,13 +304,13 @@ class VaultTests(unittest.TestCase):
         self.vault.archive(self.source, 'present')
         plan = self.root / 'plan.json'
         self.vault.reclaim_plan(self.source, 'present', plan)
-        token = json.loads(plan.read_text())['token']
+        confirm_code = json.loads(plan.read_text())['token']
         shutil.move(str(self.disk), str(self.root / 'unplugged'))
         calls = {'status': lambda: self.vault.status(), 'verify': lambda: self.vault.verify('present'),
                  'archive': lambda: self.vault.archive(self.source, 'other'),
                  'restore': lambda: self.vault.restore('present', self.root / 'r'),
                  'reclaim-plan': lambda: self.vault.reclaim_plan(self.source, 'present', self.root / 'p2.json'),
-                 'reclaim-apply': lambda: self.vault.reclaim_apply(plan, token, trash_dir=self.root)}
+                 'reclaim-apply': lambda: self.vault.reclaim_apply(plan, confirm_code, trash_dir=self.root)}
         for name, call in calls.items():
             with self.subTest(name), self.assertRaisesRegex(V.VaultError, 'disconnected'):
                 call()
@@ -436,7 +436,7 @@ class VaultTests(unittest.TestCase):
     def test_reclaim_apply_requires_token_reverifies_and_moves_to_trash(self):
         clip, trash = self.reclaim_fixture()
         plan_path = self.root / 'plan.json'
-        token = self.vault.reclaim_plan(self.source, 'reclaim', plan_path)['token']
+        confirm_code = self.vault.reclaim_plan(self.source, 'reclaim', plan_path)['token']
         with self.assertRaisesRegex(V.VaultError, 'token'):
             self.vault.reclaim_apply(plan_path, 'wrong', trash_dir=trash)
         edited = json.loads(plan_path.read_text())
@@ -444,38 +444,38 @@ class VaultTests(unittest.TestCase):
         tampered = self.root / 'tampered.json'
         tampered.write_text(json.dumps(edited))
         with self.assertRaisesRegex(V.VaultError, 'edited'):
-            self.vault.reclaim_apply(tampered, token, trash_dir=trash)
+            self.vault.reclaim_apply(tampered, confirm_code, trash_dir=trash)
         # The project changes after planning: it is skipped, the clip is moved to the Trash.
         (self.source / 'nested/edit.prproj').write_bytes(b'saved again')
-        result = self.vault.reclaim_apply(plan_path, token, trash_dir=trash)
+        result = self.vault.reclaim_apply(plan_path, confirm_code, trash_dir=trash)
         self.assertEqual((result['trashed'], result['skipped']), (1, 1))
         self.assertFalse(clip.exists())
-        parked = trash / f'Film Vault reclaim {token}/footage/clip.mov'
+        parked = trash / f'Film Vault reclaim {confirm_code}/footage/clip.mov'
         self.assertEqual(parked.read_bytes(), b'camera original')
         self.assertTrue((self.disk / 'reclaim/data/footage/clip.mov').is_file())
         self.assertEqual((self.source / 'nested/edit.prproj').read_bytes(), b'saved again')
         actions = [e for e in self.journal_events() if e['event'] == 'action']
         self.assertEqual({a['action'] for a in actions}, {'trashed', 'skipped'})
-        again = self.vault.reclaim_apply(plan_path, token, trash_dir=trash)
+        again = self.vault.reclaim_apply(plan_path, confirm_code, trash_dir=trash)
         self.assertEqual(again['already_done'], 1)
 
     def test_reclaim_apply_skips_when_vault_copy_no_longer_matches(self):
         clip, trash = self.reclaim_fixture()
         plan_path = self.root / 'plan.json'
-        token = self.vault.reclaim_plan(self.source, 'reclaim', plan_path)['token']
+        confirm_code = self.vault.reclaim_plan(self.source, 'reclaim', plan_path)['token']
         (self.disk / 'reclaim/data/footage/clip.mov').write_bytes(b'damaged vault')
-        result = self.vault.reclaim_apply(plan_path, token, trash_dir=trash)
+        result = self.vault.reclaim_apply(plan_path, confirm_code, trash_dir=trash)
         self.assertEqual(result['trashed'], 1)  # only the unchanged project
         self.assertTrue(clip.exists())
 
     def test_reclaim_apply_refuses_without_same_volume_trash_unless_permanent(self):
         clip, _ = self.reclaim_fixture()
         plan_path = self.root / 'plan.json'
-        token = self.vault.reclaim_plan(self.source, 'reclaim', plan_path)['token']
+        confirm_code = self.vault.reclaim_plan(self.source, 'reclaim', plan_path)['token']
         with self.assertRaisesRegex(V.VaultError, 'permanent'):
-            self.vault.reclaim_apply(plan_path, token, trash_dir=self.root / 'no-trash')
+            self.vault.reclaim_apply(plan_path, confirm_code, trash_dir=self.root / 'no-trash')
         self.assertTrue(clip.exists())
-        result = self.vault.reclaim_apply(plan_path, token, permanent=True)
+        result = self.vault.reclaim_apply(plan_path, confirm_code, permanent=True)
         self.assertEqual(result['removed'], 2)
         self.assertFalse(clip.exists())
         self.assertTrue((self.disk / 'reclaim/data/footage/clip.mov').is_file())
