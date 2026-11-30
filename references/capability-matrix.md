@@ -135,8 +135,9 @@ Validated in two personal productions (Premiere 26.3, macOS). The scripts and th
 | Publishing package | **Documented production gate** | Master, editable project, real-frame covers, text, rights and QA; no automatic upload |
 | Official OAuth account access/upload | **Not implemented** | Optional API-key public discovery is separate; Takeout requires no account connection |
 
+| Browser-only archive proxies (`scripts/archive_previews.py`) | Tested on synthetic media | Source-hash-verified H.264/AAC navigation copies, cached; original unchanged. No live browser guarantee. |
+
 ## Promotion rule
 
 Upgrade only the demonstrated scope: record project, sequence ID/version, export, source/spec paths, readback, relevant frame/audio measurement, and reviewer limitations. A pristine export can prove technical execution while leaving motion smoothness, sound quality or emotional effect unassessed. Preserve unsuccessful tests and prior previews in the archive; never advertise documentation as an operational technique.
 
-| Browser-only archive proxies (`scripts/archive_previews.py`) | Tested on synthetic media | Source-hash-verified H.264/AAC navigation copies, cached; original unchanged. No live browser guarantee. |
