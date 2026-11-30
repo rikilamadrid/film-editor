@@ -96,7 +96,7 @@ class CatalogueTests(unittest.TestCase):
 
     def test_youtube_link_is_canonical_not_untrusted_url(self):
         self.assertIsNone(C.youtube_url({'url':'https://youtube.com.evil.test/watch?v=ABCDEFGHIJ1'}))
-        self.assertIsNone(C.youtube_url({'url':'https://me@youtube.com/watch?v=ABCDEFGHIJ1'}))
+        self.assertIsNone(C.youtube_url({'url':'https://me' + '@youtube.com/watch?v=ABCDEFGHIJ1'}))
         self.assertIsNone(C.youtube_url({'url':'https://youtube.com:443/watch?v=ABCDEFGHIJ1'}))
         self.assertEqual(C.youtube_url({'url':'https://youtu.be/ABCDEFGHIJ1?tracking=discard'}),'https://www.youtube.com/watch?v=ABCDEFGHIJ1')
 
