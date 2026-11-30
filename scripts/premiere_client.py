@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+"""Premiere Connector stdio client: one operator drives Premiere through the premiere-connector MCP server.
+
+Standard library only. For the session that holds the Premiere lease when its harness does not expose the
+connector's tools (for example, orchestration where sub-agents lack the connector: the orchestrator is then
+the operator). Sub-agents never run this. It enforces the same deny list as the harness adapters.
+
+  premiere_client.py list    [--project ROOT]                      tools the server offers; denied ones marked
+  premiere_client.py call    TOOL ['{json}'] [TOOL ['{json}'] ...]  call tools in order, one server session
+  premiere_client.py probe   [--project ROOT]                      live get_status + denied-tool refusal check
+
+Options: --project ROOT (adds the project's .claude/settings.json deny rules), --timeout S per call
+(default 90, env FILM_EDITOR_PRC_TIMEOUT), --wait S for the Premiere panel to connect (default 15), --json.
+
+The server is found as in session.py: FILM_EDITOR_CONNECTOR_NODE/_SERVER, else FILM_EDITOR_HOME/connector.json.
+
+Deny list: the skill's canonical list (assets/harness/claude-settings.json) plus any premiere-connector rule in
+the project's .claude/settings.json. A project can add denied tools, never remove one. A denied tool is
+refused here and is never sent to the server.
+
+Exit codes: 0 ok, 1 usage, 2 refused (denied tool) or tool error, 3 connector not configured,
+4 timeout (Premiere did not answer), 5 server failed or Premiere not connected.
+"""
+import argparse
+import json
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+SKILL = Path(__file__).resolve().parents[1]
+DATA = Path(os.environ.get("FILM_EDITOR_HOME", Path.home() / ".film-editor"))
+SERVER_NAME = "premiere-connector"
+PREFIX = f"mcp__{SERVER_NAME}__"
+PROTOCOL = "2024-11-05"
+INIT_TIMEOUT = 20.0
+
+TIMEOUT_DIAGNOSIS = (
+    "Premiere did not answer {tool} within {secs:g}s. The usual cause is a modal dialog open in Premiere "
+    "(save prompt, missing or offline media, a warning, a crash report) that blocks scripting until someone "
+    "closes it; other causes are a long render or import, or a busy panel. Ask the director to look at "
+    "Premiere and dismiss the dialog. Do not repeat a mutation blindly: it may have applied. Re-read "
+    "get_status, get_project_info and the timeline first, then decide."
+)
+NOT_CONNECTED = (
+    "the connector server runs but the Premiere panel is not connected: Premiere must be running with "
+    "Window > Extensions > Premiere Connector open (or a dialog is blocking the panel). Never enable CEP "
+    "debug mode or work around the connector."
+)
+
+
+class ClientError(Exception):
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
+def connector_paths():
+    """(node, server) or None. Environment variables win over FILM_EDITOR_HOME/connector.json."""
+    try:
+        cfg = json.loads((DATA / "connector.json").read_text())
+    except (OSError, ValueError):
+        cfg = {}
+    node = os.environ.get("FILM_EDITOR_CONNECTOR_NODE") or cfg.get("node")
+    server = os.environ.get("FILM_EDITOR_CONNECTOR_SERVER") or cfg.get("server")
+    return (str(Path(node).expanduser()), str(Path(server).expanduser())) if node and server else None
+
+
+def _rules(path):
+    try:
+        rules = json.loads(Path(path).read_text()).get("permissions", {}).get("deny", [])
+    except (OSError, ValueError, AttributeError):
+        return set()
+    return {r[len(PREFIX):] for r in rules if isinstance(r, str) and r.startswith(PREFIX)}
+
+
+def default_denied():
+    """The skill's canonical deny list. Missing or unreadable is an error: never run without it."""
+    denied = _rules(SKILL / "assets" / "harness" / "claude-settings.json")
+    if not denied:
+        raise ClientError("the skill's canonical deny list (assets/harness/claude-settings.json) is missing or empty", 1)
+    return denied
+
+
+def denied_tools(project=None):
+    """Canonical list plus the project's own premiere-connector deny rules: a project can only add."""
+    denied = default_denied()
+    if project:
+        denied |= _rules(Path(project) / ".claude" / "settings.json")
+    return denied
+
+
+class Client:
+    """A stdio MCP client for one server process. Use as a context manager."""
+
+    def __init__(self, node, server, denied, timeout=90.0):
+        self.cmd = [node, server]
+        self.denied = set(denied)
+        self.timeout = timeout
+        self.proc = None
+        self.lines = queue.Queue()
+        self.stderr = []
+        self.next_id = 0
+
+    def __enter__(self):
+        try:
+            self.proc = subprocess.Popen(self.cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE, text=True, bufsize=1)
+        except OSError as e:
+            raise ClientError(f"could not start the connector server ({e})", 5)
+        threading.Thread(target=self._pump, args=(self.proc.stdout, self.lines), daemon=True).start()
+        threading.Thread(target=self._drain, daemon=True).start()
+        try:
+            self.request("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
+                                        "clientInfo": {"name": "film-editor", "version": "1"}},
+                         timeout=INIT_TIMEOUT, label="initialize")
+            self.notify("notifications/initialized")
+        except BaseException:
+            self.close()
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    @staticmethod
+    def _pump(stream, q):
+        for line in stream:
+            q.put(line)
+        q.put(None)
+
+    def _drain(self):
+        for line in self.proc.stderr:
+            self.stderr.append(line.rstrip())
+            del self.stderr[:-40]
+
+    def close(self):
+        if not self.proc:
+            return
+        try:
+            self.proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.proc.wait(5)
+        except subprocess.TimeoutExpired:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.proc = None
+
+    def _send(self, msg):
+        try:
+            self.proc.stdin.write(json.dumps(msg) + "\n")
+            self.proc.stdin.flush()
+        except (OSError, ValueError):
+            raise ClientError("the connector server exited" + self._tail(), 5)
+
+    def _tail(self):
+        tail = [l for l in self.stderr if l][-3:]
+        return (": " + " | ".join(tail)) if tail else ""
+
+    def notify(self, method, params=None):
+        self._send({"jsonrpc": "2.0", "method": method, **({"params": params} if params is not None else {})})
+
+    def request(self, method, params=None, timeout=None, label=None):
+        self.next_id += 1
+        rid = self.next_id
+        self._send({"jsonrpc": "2.0", "id": rid, "method": method, **({"params": params} if params is not None else {})})
+        secs = self.timeout if timeout is None else timeout
+        end = time.monotonic() + secs
+        while True:
+            left = end - time.monotonic()
+            if left <= 0:
+                raise ClientError(TIMEOUT_DIAGNOSIS.format(tool=label or method, secs=secs), 4)
+            try:
+                line = self.lines.get(timeout=min(left, 1.0))
+            except queue.Empty:
+                continue
+            if line is None:
+                raise ClientError("the connector server exited" + self._tail(), 5)
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if msg.get("id") != rid:
+                continue                     # server notifications and stale replies
+            if "error" in msg:
+                err = msg["error"]
+                raise ClientError(f"{label or method}: server error {err.get('code')}: {err.get('message')}", 2)
+            return msg.get("result", {})
+
+    def list_tools(self):
+        return [t["name"] for t in self.request("tools/list", label="tools/list").get("tools", [])]
+
+    def call(self, tool, arguments=None, timeout=None):
+        """{'tool', 'text', 'is_error'}; a denied tool raises before anything is sent."""
+        if tool in self.denied:
+            raise ClientError(f"{tool} is denied for this project; it was not sent to Premiere. "
+                              "Never work around a denied tool: say it is unavailable.", 2)
+        result = self.request("tools/call", {"name": tool, "arguments": arguments or {}}, timeout=timeout, label=tool)
+        text = "\n".join(c.get("text", f"[{c.get('type', '?')}]") for c in result.get("content", []))
+        return {"tool": tool, "text": text, "is_error": bool(result.get("isError"))}
+
+    def call_json(self, tool, **arguments):
+        """Call a tool and return its result as data. Raises ClientError (code 2) when the tool reports an error.
+
+        prmcp mutations can answer with two JSON text blocks: the result, then a change report. The first block
+        that parses as JSON is the result; text that is not JSON is returned as a string."""
+        if tool in self.denied:
+            self.call(tool)                       # raises the refusal
+        result = self.request("tools/call", {"name": tool, "arguments": arguments}, label=tool)
+        blocks = [c.get("text", "") for c in result.get("content", []) if c.get("type") == "text"]
+        if result.get("isError"):
+            raise ClientError(f"{tool}({json.dumps(arguments)[:300]}): {' '.join(blocks)[:800]}", 2)
+        for b in blocks:
+            try:
+                return json.loads(b)
+            except ValueError:
+                continue
+        return "\n".join(blocks)
+
+    def status(self, wait=15.0):
+        """get_status, retried until the panel reports connected or `wait` runs out: (connected, text)."""
+        end = time.monotonic() + wait
+        while True:
+            r = self.call("get_status")
+            connected = is_connected(r["text"]) and not r["is_error"]
+            if connected or time.monotonic() >= end:
+                return connected, r["text"]
+            time.sleep(1.0)
+
+
+def is_connected(text):
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return '"connected": true' in text or "connected: true" in text.lower()
+    return isinstance(data, dict) and data.get("connected") is True
+
+
+def open_client(project=None, timeout=None):
+    paths = connector_paths()
+    if not paths:
+        raise ClientError("premiere-connector is not configured on this machine: run "
+                          "`session.py connector --node PATH --server PATH`", 3)
+    missing = [p for p in paths if not Path(p).is_file()]
+    if missing:
+        raise ClientError(f"premiere-connector files missing: {', '.join(missing)}", 3)
+    if timeout is None:
+        timeout = float(os.environ.get("FILM_EDITOR_PRC_TIMEOUT", "90"))
+    return Client(*paths, denied=denied_tools(project), timeout=timeout)
+
+
+def probe(project=None, wait=15.0, timeout=None):
+    """The live production-startup check. Returns a report dict; raises ClientError on failure.
+
+    1. the server starts and answers initialize and tools/list;
+    2. get_status reports the Premiere panel connected (retried for `wait` seconds);
+    3. every denied tool is refused by this client without reaching the server;
+    4. reports denied tools the server still offers (the client refuses them; the server should hide them).
+    """
+    report = {"connected": False, "status": "", "denied": [], "refused": [], "server_exposes_denied": []}
+    with open_client(project, timeout=timeout) as c:
+        tools = c.list_tools()
+        if "get_status" not in tools:
+            raise ClientError("the connector server does not offer get_status: wrong server or version", 5)
+        report["denied"] = sorted(c.denied)
+        report["server_exposes_denied"] = sorted(c.denied & set(tools))
+        for tool in sorted(c.denied):
+            sent_before = c.next_id
+            try:
+                c.call(tool)
+            except ClientError as e:
+                if e.code == 2 and c.next_id == sent_before:
+                    report["refused"].append(tool)
+                    continue
+                raise
+            raise ClientError(f"denied tool {tool} was sent to the server: the deny list is not enforced", 2)
+        connected, text = c.status(wait=wait)
+        report["connected"], report["status"] = connected, text
+        if not connected:
+            raise ClientError(NOT_CONNECTED + f" get_status said: {text.strip()[:300]}", 5)
+    return report
+
+
+def parse_calls(items):
+    """['tool', '{json}', 'tool2'] -> [(tool, args)]."""
+    calls, i = [], 0
+    while i < len(items):
+        tool, args = items[i], {}
+        if i + 1 < len(items) and items[i + 1].lstrip().startswith("{"):
+            try:
+                args = json.loads(items[i + 1])
+            except ValueError as e:
+                raise ClientError(f"arguments for {tool} are not valid JSON: {e}", 1)
+            i += 1
+        calls.append((tool, args))
+        i += 1
+    return calls
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("cmd", choices=["list", "call", "probe"])
+    p.add_argument("items", nargs="*", help="for call: TOOL ['{json args}'] ...")
+    p.add_argument("--project", help="project root; its .claude/settings.json deny rules are added")
+    p.add_argument("--timeout", type=float, help="seconds per call (default 90, env FILM_EDITOR_PRC_TIMEOUT)")
+    p.add_argument("--wait", type=float, default=15.0, help="seconds to wait for the Premiere panel (probe, call)")
+    p.add_argument("--json", action="store_true")
+    a = p.parse_args(argv)
+    out = []
+    try:
+        if a.cmd == "probe":
+            r = probe(a.project, wait=a.wait, timeout=a.timeout)
+            out.append(r)
+            if not a.json:
+                print(f"premiere-connector live: get_status connected · {len(r['refused'])}/{len(r['denied'])} "
+                      "denied tools refused by the client before reaching the server")
+                if r["server_exposes_denied"]:
+                    print("NOTE: the server still offers " + ", ".join(r["server_exposes_denied"])
+                          + " (refused here; the harness deny rules must refuse them too)")
+        elif a.cmd == "list":
+            with open_client(a.project, a.timeout) as c:
+                tools = c.list_tools()
+                out = [{"tool": t, "denied": t in c.denied} for t in tools]
+                if not a.json:
+                    for t in tools:
+                        print(t + ("  [DENIED]" if t in c.denied else ""))
+        else:
+            calls = parse_calls(a.items)
+            if not calls:
+                raise ClientError("call needs at least one TOOL", 1)
+            rc = 0
+            with open_client(a.project, a.timeout) as c:
+                if any(t not in c.denied for t, _ in calls):
+                    connected, text = c.status(wait=a.wait)
+                    if not connected:
+                        raise ClientError(NOT_CONNECTED + f" get_status said: {text.strip()[:300]}", 5)
+                for tool, args in calls:
+                    try:
+                        r = c.call(tool, args)
+                    except ClientError as e:
+                        if e.code != 2:
+                            raise
+                        r = {"tool": tool, "refused": str(e)}
+                        rc = 2
+                    if r.get("is_error"):
+                        rc = 2
+                    out.append(r)
+                    if not a.json:
+                        if "refused" in r:
+                            print(f"== {tool} REFUSED\n{r['refused']}")
+                        else:
+                            print(f"== {tool}{' ERROR' if r['is_error'] else ''}\n{r['text']}")
+                    if rc == 2 and r.get("is_error"):
+                        break                 # stop a sequence at the first tool error: later calls may depend on it
+            if a.json:
+                print(json.dumps(out, indent=2))
+            return rc
+        if a.json:
+            print(json.dumps(out[0] if a.cmd == "probe" else out, indent=2))
+        return 0
+    except ClientError as e:
+        if a.json:
+            print(json.dumps({"error": str(e), "code": e.code}))
+        else:
+            print(f"premiere-connector: {e}", file=sys.stderr)
+        return e.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

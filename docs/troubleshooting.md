@@ -7,6 +7,9 @@
 | `link` prints `NOT SET` (exit 3) | Connector paths not recorded | `session.py connector --node … --server …` |
 | `link` prints `SKIPPED` (exit 2) | A project file differs from the adapter | Merge by hand, keeping the ten denied tools |
 | `link` refuses the folder | Not a project root, or a footage folder | Point at the folder with the `.prproj` or `CLAUDE.md` |
+| `preflight` exits 4 (timeout) | Premiere is not answering, usually because a modal dialog is open (save prompt, missing media, warning) | Dismiss the dialog in Premiere, then run `preflight` again; re-read the project and timeline before repeating any edit |
+| `preflight` exits 5 | Connector server failed to start (its error is printed), or the panel is not connected | Fix the server install, or open Window → Extensions → Premiere Connector |
+| `preflight` exits 2 | Another session owns port 8095 (it is the Premiere operator), or the deny rules are missing | Work read-only or hand off; run `link` for missing deny rules |
 | `get_status` says not connected | Panel closed, Premiere not running, or another server on port 8095 | Open Window → Extensions → Premiere Connector; close the other session |
 | `status` says another session holds the lease or is open in the project | Another agent is working | Work read-only, or finish there with `session.py handoff` |
 | `status` asks to authorise the environment | First film work from this account or harness | Answer once; the agent records it with `session.py authorise` |

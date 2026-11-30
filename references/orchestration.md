@@ -25,7 +25,7 @@ Write a short contract (one spec file per version) that every workstream reads f
 
 ## Operate Premiere under one lease
 
-Only the session holding the Premiere lease operates the live timeline. The root can hold that lease and edit while coordinating other workers. Workers prepare, inspect permitted exports and report findings outside the live connector. Continue to follow `environments.md`, `premiere.md` and the project’s approval and media rules.
+Only the session holding the Premiere lease operates the live timeline, after `session.py preflight` reported `ready` in that session. If workers lack the connector, the orchestrator is the operator and uses `scripts/premiere_client.py` (`premiere.md` §1); workers never call connector tools or the client. The root can hold that lease and edit while coordinating other workers. Workers prepare, inspect permitted exports and report findings outside the live connector. Continue to follow `environments.md`, `premiere.md` and the project’s approval and media rules.
 
 Confirm the intended project ID and, for sequence-targeted work, the active sequence ID immediately before each mutation. Re-read the active sequence ID after activation and the timeline after each mutation. Use the documented checkpoint and dry-run requirements. Batch only supported operations that can preserve these checks and whose partial results can be identified before a retry. On a mismatch or partial failure, stop the batch, inspect current state and resume only the remaining operations on the verified target.
 

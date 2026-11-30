@@ -8,6 +8,14 @@ Discover tools with ToolSearch (`+premiere-connector <keyword>`); never assume a
 
 ## 1. Before touching a timeline
 
+0. **Connector preflight, every production start and after any connector restart:**
+   `python3 scripts/session.py preflight --project <root>` (exit 0, `result: ready`). It checks that no other
+   session owns port 8095, that the harness deny rules are configured, then starts the connector through
+   `scripts/premiere_client.py`, waits for the panel, proves `get_status` reports `connected: true`, and proves
+   each denied tool is refused by the client without reaching the server. Results: 2 blocked (another session
+   operates Premiere, or deny rules missing), 3 connector not configured, 4 timeout (usually a modal dialog in
+   Premiere: ask the director to dismiss it; never retry a mutation blindly), 5 server failed or panel not
+   connected. Not ready means no Premiere work this session.
 1. `get_status` → `connected: true`. If false: Premiere must be running with Window → Extensions → Premiere
    Connector open. Never enable CEP debug mode or work around the connector.
 2. `get_project_info`: the active project **and every open project** must be the intended one (path, not name).
@@ -17,6 +25,28 @@ Discover tools with ToolSearch (`+premiere-connector <keyword>`); never assume a
    main project file.
 4. If any result contains `changedOutsidePrmcp`, the director edited by hand: re-read `get_timeline_clips`, adapt,
    never "restore" their changes.
+
+### The single operator and the stdio client
+
+Exactly one session operates Premiere: the one holding the Premiere lease. Sub-agents never call connector
+tools and never run the client. When the operating session's harness does not expose the connector tools (for
+example, an orchestrator whose sub-agents were started without the connector), the orchestrator is the operator and
+uses the stdio client:
+
+```sh
+python3 scripts/premiere_client.py list  --project <root>                        # denied tools marked [DENIED]
+python3 scripts/premiere_client.py call  get_project_info --project <root>
+python3 scripts/premiere_client.py call  get_status get_active_sequence --project <root>   # several calls, one session
+python3 scripts/premiere_client.py probe --project <root>                        # what preflight runs
+```
+
+It reads the server from `FILM_EDITOR_HOME/connector.json` (or `FILM_EDITOR_CONNECTOR_NODE/_SERVER`). Its deny list
+is the skill's canonical list (`assets/harness/claude-settings.json`) plus any `mcp__premiere-connector__` deny rule
+in the project's `.claude/settings.json`: a project can add tools, never remove one. A denied tool is refused and
+never sent. Each call has a timeout (`--timeout`, default 90 s); a timeout is reported with the modal-dialog
+diagnosis and exit 4. A sequence of calls stops at the first tool error. If a harness connector is already running,
+prmcp relays the client through it, so there is still one link to the panel. Every rule in this manual applies to
+calls made through the client exactly as to harness tool calls.
 
 ## 2. Hard rules (each backed by an observed failure or a standing instruction)
 
@@ -255,6 +285,59 @@ locally: `get_project_items recursive:true`, then test every `mediaPath` exists 
    `export_frame` stills or the render: a stale graphic render can reach `export_sequence` (verified).
    For a title exit: `tests/title_exit_check.py EXPORT --region X,Y,W,H --frames A-B` (fade or one-frame cut).
 `queue_export`, `export_audio`, `export_fcp_xml`, AAF/OMF: unverified.
+
+## 6b. Native builds and finishing (`scripts/native_build.py`, `scripts/native_finish.py`)
+
+A plan JSON (plus graphics package specs) becomes an editable Premiere sequence through the connector itself, not an
+XML import; `native_finish.py` exports, measures and applies the final gain natively. Both run only in the operator
+session: `preflight` ready, Premiere lease held (`session.py check --premiere` is run first), and the open project
+named on the command line (`--expect-project "My Film.prproj"`; anything else stops before any mutation). Both use
+`premiere_client.py`, so the deny list holds. `native_build.py --dry-run` prints the track allocation without
+Premiere. Plan and spec fields are in the script's `--help`.
+
+Lessons they encode, verified on Premiere 26.3 in production:
+
+- **Linked halves come along, both ways.** `overwrite_clip` of a video item places its linked audio too; an audio
+  overwrite of an item with picture places the linked **video on a new top track**, which hid every graphic above
+  it. The builder keeps the half it wanted: `unlink_clip`, then `remove_clip` with `includeLinked:false` on the
+  other half. Readback counts video and audio items against the plan to catch a stray half.
+- **Locked tracks redirect, they do not block.** A locked audio track sends linked audio to the next unlocked
+  track. The builder locks picture tracks while placing audio (so nothing is overwritten) and still removes the
+  linked halves.
+- **Use Premiere's dimensions for stills.** Premiere's size for a portrait JPEG can differ from ffprobe's (EXIF
+  orientation). Cover-fit reads `get_project_item_info` → `Video Info` ("W x H (par)"), then scale =
+  max(boxW/srcW, boxH/srcH); crop percentages split around `crop_anchor`; the centre moves by
+  x = box_cx − (cropL − cropR)/100 · displayW/2 (and the same in y), because Premiere crops in source space.
+- **Lumetri by index.** Names repeat inside Lumetri; the builder addresses Temperature 14, Tint 15, Saturation 16,
+  Exposure 19, Contrast 20, Highlights 21, Shadows 22, Whites 23, Blacks 24 (re-check on other versions).
+- **`ease` reads back as bezier.** `set_keyframe_interpolation interpolation:"ease"` succeeds and reports
+  `bezier`: verify interpolation as bezier.
+- **Track allocation.** Greedy interval lanes per picture tier (background < picture < panel < photo), then the
+  graphics packed by `z_order`, order-preserving: each layer goes on the lowest lane above every overlapping
+  lower-z layer and free in time. Overlaps of up to 2 frames (rounding) share a lane. Audio: spine, secondary,
+  ambience tiers. Track names default to the tier names; a plan may set `track_names`.
+- **Readback is the proof.** Every placement is compared with the plan (start and end within one frame, same
+  track), plus the video and audio item counts. Problems exit 6 and are written to the build report; the project
+  is saved (`--save`) and empty tracks removed (`--remove-empty-tracks`) only when asked and only after a clean
+  readback.
+- **Two JSON blocks.** Mutations can answer with two text blocks (result, then a change report); the client
+  parses the first (`premiere_client.Client.call_json`).
+- **Finishing is gain-only and native.** `native_finish.py` exports with `export_sequence`, measures with ffmpeg
+  `ebur128`, applies one offset to every audio track (`set_track_volume`, relative to each track's current value,
+  so the balance is kept), re-exports and measures again; the reported numbers are always the delivered file's.
+  True peak above `--tp` reduces the offset and is reported; no limiter is added silently. Each round writes a new
+  file and an existing output stops the run (`export_sequence` overwrites silently).
+- **Internal audio scales** (`scripts/premiere_levels.py`). Clip Volume Level = linear × 10^(−15/20) (0 dB =
+  0.17783). Hard Limiter "Maximum Amplitude" is normalised and linear in dB: 1.0 = 0 dB, 0.0 = −100 dB, so
+  0.975 = −2.5 dB and 0.85 = −15 dB (0.85 set by mistake crushed the loudness range from 5.7 to 2.0 LU).
+  "Limit True Peak" is property index 7 (set 1). Convert with `premiere_levels.py level|limiter VALUE [--reverse]`.
+
+Limitations: verified on one Premiere version and one production; the fake server in the tests reproduces the
+behaviours above but not Premiere. Keyframes support position, scale, opacity and rotation only. Looks are limited
+to explicit Lumetri values (and `bw`); creative looks such as the photocopier treatment are not part of the builder
+yet (see `creative-structures.md` §7). Track and clip volume read-back after `set_track_volume` is measured in
+the export, not read from Premiere. A timeout mid-build leaves a partial sequence: re-read it, never re-run the
+build onto the same name (it refuses), and build the next version.
 
 ## 7. Known limits of this setup
 
