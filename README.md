@@ -44,7 +44,7 @@ Film Editor is not a language model, a video generator or a replacement for Prem
 | People and action | Who is on screen per used window (attributes, never recognition), the director's protected corrections, subject QA for a cut, whole-shot framing and subject-aware reframes, moments found from cheers and laughter, action montages, eyeline and cutaway search | Verified in two personal productions; optional local VLM and macOS detectors |
 | Plan-built cuts | Editorial intent to FCP XML (diptychs and triptychs, J-led sound, delayed picture, peak cap per shot), source ranges validated against the media, render checked shot by shot | Verified in Premiere 26.3 (`edit_build.py`, `render_match.py`) |
 | Published films | YouTube archive discovery and search, ranked remaster candidates, originals found by fingerprint, authorised acquisition with provenance, measured assessment, faithful / creative / director's-cut plans, labelled FFmpeg previews, Premiere packages, vertical and square editions | New in 1.2.0: tested offline and on an openly licensed film; live Premiere application pending |
-| Delivery | Export presets, `verify_export.py` QA, publication package (thumbnail direction, titles, rights note) | Verified (export QA); publication package documented |
+| Delivery | Export presets, `verify_export.py` QA, publication package (default YouTube thumbnail and Instagram cover on real frames of the finished film, titles, rights note) | Verified (export QA); publication package documented |
 
 Each Premiere technique's exact status is in [`references/capability-matrix.md`](references/capability-matrix.md). Features in development are listed in the [roadmap](docs/roadmap.md), not here.
 

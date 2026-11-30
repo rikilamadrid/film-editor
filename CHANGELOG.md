@@ -8,7 +8,17 @@ All notable changes to Film Editor, by Lamadrid Labs. The format follows [Keep a
 
 ## Unreleased
 
-Nothing yet. The Media Intelligence capabilities being validated in a documentary production (Apple Photos integration, local transcription, incremental ingestion; see `docs/roadmap.md`) move to a later minor release.
+### Added
+- Default two-asset cover policy: every finished video ships with one YouTube thumbnail and one Instagram cover on real frames of the finished film, unless explicitly disabled. `references/publication.md` (sections 0, 3b, 3c: grid-safe zones, text and design rules, frame selection, local measured verification incl. OCR at phone and tile size), workflow stage 13 gate, delivery-qa checklist, SKILL.md; planned `scripts/cover_render` in the roadmap.
+- `references/motion-design.md`: text on footage (shaped local ink pool plus fine contour, phone-size maths, entrances readable from frame 3, measured contrast on the real export, the OCR limit on tracked small caps) and panel-synchronised counting reveals.
+- `references/sound-and-music.md`: selective score, matching several recordings into one instrument world, entries and exits on measured breaths, accents harvested from the score, rights per recording (evidence, checksums, undocumented-instrument risk, Content ID).
+- `references/sound-mixing.md` §9: ducking by situation, final-level stems with a linked safety limiter as an allowed route, loudness reasoning when dialogue limits the level.
+
+### Changed
+- The "scrim, not outlines" line in `motion-design.md` now allows a shaped local scrim with a fine contour; the "no baked ducking" line in `sound-and-music.md` now allows final-level stems when the NLE cannot host the automation.
+- `docs/roadmap.md`: planned scripts for these techniques.
+
+Nothing else yet. The Media Intelligence capabilities being validated in a documentary production (Apple Photos integration, local transcription, incremental ingestion; see `docs/roadmap.md`) move to the next minor release.
 
 ## 1.2.0 — 2026-11-29
 
