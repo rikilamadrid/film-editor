@@ -82,6 +82,8 @@ The reference is the director's approved reference mix, recorded in `~/.film-edi
 
 Build an **offline reference mixdown** from the same plan with ffmpeg (`mix-reference-vNN.wav`) and run `audio_qa.py` on it before anything goes to Premiere.
 
+**Measure the Premiere mix before the picture render (production).** `export_audio` (WAV) of the sequence takes seconds where a picture export takes minutes. Run `audio_qa.py` on it: integrated loudness, true peak, and the oversampled peak windows (0.5 s or shorter) locate the exact clips over −2 dBTP. Trim those clips' Level keys natively (the Level scale and the duplicate-key quirk are in `premiere.md`, "Audio levels"), export the audio again, and render the picture only when the audio passes. The final gain step (§5) is then small or unnecessary.
+
 ## 7. Matched-loudness A/B
 
 Never judge a new mix against an old one at different levels: louder always seems better.

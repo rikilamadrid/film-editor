@@ -56,7 +56,7 @@ Phone years are mostly vertical. Don't drop each vertical clip alone on a plate:
 
 Three habits that carry over between productions:
 - **Sound-led openings and endings:** open on the strongest natural-sound event of the year (an `action_events.py` laughter or cheer peak with the most motion), and end on a voice or a reaction rather than on a graphic alone.
-- **An independent vertical structure:** give the vertical film its own organising idea (a count, a question, a single gesture repeated), not a trimmed version of the horizontal film.
+- **An independent vertical structure:** give the vertical film its own organising idea (a count, a question, a single gesture repeated), not a trimmed version of the horizontal film. `references/creative-structures.md` describes counting structures, motivated collages and seasonal identities, and `layouts.py count_structure` lays a count out against the cue.
 - **A persistent identity-review manifest:** keep every flagged window (film, time, clip, why it is uncertain) in a file the director reviews next to the export. Attribute answers such as "girl" or "boy" are evidence about a face, not about who the person is, so they never remove footage the director chose on their own.
 
 For a vertical film, use **bands** (2 × 960, 3 × 640) and 2 × 2 **tiles** for 9:16 sources. A band is a crop, so run `frame_track.py` on band shots too: it chooses the asymmetric crop that keeps the subject in the strip.

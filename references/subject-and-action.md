@@ -51,6 +51,7 @@ For a one-dimensional crop (a portrait source filling a landscape frame moves ve
 - the target includes people close to the subject (the action) with a little headroom;
 - **leading gaps hold the first detection**: falling back to the centre before the first detection made an artificial whip;
 - about 1 s of smoothing, a speed limit of 0.35 visible widths per second, and at most **four keyframes**; a move under 40 px becomes one static position;
+- keys stay **24 px inside the crop limit** (`--key-margin`): two keys a couple of pixels apart next to the limit produced black top rows mid-shot after Premiere's ease, because bezier interpolation overshoots between them;
 - landscape **bands** in a stack get an **asymmetric** top/bottom crop (for example 12 % top and 56 % bottom) plus a compensating position, where a symmetric centre crop would cut the subject out.
 
 Apply in Premiere natively (see `references/premiere.md`, "Positions, keyframes and crops"): `set_clip_transform` with `time` at each key, then `set_keyframe_interpolation` `ease`, then read back with `get_keyframes`/`get_clip_transform`. Check the render with `render_match.py --track OUT.json`.

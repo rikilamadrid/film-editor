@@ -158,6 +158,22 @@ Validated in two personal productions (Premiere 26.3, macOS). The scripts and th
 |---|---|---|
 | Apple Photos import (`photos_import.py`, optional osxphotos) | **Implemented; mocked osxphotos** | Selection, window guard, iCloud download flags, size check against the library, SHA-256 manifest, read-only files, no overwrite and idempotent re-runs in `tests/test_photos.py`. The same command sequence was run by hand in one production (osxphotos 0.78.1); the script itself has not yet run against a real library |
 
+## Creative structures and finishing (unreleased)
+
+From one personal production (Premiere 26.3, macOS), director-approved; the code is covered by synthetic tests.
+
+| Capability | Status | Evidence and limits |
+|---|---|---|
+| Counting structure in a vertical film (1 single → 2 bands → 3 bands → 2 × 2 tiles, one cell each, looping) | **Demonstrated** (craft) | one Reel; `layouts.py count_structure` lays it out against cue markers |
+| Motivated collages (complements, same gesture months apart, anticipation → action → reaction, event triptych, four seasons) | **Demonstrated** (craft) | replaced isolated vertical plates in a 16:9 film; `layouts.py` |
+| Seasonal grounds and a ring-of-the-year motif, small-capital dates | **Demonstrated** (craft) | grounds via chapter `paper`; the ring was drawn from line segments (no `arc` layer yet) |
+| Track allocation for overlapping cards and sound (`edit_build.py`) | **Tested** | the overlap problem was observed after import and fixed natively; the allocator is tested on synthetic XML, not yet imported |
+| Eased-key margin (`frame_track.py --key-margin`) | **Demonstrated** | black rows from an eased overshoot disappeared with keys ≥ 25 px inside the limit |
+| Offset scan (`render_match.py --offset-scan`) | **Tested** | the manual procedure separated motion from framing in production; the option is tested on synthetic media |
+| Clip Level scale (linear × 10^(−15/20)), duplicate keys with `set_effect_property` | **Verified** | read back in production |
+| HLG through XML import needs SDR Conform | **Verified** | measured on the export before and after |
+| Audio-only pre-mix measurement (`export_audio` + `audio_qa.py`) | **Demonstrated** | located the clips over −2 dBTP before the picture render |
+
 ## Promotion rule
 
 Upgrade only the demonstrated scope: record project, sequence ID/version, export, source/spec paths, readback, relevant frame/audio measurement, and reviewer limitations. A pristine export can prove technical execution while leaving motion smoothness, sound quality or emotional effect unassessed. Preserve unsuccessful tests and prior previews in the archive; never advertise documentation as an operational technique.

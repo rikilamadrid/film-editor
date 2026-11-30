@@ -10,9 +10,15 @@ mis-positioned, wrongly cropped or wrong clip gives a low correlation; verify_ex
 It also scans the edges of each exported frame: a black or letterbox border where the plan says the shot
 covers that edge (a missing fill, a crop that left a band, a rotated source) is reported.
 
+Telling motion from framing (--offset-scan N): for each LOW shot, the midpoint is re-correlated with the source
+time shifted by -N..+N frames. A clear peak means the geometry is right and the content is time-sensitive:
+"offset" when the peak passes --min at a non-zero shift (variable frame rate, a sync or in-point slip of that many
+frames), "motion" when it peaks but stays low (fast motion, motion blur, a busy ground). A flat, low curve means
+"framing": wrong position, scale, crop, rotation or clip. Fix framing; look at motion before changing anything.
+
 Usage:
   render_match.py PLAN.json EXPORT.mp4 [--min 0.6] [--samples 3] [--div 8] [--track TRACK.json]
-                  [--edge 0.02] [--json OUT.json]
+                  [--edge 0.02] [--offset-scan N] [--json OUT.json]
 
 PLAN is edit_build.py's plan.json (or any JSON with "size" and "shots" carrying path, src_in, rec_in, rec_out,
 scale, x, y and optionally v_delay, crop [top, bottom] %, crop_lr [left, right] %, and keyframed positions as
@@ -89,6 +95,20 @@ def edge_problems(e, a, w, h, frac, dark=24):
     return out
 
 
+def diagnose(scan, rmin, peak_gap=0.15):
+    """scan: {frame_offset: r}. Returns (diagnosis, best_offset, best_r)."""
+    if not scan:
+        return 'unknown', None, None
+    best = max(scan, key=lambda k: (scan[k], -abs(k)))
+    vals = sorted(scan.values())
+    med = vals[len(vals) // 2]
+    if scan[best] >= rmin:
+        return ('offset' if best != 0 else 'ok'), best, scan[best]
+    if scan[best] - med >= peak_gap:
+        return 'motion', best, scan[best]
+    return 'framing', best, scan[best]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('plan'); ap.add_argument('export')
@@ -97,6 +117,9 @@ def main():
     ap.add_argument('--div', type=int, default=8, help='analysis size divisor (default 1/8 of the frame)')
     ap.add_argument('--track', help="frame_track.py output to merge (positions keyed 'clip@rec_in')")
     ap.add_argument('--edge', type=float, default=0.02, help='edge strip as a fraction of the short side (0 = off)')
+    ap.add_argument('--offset-scan', type=int, default=0, metavar='N',
+                    help='for LOW shots, re-correlate the midpoint with the source shifted by -N..+N frames and say '
+                         'whether the problem is timing/motion or framing (default 0 = off)')
     ap.add_argument('--json', help='write the per-shot report here')
     a = ap.parse_args()
     if not shutil.which('ffmpeg'):
@@ -104,6 +127,7 @@ def main():
     plan = json.load(open(a.plan))
     track = json.load(open(a.track)) if a.track else {}
     W, H = plan['size']
+    fps = plan.get('fps', 30)
     w, h = max(16, W // a.div), max(16, H // a.div)
     rows = []
     for i, s in enumerate(plan['shots'], 1):
@@ -116,34 +140,57 @@ def main():
         n = max(1, a.samples)
         ts = [start + (s['rec_out'] - start) * (k + 1) / (n + 1) for k in range(n)]
         rs, edges = [], set()
-        for t in ts:
-            st = s['src_in'] + (t - s['rec_in'])   # delayed pictures keep source sync
+
+        def pos(t):
             x = interp(keys.get('x'), t)
             y = interp(keys.get('y'), t)
             x = x if x is not None else (tr['static'] if tr.get('axis') == 'x' and 'static' in tr else s['x'])
             y = y if y is not None else (tr['static'] if tr.get('axis') == 'y' and 'static' in tr else s['y'])
-            e = gray(['ffmpeg', '-v', 'error', '-ss', f'{st:.3f}', '-i', s['path'], '-frames:v', '1',
+            return x, y
+
+        def frames_at(t, shift=0.0):
+            st = s['src_in'] + (t - s['rec_in']) + shift   # delayed pictures keep source sync
+            x, y = pos(t)
+            e = gray(['ffmpeg', '-v', 'error', '-ss', f'{max(0.0, st):.3f}', '-i', s['path'], '-frames:v', '1',
                       '-vf', expected_filter(s, x, y, W, H, w, h)], w, h)
             g = gray(['ffmpeg', '-v', 'error', '-ss', f'{t:.3f}', '-i', a.export, '-frames:v', '1',
                       '-vf', f'scale={w}:{h}'], w, h)
             if e is None or g is None:
-                continue
+                return None, None, None
             idx = [j for j in range(w * h) if e[j] > 8]
-            if len(idx) < 50:
+            return (e, g, idx) if len(idx) >= 50 else (None, None, None)
+
+        for t in ts:
+            e, g, idx = frames_at(t)
+            if e is None:
                 continue
             rs.append(corr(e, g, idx))
             if a.edge > 0:
                 edges.update(edge_problems(e, g, w, h, a.edge))
         r = round(min(rs), 3) if rs else None
-        rows.append({'shot': i, 'clip': s.get('clip', s.get('code')), 'rec_in': s['rec_in'], 'r': r,
-                     'black_edges': sorted(edges)})
+        row = {'shot': i, 'clip': s.get('clip', s.get('code')), 'rec_in': s['rec_in'], 'r': r,
+               'black_edges': sorted(edges)}
+        if a.offset_scan > 0 and (r is None or r < a.min):
+            tm = start + (s['rec_out'] - start) / 2
+            scan = {}
+            for k in range(-a.offset_scan, a.offset_scan + 1):
+                e, g, idx = frames_at(tm, k / fps)
+                if e is not None:
+                    scan[k] = round(corr(e, g, idx), 3)
+            d, k, rb = diagnose(scan, a.min)
+            row['offset_scan'] = {'frames': {str(k2): v for k2, v in scan.items()}, 'best_offset': k, 'best_r': rb,
+                                  'diagnosis': d}
+        rows.append(row)
     nums = sorted(x['r'] for x in rows if x['r'] is not None)
     bad = [x for x in rows if x['r'] is None or x['r'] < a.min]
     edge = [x for x in rows if x['black_edges']]
     med = nums[len(nums) // 2] if nums else float('nan')
     print(f'shots {len(rows)} · median r {med:.3f} · below {a.min}: {len(bad)} · black edges: {len(edge)}')
     for x in sorted(bad, key=lambda z: (z['r'] is not None, z['r'] or 0)):
-        print(f"  LOW   shot {x['shot']} {x['clip']} at {x['rec_in']:.2f}s: r {x['r']}")
+        sc = x.get('offset_scan')
+        why = (f" · scan: {sc['diagnosis']} (best {sc['best_offset']:+d} f, r {sc['best_r']})"
+               if sc and sc['best_offset'] is not None else '')
+        print(f"  LOW   shot {x['shot']} {x['clip']} at {x['rec_in']:.2f}s: r {x['r']}{why}")
     for x in edge:
         print(f"  EDGE  shot {x['shot']} {x['clip']} at {x['rec_in']:.2f}s: black {', '.join(x['black_edges'])}")
     if a.json:

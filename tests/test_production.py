@@ -642,6 +642,145 @@ def frame_track_search_suggests_a_window_that_keeps_the_subject():
         assert rec.get("suggest", {}).get("at", 0) >= 6.0 and "try at" in out, (out, rec)
 
 
+# ---------------------------------------------------------------- counting structures, track allocation, key margin, offset scan
+
+@case
+def layouts_count_structure_grows_and_lands_on_cues():
+    L = load("layouts")
+    P = 16 / 9
+    asp = {c: P for c in "ABCDEFGHIJ"}
+    groups = [["A"], ["B", "C"], ["D", "E", "F"], ["G", "H", "I", "J"]]
+    cues = [0.0, 2.4, 4.8, 7.2, 9.6]                       # one bar of 100 bpm 4/4 per count
+    v = L.count_structure(groups, cues, size=(1080, 1920), cards=["one.mov", "two.mov", "three.mov", "four.mov"],
+                          card_track=6)
+    assert v["warnings"] == [], v["warnings"]
+    assert [s["count"] for s in v["sections"]] == [1, 2, 3, 4]
+    assert [s["start"] for s in v["sections"]] == cues[:-1] and all(abs(s["len"] - 2.4) < 1e-9 for s in v["sections"])
+    shots = [it for it in v["items"] if "card" not in it]
+    cards = [it for it in v["items"] if "card" in it]
+    assert len(cards) == 4 and all(c["over"] and c["track"] == 6 for c in cards)
+    assert shots[0]["frame"] == "fill" and shots[0]["audio"] == "sync"
+    assert [len(it["stack"]) for it in shots[1:]] == [2, 3, 4]
+    assert "band_h" in shots[1]["stack"][0] and shots[1]["stack"][0]["band_h"] == 960     # vertical: bands
+    assert all("fit_h" in s for s in shots[3]["stack"])                                  # then a 2 x 2 grid
+    for it in shots[1:]:
+        assert [s["audio"] for s in it["stack"]].count("sync") == 1
+        assert L.check(it["stack"], 1080, 1920, asp) == [], it
+        delays = [s["delay"] for s in it["stack"]]
+        assert delays == sorted(delays) and delays[-1] < it["len"] - 0.8, delays
+    h = L.count_structure(groups, cues, size=(1920, 1080))                    # horizontal: diptych, triptych, quad
+    for it in h["items"][1:]:
+        assert L.check(it["stack"], 1920, 1080, asp) == [], it
+    short = L.count_structure([["A"], ["B", "C", "D", "E"], ["F", "G"]], [0, 1.0, 2.0, 4.0], beat=0.5)
+    assert any("does not grow" in w for w in short["warnings"]) and any("holds" in w for w in short["warnings"])
+    for bad in (([["A"]], [0.0]), ([["A"], ["B"]], [0, 2, 1]), ([["A", "B", "C", "D", "E"]], [0, 2])):
+        try:
+            L.count_structure(*bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted {bad}")
+    with tempfile.TemporaryDirectory() as t:                # the CLI writes the same items and sections
+        t = Path(t)
+        (t / "spec.json").write_text(json.dumps({"size": [1080, 1920], "groups": groups, "cues": cues}))
+        rc, out = run(SCRIPTS / "layouts.py", "count", t / "spec.json", "--out", t / "items.json")
+        got = json.loads((t / "items.json").read_text())
+        assert rc == 0 and "count 4: 7.20s +2.40s" in out and [s["count"] for s in got["sections"]] == [1, 2, 3, 4], out
+    # cues off the frame grid: lengths are whole frames and the boundaries never drift from the cues
+    odd = [0.0, 2.35, 4.7, 7.05, 9.4, 11.75]                     # 70.5 frames per cell at 30 fps
+    c = L.count_structure([["A"], ["B", "C"], ["D", "E", "F"], ["G", "H", "I", "J"], ["A", "B", "C", "D"]], odd,
+                          fps=30)
+    lens = [s["len"] for s in c["sections"]]
+    assert all(abs(x * 30 - round(x * 30)) < 1e-4 for x in lens), lens
+    edges = [sum(lens[:k]) for k in range(len(lens) + 1)]
+    assert all(abs(e - q) <= 0.5 / 30 + 1e-5 for e, q in zip(edges, odd)), (edges, odd)
+    assert all(abs(s["start"] - e) < 1e-4 for s, e in zip(c["sections"], edges)), c["sections"]
+    try:
+        L.count_structure([["A"], ["B", "C"]], [0, 1.0, 1.01], fps=30)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("accepted two cues on one frame")
+    same = L.diptych("A", "B", 2); same["stack"][1]["track"] = same["stack"][0]["track"]
+    assert any("share a video track" in p for p in L.check(same["stack"], 1920, 1080, asp))
+
+
+@case
+def edit_build_allocates_tracks_for_overlapping_cards_and_sound():
+    needs_ffmpeg()
+    with tempfile.TemporaryDirectory() as t:
+        t = Path(t)
+        a = clip(t / "a.mp4", 360, 640, 6)
+        b = clip(t / "b.mp4", 360, 640, 6, tone=660)
+        card = t / "card.mov"
+        ff("-f", "lavfi", "-i", "color=c=white:s=640x360:r=30:d=4", "-c:v", "libx264", "-pix_fmt", "yuv420p", card)
+        intent = {"name": "Alloc", "size": [640, 360], "fps": 30, "card_track": 4, "media": {"A": a, "B": b},
+                  "chapters": [{"items": [
+                      {"card": str(card), "len": 2.0, "over": True, "track": 5},
+                      {"card": str(card), "len": 1.0, "over": True, "delay": 0.5, "track": 5},   # overlaps the first
+                      {"len": 2.0, "stack": [
+                          {"clip": "A", "track": 2, "fit_h": 0.9, "x": 0.3, "y": 0.5, "audio": "sync", "at": 0.5},
+                          {"clip": "B", "track": 3, "fit_h": 0.9, "x": 0.7, "y": 0.5, "audio": "sync", "at": 0.5}]},
+                      {"clip": "A", "len": 1.0, "at": 3.0, "a_lead": 0.5, "audio": "sync", "frame": "fit"}]}]}
+        (t / "i.json").write_text(json.dumps(intent))
+        rc, out = run(SCRIPTS / "edit_build.py", t / "i.json", t / "o")
+        assert rc == 0 and "moved to V6" in out, out
+        plan = json.loads((t / "o" / "Alloc.plan.json").read_text())
+        assert sorted(c["track"] for c in plan["cards"]) == [5, 6], plan["cards"]
+        tr = plan["tracks"]
+        # two audible tiles, and a J-cut whose lead overlaps both of them: three stereo lanes
+        assert tr["sync_lanes"] == 3 and tr["music_lanes"] == 1, tr
+        tiles = [s for s in plan["shots"] if s["frame"] == "tile"]
+        assert {s["a_lane"] for s in tiles} == {0, 1} and plan["shots"][-1]["a_lane"] == 2, plan["shots"]
+        root = ET.parse(t / "o" / "Alloc.xml").getroot()
+        atr = root.find("sequence").findall("media/audio/track")
+        assert len(atr) == 2 * (tr["sync_lanes"] + tr["music_lanes"]), len(atr)
+        for track in atr:                               # no two clips overlap on any audio track
+            spans = sorted((int(c.find("start").text), int(c.find("end").text)) for c in track.findall("clipitem"))
+            assert all(b0 <= a1 for (_, b0), (a1, _) in zip(spans, spans[1:])), spans
+        vtr = root.find("sequence").findall("media/video/track")
+        for track in vtr:
+            spans = sorted((int(c.find("start").text), int(c.find("end").text)) for c in track.findall("clipitem"))
+            assert all(b0 <= a1 for (_, b0), (a1, _) in zip(spans, spans[1:])), spans
+
+
+@case
+def frame_track_eased_keys_stay_inside_the_crop_limit():
+    ft = load("frame_track")
+    # the subject climbs to the very top of a portrait frame and stays there: the raw keys reach the crop limit,
+    # where an eased (bezier) segment between two near-equal keys overshoots and uncovers black rows
+    frames = dets(lambda i: [[0.4, max(0.0, 0.45 - 0.05 * i), 0.15, 0.12]])
+    L = 1920 * 960 / 540
+    limit = (L - 1080) / 2
+    raw = ft.analyse(SHOT, frames, 1920, 1080, 5, key_margin=0)
+    assert "keys" in raw and max(abs(v - 540) for _, v in raw["keys"]) > limit - 24, raw["keys"]
+    r = ft.analyse(SHOT, frames, 1920, 1080, 5)
+    assert r["key_margin"] == 24 and all(abs(v - 540) <= limit - 24 + 0.05 for _, v in r["keys"]), (limit, r["keys"])
+    assert [t for t, _ in r["keys"]] == [t for t, _ in raw["keys"]], "clamping keeps the key times"
+    assert ft.clamp_keys([[0, 10.0], [1, 1000.0]], 500, 100, 24) == [[0, 424.0], [1, 576.0]]
+
+
+@case
+def render_match_offset_scan_tells_timing_from_framing():
+    needs_ffmpeg()
+    with tempfile.TemporaryDirectory() as t:
+        t = Path(t)
+        # every frame differs (Game of Life generations), so a few frames of slip decorrelate the picture
+        src = t / "life.mp4"
+        ff("-f", "lavfi", "-i", "life=s=80x45:rate=30:ratio=0.5:mold=0,scale=640:360:flags=neighbor", "-t", 5,
+           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-g", 15, src)
+        plan = rm_plan(t, str(src))
+        late = enc(src, t / "late.mp4", "null", ss=1.1)                         # 3 frames of timing slip
+        moved = enc(src, t / "moved.mp4", "pad=640:540:0:180,crop=640:360:0:0") # right time, wrong position
+        rc, s, out = rm(plan, late, "--offset-scan", "4", "--edge", "0")
+        sc = s["offset_scan"]
+        assert rc == 1 and s["r"] < 0.6 and sc["diagnosis"] == "offset" and sc["best_offset"] in (2, 3), out
+        rc, m, out = rm(plan, moved, "--offset-scan", "4", "--edge", "0")
+        assert rc == 1 and m["offset_scan"]["diagnosis"] == "framing", (out, m)
+        rm_ = load("render_match")
+        assert rm_.diagnose({-1: 0.2, 0: 0.5, 1: 0.2}, 0.6)[0] == "motion"
+        rc, g, out = rm(plan, enc(src, t / "good.mp4", "null"), "--offset-scan", "4")
+        assert rc == 0 and "offset_scan" not in g, "only low shots are scanned"
+
 
 def main():
     only = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
