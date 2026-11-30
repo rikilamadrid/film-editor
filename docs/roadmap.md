@@ -42,7 +42,7 @@ relinked projects, and a non-hard-link publication fallback for drives without h
 
 These are being built in a long-form documentary production (a personal film that grows over a year, with long and short companion films):
 
-- **Media-source adapters**, starting with Apple Photos: discover footage and photos by date, place and album; retrieve iCloud originals on demand.
+- **Media-source adapters**, starting with Apple Photos. Import by date window, album and keyword, with iCloud originals downloaded for exactly that selection, is in 1.3.0 (`scripts/photos_import.py`). Still to come: discovery by place and person, and retrieving only the originals a cut uses.
 - **Persistent media catalogue**: one record per asset with stable identifiers, so a library is analysed once and only new material is processed (**incremental ingestion**).
 - **Adaptive frame sampling and contact sheets**: more frames where the picture changes, fewer where it doesn't; visual analysis cached and reused.
 - **Local multilingual transcription** with whisper.cpp: Spanish, English and mixed speech, timestamped, with uncertain words marked rather than guessed. Transcripts cached per asset.

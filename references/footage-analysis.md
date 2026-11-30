@@ -23,6 +23,25 @@ Load this for stage 2 (ingestion and technical analysis), stage 3 (visual review
 
 `SKILL_DIR` below means the directory this skill is installed in.
 
+## 0. Sourcing from Apple Photos (stage 2, optional)
+
+When the footage lives in a Photos library, bring in only the production's originals before analysis. `scripts/photos_import.py` drives osxphotos (optional, macOS; never install it yourself: if it is missing the script says so, and you ask the director). Always inspect first:
+
+```bash
+python3 -I "$SKILL_DIR/scripts/photos_import.py" inspect --project "<project root>" --from-date 2025-06-14 --to-date 2025-06-16
+```
+
+Selection: `--from-date`/`--to-date` (ISO 8601; `--to-date` is exclusive, so name the day after the event; a date without an offset is the capture's local calendar time, wherever it was taken), `--album` (repeatable; folder albums as `Folder/Album`), optional `--keyword`, `--only-movies` or `--only-photos`, `--library PATH`. A date window or an album is required. `inspect` is read-only and downloads nothing. Report to the director: asset count, videos and photos, total size, how many originals are iCloud-only (`would_download`), anything already imported, and items the library returned outside the window (`excluded_outside_window`, which includes captures up to about a day either side because the library query is widened for time zones; they are never imported). Then wait for a yes.
+
+```bash
+python3 -I "$SKILL_DIR/scripts/photos_import.py" import --project "<project root>" --from-date 2025-06-14 --to-date 2025-06-16
+python3 -I "$SKILL_DIR/scripts/photos_import.py" verify --project "<project root>"
+```
+
+`import` exports unedited originals of exactly the inspected UUIDs (`--skip-edited --download-missing --use-photokit`, JSON sidecars) into `00 - Source/photos/` (`--dest` to change), then for each asset checks the exported size against the library's `original_filesize`, hashes it, publishes it without overwriting anything (an existing different file keeps its name; the new one gets a UUID suffix), and makes it read-only. The manifest is `.film-editor/ingest/photos-manifest.json` (UUID, filename, capture date, media type, sizes, SHA-256, cloud status, companions, sidecar path); sidecars go to `.film-editor/ingest/sidecars/`, keeping the source folder media-only. Live Photo videos and RAW pairs are kept as companions, hashed but marked `size_verified: false` because the library reports no size for them (`--skip-live` leaves Live Photo videos out). Exit 0 complete, 2 with unresolved assets (a failed iCloud download or a size mismatch: nothing is published for that asset, and a re-run retries only those), 1 blocked.
+
+Plan for time: iCloud downloads go through Photos, which must be open and signed in; in one production about 60 assets and 1.6 GB took about 7 minutes. Check `storage.py estimate` first for large selections. Run `verify` before analysis and at handoff. Analyse `00 - Source/photos/` like any footage folder.
+
 ## 1. Technical analysis (stage 2)
 
 Check disk first (`df -h <project root>`). Budget about 6 JPEGs × 30–60 KB per clip, plus small JSON files.

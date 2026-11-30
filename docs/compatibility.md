@@ -32,7 +32,8 @@ Statuses: **Tested** (exercised on real systems), **Supported by design** (meets
 | yt-dlp (optional) | 2026.08.19 | **Tested** on macOS: discovery and acquisition; CI uses a fake executable |
 | YouTube Data API v3 (optional) | v3 | **Tested against a mock server** only |
 | Premiere remaster apply lists | | **Supported by design**: generated and checked offline; not yet applied live |
-| Apple Photos / iCloud | | **Planned**: in development |
+| osxphotos (optional, Apple Photos import) | 0.78.1 | **Tested with a mocked osxphotos**; the command sequence was used by hand in production |
+| Apple Photos discovery by place/person, per-cut iCloud retrieval | | **Planned**: in development |
 | whisper.cpp | | **Planned**: in development |
 
 ## Connector techniques

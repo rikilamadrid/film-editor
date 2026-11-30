@@ -30,6 +30,7 @@ python3 tests/test_smoke.py      # synthetic media end to end (needs ffmpeg)
 python3 tests/test_audio.py      # audio scripts (needs ffmpeg)
 python3 tests/test_production.py # plan builder, render match, reframing, events, subject QA, VLM client (needs ffmpeg)
 python3 tests/test_session.py    # session leases; run it from inside a Claude Code or Codex session
+python3 tests/test_photos.py     # Apple Photos import with a mocked osxphotos
 ```
 
 CI also runs the official [`skills-ref`](https://github.com/agentskills/agentskills/tree/main/skills-ref) validator. To run it locally, install it into a virtual environment from that repository and run `skills-ref validate <path to a folder named film-editor>`.

@@ -22,6 +22,11 @@ So the skill separates:
 
 Approve per project and say what's in scope, for example: "Downscaled frames and contact sheets are fine for this film; keep anything from the bedroom footage out." In an employer's or client's environment, the default is no.
 
+## Apple Photos
+
+- `photos_import.py` reads your Photos library through osxphotos only when you run it, and only for the date window or album you name. `inspect` downloads nothing; `import` asks Photos to download iCloud-only originals of that selection from your own iCloud library.
+- Exported originals, JSON sidecars (which can hold people, places and descriptions) and the manifest stay in the project, never in this repository. Viewing frames from them follows the same consent as any footage.
+
 ## Published films (YouTube)
 
 - Google Takeout import is local and needs no account connection. Keep ZIPs, extracted media, the manifest, raw metadata and thumbnails outside this public repository. The standalone catalogue embeds personal metadata and links to local media; it is not an anonymised or publishable example.

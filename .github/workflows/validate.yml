@@ -46,6 +46,8 @@ jobs:
         run: |
           python3 film-editor/tests/test_vault.py
           python3 film-editor/tests/test_vault_library.py
+      - name: Apple Photos import (osxphotos mocked)
+        run: python3 film-editor/tests/test_photos.py
       - name: Shell syntax
         run: sh -n film-editor/install.sh
 
