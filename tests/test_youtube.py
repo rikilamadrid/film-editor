@@ -358,8 +358,8 @@ def api_backend_paginates_and_redacts_the_key():
             assert v["duration"] == 245 and v["license"].startswith("Creative Commons") and v["published"] == "2016-01-02"
             assert any(q.get("pageToken") == "TOKEN2" for _, q in srv.seen)
             rc, out = run("yt_archive.py", "discover", "@creator_one", "--backend", "api", "--name", "bad",
-                          env={**env, "FILM_EDITOR_YOUTUBE_API_KEY": "AIzaWRONGwrongwrongwrong99"})
-            assert rc != 0 and "AIzaWRONG" not in out and "[redacted]" in out, out
+                          env={**env, "FILM_EDITOR_YOUTUBE_API_KEY": "synthetic-invalid-api-key"})
+            assert rc != 0 and "synthetic-invalid-api-key" not in out and "[redacted]" in out, out
             logs = "".join(p.read_text() for p in Path(t).rglob("log.jsonl"))
             assert "AIza" not in logs
     finally:
