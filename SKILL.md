@@ -71,7 +71,12 @@ Use `scripts/takeout_batch.py` for stable completed Takeout parts and `scripts/v
 local library. Keep expected-part completeness explicit, ignore partial transfers, and retain ZIPs. Preserve
 historical absolute paths as provenance while runtime media links remain portable relative paths. Do not start a
 remaster merely because a film is archived. Local cleanup requires the director's explicit approval of the verified
-migration report; vault storage alone is not an independent backup. The vault CLI has no delete command.
+migration report; vault storage alone is not an independent backup. For “reclaim local storage from completed films”,
+run `vault.py reclaim-plan` (read-only) and show the plan; only after the director approves it run `reclaim-apply` with
+the printed token, which re-verifies each file against the vault and moves it to the Trash. For “restore <film> for a new
+director's cut”, `restore` then `relink` the restored `.prproj` copy (offline path rewrite; not a reopening test).
+“Import the latest Takeout downloads” uses `takeout_batch.py` (`--vault-envelope` for a vault envelope). `vault.py ops`
+lists interrupted or failed operations to resume.
 
 ## Published films and the YouTube archive
 

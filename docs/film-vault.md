@@ -57,7 +57,15 @@ python3 scripts/vault.py restore "01 - Film Library/Travel/Completed Film" --des
 ```
 
 Restore verifies the vault copy and the new working copy, retains the vault archive and refuses conflicting local
-files. It does not rewrite `.prproj` files. If Premiere retains old absolute media paths, use a documented old-root
+files. It does not rewrite `.prproj` files. If Premiere retains old absolute media paths, rewrite them in a new copy:
+
+```sh
+python3 scripts/vault.py relink "/path/Working Copy/Film.prproj" --from "/old/project/root" --to "/path/Working Copy" \
+  --output "/path/Working Copy/Film relinked v01.prproj" --report "/path/reports/relink.json"
+```
+
+`relink` never edits a project in place and refuses projects inside the vault. It reports every rewritten, unmatched,
+relative and still-missing reference. It is an offline XML rewrite, not a Premiere reopening test. Otherwise use a documented old-root
 to new-root mapping and relink in a versioned working project through the supported connector or Premiere UI.
 Keep archived originals unchanged. A restored byte-identical project is not a claimed live reopening test.
 
@@ -94,11 +102,31 @@ Original ZIPs stay in place. Metadata can arrive in a later part and is reconcil
 unknown or conflicting fields remain explicit. Expected-part accounting stays incomplete until every expected
 part is imported. These are on-demand commands, not a daemon or a download manager.
 
+`--vault-envelope "01 - Film Library/YouTube Archive"` (instead of `--project`) imports beside the immutable `data/` of a
+verified vault envelope, holding the vault lock and failing closed if the drive is disconnected. A metadata-only part
+that arrives later reconciles films imported from earlier parts by sidecar name, filename, video ID or title; conflicting
+values are recorded in `metadata_conflicts` and never overwrite. Identical media in different parts is one film plus a
+duplicate record. `.film-editor/archive/takeout-tracker.json` keeps a per-part state (missing, settling, stable,
+blocked, imported) across runs and counts browser partials by name only. An interrupted import resumes by rerunning it.
+
 ## Local cleanup and storage accounting
 
 The agent first reports verified destinations, source/destination counts, byte sizes, checksums, dependencies,
 exclusions and recoverability limits. Only then may you approve removal of specific local completed-production
-copies. There is no delete command in the vault tool. Active productions, original Takeout ZIPs and irreplaceable
+copies. Archive, verify and restore never delete. Reclamation is two explicit steps:
+
+```sh
+python3 scripts/vault.py reclaim-plan "/path/Completed Film" --archive "01 - Film Library/Travel/Completed Film" --output "/path/reports/reclaim-plan.json"
+python3 scripts/vault.py reclaim-apply "/path/reports/reclaim-plan.json" --confirm TOKEN
+```
+
+The plan is read-only. It lists only files whose size and SHA-256 match both the verified manifest and the vault copy,
+excludes everything changed, unarchived or symlinked, marks media referenced by `.prproj` files, totals logical bytes
+and prints a confirmation token. `--only FOLDER` limits it. `reclaim-apply` needs that token, refuses an edited plan, and
+immediately before each removal re-checks the local file's stat and checksum and the vault copy's checksum. It moves files
+to the Trash on the same volume (`Film Vault reclaim TOKEN/`), or refuses unless you pass `--permanent`. Files in the Trash
+free no space until the Trash is emptied. Every action is journalled; `vault.py ops` lists unfinished operations.
+Active productions, original Takeout ZIPs and irreplaceable
 assets are not routine cleanup candidates.
 
 Logical bytes are exact for the listed files. Physical APFS recovery is not: clones, shared extents, hard links,

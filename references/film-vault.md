@@ -51,6 +51,16 @@ that pass integrity inspection; compare source stat before/after processing. Rec
 parts, retain ambiguous findings, and keep the library incomplete until all expected numbered parts are imported.
 No scheduler or background download monitor is implied; rerun on demand.
 
+## Relink, reclaim, journal
+
+- After `restore`, `relink COPY.prproj --from OLD --to NEW --output NEW_COPY.prproj` writes a new project with rewritten
+  absolute path prefixes and reports unmatched references. Call it an offline rewrite; reopening in Premiere is separate.
+- `reclaim-plan SOURCE --archive REL --output PLAN.json` is the default path: present its candidates, exclusions,
+  `.prproj` references, logical bytes and APFS caveat. Run `reclaim-apply PLAN.json --confirm TOKEN` only after the
+  director approves that plan. It re-verifies each file and moves it to the Trash; use `--permanent` only on explicit request.
+- Run `vault.py ops` at session start to find interrupted or failed vault operations; rerun the recorded command to resume.
+- For Takeout in a vault envelope use `takeout_batch.py ... --vault-envelope REL`; the part tracker lives in the envelope.
+
 ## Cleanup gate and handoff
 
 Present exact candidate paths, file counts, logical bytes, verified destination and excluded/missing dependencies.

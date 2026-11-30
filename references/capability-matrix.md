@@ -141,10 +141,14 @@ Validated in two personal productions (Premiere 26.3, macOS). The scripts and th
 | Capability | Status | Evidence and limits |
 |---|---|---|
 | UUID/mount/marker registration and disconnect protection (`vault.py`) | Implemented; synthetic failure tests | Real volume identity and write checks must be recorded in each local migration report; no substitute mount directory |
-| Copy-first archive, SHA-256 verification, conflict-safe resume and restore | Implemented; synthetic round trip | Relative payload tree, internal links and explicit exclusions; no deletion and no automatic project rewriting |
+| Copy-first archive, SHA-256 verification, conflict-safe resume and restore | Implemented; synthetic round trip | Relative payload tree, internal links and explicit exclusions; archive/verify/restore never delete or rewrite projects |
 | Offline Premiere dependency report | Implemented; read-only XML/gzip scan | Finds stored paths; does not prove final-sequence closure, external dependency consolidation, relinking or live reopening |
 | Incremental Takeout (`takeout_batch.py`) | Implemented; focused test scope | Stable completed parts, integrity checks, cross-part metadata and expected-part accounting; partial downloads remain untouched |
 | Unified local vault portal (`vault_catalogue.py`) | Implemented; generated local HTML | Production and historical-film links; codec/browser playback and visual QA reported separately |
+| Offline Premiere relink of a restored copy (`vault.py relink`) | Implemented; synthetic gzip/plain XML fixtures | Rewrites path prefixes in a new `.prproj` copy only; reports rewritten/unmatched/relative references; **not reopened in Premiere** |
+| Local storage reclamation (`vault.py reclaim-plan` / `reclaim-apply`) | Implemented; synthetic tests | Plan lists only files byte-identical (size + SHA-256) to a verified envelope; apply needs the plan token, re-verifies local and vault bytes per file, moves to a same-volume Trash (or `--permanent`), journals every action. Not yet run on a real production |
+| Operations journal and resume (`vault.py ops`) | Implemented; synthetic tests | `vault-operations.jsonl` beside the vault config; lists interrupted and failed operations |
+| Incremental Takeout into a vault envelope, cross-part metadata, persistent part tracker | Implemented; synthetic multi-part ZIPs | Later metadata-only parts reconcile earlier films; conflicts recorded, never applied; checksum duplicates across parts; resumes after interruption |
 | Local-space recovery | Deliberate approval gate | Exact logical candidate bytes; physical APFS recovery is an estimate until measured; no vault delete command |
 | Independent backup and live Premiere recovery | Separate work | A vault on one external drive is not an independent backup; reopening must be tested in the intended editing environment |
 

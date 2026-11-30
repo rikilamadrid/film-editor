@@ -54,7 +54,7 @@ Each Premiere technique's exact status is in [`references/capability-matrix.md`]
 Keep completed productions on a configured external drive while preserving their editable project, footage,
 creative assets, final films and production records. Film Editor verifies the mounted volume UUID and its vault
 marker, copies first, then verifies paths, counts, sizes and SHA-256 checksums. A disconnected drive fails safely;
-it never creates a replacement vault folder on your internal disk. **Nothing is deleted by the vault commands.**
+it never creates a replacement vault folder on your internal disk. **Archive, verify and restore never delete anything**; local reclamation is a separate, token-confirmed step that moves only re-verified identical files to the Trash.
 
 From the installed skill directory:
 

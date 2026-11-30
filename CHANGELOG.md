@@ -25,7 +25,11 @@ Nothing else yet. The Media Intelligence capabilities being validated in a docum
 Film Vault: copy-first permanent archive storage and restoration, with a private unified library.
 
 ### Added
-- `scripts/vault.py`: persistent private configuration, mounted-volume UUID and marker checks, copy-first archival manifests, relative payload paths, SHA-256 verification, conflict-safe resume, restoration, safe internal symlinks and explicit exclusion records. No deletion command or automatic project overwrite.
+- `scripts/vault.py`: persistent private configuration, mounted-volume UUID and marker checks, copy-first archival manifests, relative payload paths, SHA-256 verification, conflict-safe resume, restoration, safe internal symlinks and explicit exclusion records. Archive/verify/restore never delete or overwrite projects.
+- `vault.py relink`: offline prefix rewrite of media paths in a new copy of a gzip/XML `.prproj`, with a report of rewritten, unmatched, relative and missing references. Never in place, never on the vault; not a Premiere reopening test.
+- `vault.py reclaim-plan` / `reclaim-apply`: read-only plan of files byte-identical to a verified envelope (size + SHA-256, `.prproj` references marked, logical bytes and APFS caveat), then token-confirmed application that re-verifies local and vault bytes per file, moves to a same-volume Trash unless `--permanent`, and journals each action.
+- Operations journal (`vault-operations.jsonl`) for archive, verify, restore, relink, reclaim and Takeout import; `vault.py ops` lists interrupted or failed operations. Clearer disconnect, unmounted-folder and swapped-marker messages; mid-operation drive loss is reported as resumable.
+- `takeout_batch.py --vault-envelope`, persistent per-part tracker, metadata-only later parts reconciled onto earlier films with conflicts recorded, and checksum duplicate detection across parts.
 - Read-only Premiere gzip/XML dependency reporting, with offline-reference limits kept distinct from live relinking and reopening.
 - `scripts/takeout_batch.py`: stable completed-part observations, partial-download exclusion, integrity-checked incremental Takeout imports, cross-part metadata reconciliation and explicit expected-part completeness.
 - `scripts/vault_catalogue.py`: a local portal connecting archived productions, final exports and historical-film records while preserving project catalogues.
