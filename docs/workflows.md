@@ -23,6 +23,12 @@ You can enter at any stage ("we're at fine cut") or say "resume". The agent back
 
 The agent catalogues the footage and favours native portrait clips (it does not reframe everything). It proposes three treatments, for example observational with ambient sound, a music-led arc, or a photographic sequence. Then it maps the chosen music's phrases, writes a paper edit with a designed opening and a loop decision, and builds a 1080×1920 30 fps sequence in Premiere. Each export is checked with `verify_export.py --platform reel`.
 
+## Revisiting a published film
+
+> Review my YouTube channel and recommend films worth revisiting. Then restore the 2018 vacation film faithfully and make a reel from it.
+
+The agent catalogues the channel from metadata only, ranks candidates with reasons, searches the folders you name for the originals (fingerprints against a copy), records your authorisation before any download, and measures the chosen film. A faithful restoration is planned and previewed as a before/after split; the reel is a separate creative plan recomposed for the vertical frame. In Premiere, a clean original-reference sequence sits next to each versioned remaster. Details: [YouTube Archive & Creative Remastering](youtube-archive.md).
+
 ## Multi-format production (YouTube film and Reel)
 
 > The 5-minute YouTube cut is approved. Make the Reel from the same material, not a shortened version of the film.

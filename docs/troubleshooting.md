@@ -13,4 +13,5 @@
 | A script says `missing dependency: ffmpeg` | ffmpeg not on `PATH` | `brew install ffmpeg` |
 | `motion_render.swift` warns about a font | Font not installed | Install it or choose another; CoreText substitutes silently otherwise |
 | An export WARNs on loudness | Outside the platform's accepted range | Expected sometimes; your sonic profile's reference mix wins over generic targets |
+| YouTube discovery or download problems | yt-dlp missing, rate limits, private videos, authorisation | See the troubleshooting table in [YouTube Archive & Creative Remastering](youtube-archive.md#troubleshooting) |
 | `undo` didn't revert an edit | Scripted edits span several Premiere undo steps | The agent uses `restore_checkpoint`; ask it to restore the last checkpoint |

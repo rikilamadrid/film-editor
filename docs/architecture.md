@@ -43,6 +43,7 @@ flowchart TB
 | `creative-intelligence.md`, `creative-languages.md`, `creative-radar.md`, `creative-library.md`, `creative-reference.md`, `creative-review.md` | treatments that differ in kind, reference analysis, independent review |
 | `sound-and-music.md`, `sound-design.md`, `sound-mixing.md`, `audio-aware-editing.md` | music editing, audio roles, mixing and the audio gate |
 | `motion-design.md`, `publication.md` | titles, graphics, thumbnails and metadata |
+| `youtube-remastering.md` | published films: archive discovery, sources and provenance, assessment, the three remastering modes, previews, Premiere packages, social editions |
 | `subject-and-action.md` | the right person on screen and in frame, moments found from sound, action montages, eyelines, cutaways, compositions |
 
 ## 2. Premiere operations
@@ -70,6 +71,7 @@ Scripts in `scripts/` use the Python standard library, plus ffmpeg/ffprobe or Sw
 | `edit_build.py`, `render_match.py` | editorial intent to plan and FCP XML with source-duration validation; shot-by-shot render match and edge scan |
 | `frame_sample.py`, `vision_dense.swift`, `frame_track.py` | single-pass analysis frames; person and face boxes; whole-shot coverage and subject-aware reframes |
 | `sound_events.swift`, `action_events.py` | sound-event timeline; cheer and laughter moments, drafted montage runs |
+| `yt_archive.py`, `yt_acquire.py`, `remaster.py` (`yt_common.py`) | YouTube archive manifest, search and recommendations; source recovery, authorised acquisition and provenance; assessment, mode plans, FFmpeg previews, Premiere packages (yt-dlp optional) |
 | `subject_qa.py`, `vlm_client.py` | per-window subject verdicts, protected corrections, cut QA; polite client for an optional local VLM |
 
 ## 4. Environment, safety and verification
@@ -94,3 +96,5 @@ Verification is part of each step, not a separate phase. After a mutation the ag
 | A film's decisions, notes, state | `<project>/editing/` | never |
 | Analysis caches, frames, QA output | `<project>/.film-editor/` | never |
 | Original media | your footage folder, read-only | never |
+| YouTube archive manifests and analysis proxies | `~/.film-editor/archives/youtube/` | never |
+| Acquired and recovered sources for a remaster | `<project>/00 - Source/`, read-only | never |

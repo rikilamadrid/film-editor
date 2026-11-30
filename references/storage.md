@@ -41,6 +41,8 @@ Tiers are operating targets. They never justify deleting valuable assets.
 | cache | frames, contact sheets, proof folders, swift and browser caches, harness scratch for this project | yes. In-project caches are trimmed oldest-first to a 200 MB budget; temp-root caches can be cleared completely. |
 | failed-artifact | `superseded/` (defective or replaced exports) | yes when a newer final export of the same film exists. Otherwise keep at most the newest 2 per film. |
 
+`00 - Source/` (acquired and recovered sources for remasters, see `youtube-remastering.md`) is a permanent-source folder by this rule. Analysis proxies in `FILM_EDITOR_HOME/archives/youtube/*/proxies/` are caches you can delete; acquired sources are not.
+
 Temp roots are `/private/tmp/<project-slug>-*` and anything listed in `<project>/.film-editor/storage.json` as `extra_roots`, plus `--extra PATH`, typically the harness scratchpad for this project.
 
 ## Post-export housekeeping (after export plus QA)

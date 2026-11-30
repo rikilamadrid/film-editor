@@ -35,6 +35,13 @@ jobs:
         run: python3 film-editor/tests/test_audio.py
       - name: Production capabilities on synthetic media
         run: python3 film-editor/tests/test_production.py
+      - name: YouTube archive and remastering (YouTube mocked, media real)
+        run: python3 film-editor/tests/test_youtube.py
+      - name: Takeout import and local film catalogue (synthetic fixtures)
+        run: |
+          python3 film-editor/tests/test_takeout.py
+          python3 film-editor/tests/test_catalogue.py
+          python3 film-editor/tests/test_previews.py
       - name: Shell syntax
         run: sh -n film-editor/install.sh
 

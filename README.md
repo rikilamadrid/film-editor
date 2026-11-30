@@ -43,9 +43,60 @@ Film Editor is not a language model, a video generator or a replacement for Prem
 | Platform versions | YouTube 16:9 and Reels 9:16 (native portrait footage first) | Verified; square 1:1 specified and checked by QA, not yet produced |
 | People and action | Who is on screen per used window (attributes, never recognition), the director's protected corrections, subject QA for a cut, whole-shot framing and subject-aware reframes, moments found from cheers and laughter, action montages, eyeline and cutaway search | Verified in two personal productions; optional local VLM and macOS detectors |
 | Plan-built cuts | Editorial intent to FCP XML (diptychs and triptychs, J-led sound, delayed picture, peak cap per shot), source ranges validated against the media, render checked shot by shot | Verified in Premiere 26.3 (`edit_build.py`, `render_match.py`) |
+| Published films | Takeout ZIP import, standalone visual library, optional URL discovery and authorised acquisition, source recovery, measured assessment, three-mode plans, labelled previews and Premiere packages | Local import/catalogue tested with synthetic fixtures; URL/remaster evidence below; live Premiere remaster application pending |
 | Delivery | Export presets, `verify_export.py` QA, publication package (default YouTube thumbnail and Instagram cover on real frames of the finished film, titles, rights note) | Verified (export QA); publication package documented |
 
 Each Premiere technique's exact status is in [`references/capability-matrix.md`](references/capability-matrix.md). Features in development are listed in the [roadmap](docs/roadmap.md), not here.
+
+## YouTube Archive & Creative Remastering
+
+Start with your **Google Takeout ZIPs** and build a private visual film library before choosing one film to
+revisit. Film Editor inspects the archives, preserves the exported media bytes, records provenance and technical
+measurements, and creates a standalone catalogue with real-frame thumbnails and local previews. No Google account
+connection is needed for this workflow.
+
+Install using the [quick start](#quick-start) below. From the installed skill directory, with Python 3.11+ and
+`ffmpeg` / `ffprobe` available:
+
+```sh
+python3 scripts/takeout_import.py inspect "/path/My Archive/Takeout" --project "/path/My Archive"
+python3 scripts/takeout_import.py import "/path/My Archive/Takeout" --project "/path/My Archive" --thumbnails
+python3 scripts/archive_catalogue.py --project "/path/My Archive"
+```
+
+Open `/path/My Archive/catalogue/index.html` in your browser. Originals, ZIPs, manifests and thumbnails stay
+outside the public skill repository. An empty Takeout folder is reported as blocked; it never produces invented
+films or recommendations.
+
+| Capability | What to expect |
+|---|---|
+| Takeout import | ZIP structure and integrity checks before extraction; disk-space estimate; checksums, byte-identical deduplication, metadata reconciliation, resumable local manifest and technical characteristics |
+| Visual library | Large real-frame thumbnails, local video previews, search, sorting, filters by year/category/quality/status, details, archive statistics and metadata-based collections; standalone HTML without external services |
+| Optional URL discovery | Channel URL or `@handle`, playlist, video URL or ID; metadata-only discovery through optional yt-dlp, a Data API key or saved JSON |
+| Source recovery | Camera originals → project/master export → Studio/Takeout → authorised YouTube copy; read-only fingerprint search of folders you name, acquisition with provenance |
+| Faithful restoration | Preserve every shot, its order, timing and frame while evaluating technical improvements |
+| Creative remaster | Improve pacing, colour, typography, transitions and sound while respecting the story; discuss structural changes explicitly |
+| Director's cut | Propose alternative narrative structures and contemporary editing approaches as separate versioned editions |
+| Premiere | Editable FCP XML and a planned connector apply list; generated offline, with live end-to-end remaster application still pending verification |
+| Publishing preparation | Approved master, editable project, real-frame thumbnail, title, description, credits, music-rights assessment and technical QA; upload remains a separately approved action |
+
+Catalogue browsing and lightweight triage do not start a remaster. **You choose the first film.** Then the agent
+analyses the complete original, investigates better sources, proposes treatments and experiments, builds an editable
+Premiere sequence, and arranges independent review before delivery. Automated technical plans are starting points;
+story, taste and music-rights decisions need editorial and director judgement. Finished deliverables follow the default YouTube thumbnail and Instagram cover policy unless explicitly disabled.
+Instagram video editions are prepared when requested.
+
+Try:
+
+> Import my Google Takeout ZIPs and build a private film catalogue. Do not start remastering yet.
+>
+> Recommend five films from my actual archive, with reasons based on metadata and representative frames.
+>
+> Restore this film faithfully, then propose a separate creative remaster or director's cut.
+
+Takeout needs no yt-dlp, API key or OAuth. Optional URL discovery and authorised downloading have separate
+requirements; no OAuth subsystem or automatic publishing is included. See the complete
+[YouTube Archive & Creative Remastering guide](docs/youtube-archive.md) for commands, limitations and privacy.
 
 ## Quick start
 
@@ -109,7 +160,7 @@ flowchart LR
 ```
 
 - **Agent:** the model and harness you already use. Film Editor does not include a model.
-- **Skill:** `SKILL.md` (always loaded when relevant, under 150 lines) routes to 24 focused [`references/`](references) loaded only when a task needs them.
+- **Skill:** `SKILL.md` (always loaded when relevant, under 150 lines) routes to 25 focused [`references/`](references) loaded only when a task needs them.
 - **Scripts:** standard-library Python, Swift on macOS, and `ffmpeg`. They run on your machine.
 - **Connector:** an MCP server plus a Premiere panel, installed and licensed separately.
 - **Verification:** after every timeline change and every export, the agent re-reads or measures before reporting.
@@ -125,6 +176,8 @@ Details: [Architecture](docs/architecture.md).
 | ffmpeg / ffprobe | Analysis, audio measurement, export QA | Yes | Tested (macOS, Linux CI) |
 | Swift (Xcode CLT) | Motion-graphics renderer, frame OCR, person/face and sound-event detectors | Optional | Tested on macOS |
 | llama.cpp + a local vision model | Attribute and per-frame questions for subject checks, eyelines and cutaways | Optional | Tested in production |
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) | YouTube archive discovery and authorised acquisition | Optional | Tested (2026.08.19) |
+| YouTube Data API v3 (your key) | Archive discovery without yt-dlp | Optional | Tested against a mock server |
 | Apple Photos, iCloud retrieval | Find and fetch library media on demand | Optional | In development |
 | whisper.cpp | Local multilingual transcription with timestamps | Optional | In development |
 
@@ -155,6 +208,7 @@ Details: [Privacy](docs/privacy.md).
 ## Documentation
 
 - [Getting started](docs/getting-started.md): install, connect Premiere, set up a project, first session
+- [YouTube Archive & Creative Remastering](docs/youtube-archive.md): revisit, restore and remaster published films
 - [Workflows](docs/workflows.md): travel reels, vertical films, experiments, multi-format productions
 - [Architecture](docs/architecture.md) · [Integrations](docs/integrations.md) · [Compatibility](docs/compatibility.md)
 - [Privacy](docs/privacy.md) · [Troubleshooting](docs/troubleshooting.md) · [Roadmap](docs/roadmap.md)
@@ -175,3 +229,8 @@ A Lamadrid Labs project. MIT License, © 2026 Ricardo Lamadrid. See [LICENSE](LI
 The Premiere connector is [prmcp](https://github.com/zahediamrei/prmcp) (MIT) by zahediamrei, based on [antipaster/Adobe-Premiere-Pro-MCP](https://github.com/antipaster/Adobe-Premiere-Pro-MCP). It is a separate project and is not bundled. Filmmakers and creators named in `references/` are cited as public references; none of their work is included.
 
 Film Editor is an independent project. It is not affiliated with or endorsed by Adobe, Apple, Anthropic or OpenAI. Premiere Pro is a trademark of Adobe.
+
+
+### Browser-compatible archive previews
+
+When an original uses ProRes, HEVC or another less portable codec, run `python3 scripts/archive_previews.py --project "/path/My Archive"` from the skill directory, then rebuild the catalogue. This creates cached H.264/AAC browsing copies at up to 960×540 in `.film-editor/archive/previews/`, keyed to the verified source checksum. The catalogue labels them as reduced-resolution browser previews; source media remains unchanged. These navigation copies are neither remasters nor publishing masters. Original H.264 with AAC/MP3 (or no audio) is used directly.

@@ -121,6 +121,23 @@ Validated in two personal productions (Premiere 26.3, macOS). The scripts and th
 | Polite shared VLM client | **Demonstrated** | two productions on one server; error answers retried |
 | `motion_render.swift` arc layer | **Unavailable** | a progressive circle was drawn from many line segments; an `arc` layer is deferred |
 
+## YouTube archive and remastering (1.2.0)
+
+| Capability | Status | Evidence and limits |
+|---|---|---|
+| Google Takeout ZIP preflight and local import (`takeout_import.py`) | **Implemented; synthetic fixtures** | ZIP structure/CRC, path safety, storage budget, checksums, byte deduplication, metadata and resume tests in `tests/test_takeout.py`; actual production inventory and unresolved assets must be reported separately |
+| Standalone visual film library (`archive_catalogue.py`) | **Implemented; local HTML** | `tests/test_catalogue.py` covers generation and safety; local previews depend on browser codec support; collections derive from available metadata |
+| URL discovery/search/recommendations (`yt_archive.py`) | **Tested offline** | Mock yt-dlp and Data API; cached metadata and ranking proxies; not emotional/story assessment |
+| Authorised acquisition/source recovery (`yt_acquire.py`) | **Implemented; synthetic tests and historical smoke record** | Channel-scoped acquisition authorisation, provenance, fingerprints and verification; no browser cookies or sign-in bypass |
+| Technical assessment, three-mode plans, FFmpeg previews (`remaster.py`) | **Tested on synthetic media** | Measured proposals and labelled previews; full original analysis and human creative judgement still required for a chosen film |
+| Premiere remaster package | **Generated, not live-verified end to end** | FCP XML/apply lists validated offline; connector application needs project identity, leases, checkpoints and readbacks |
+| Original/edition relationship | **Manifest fields and documented workflow** | `editions` and `production_status` preserved on import; verified edition registration is deliberate, not an automatic approval command |
+| Publishing package | **Documented production gate** | Master, editable project, real-frame covers, text, rights and QA; no automatic upload |
+| Official OAuth account access/upload | **Not implemented** | Optional API-key public discovery is separate; Takeout requires no account connection |
+
+| Browser-only archive proxies (`scripts/archive_previews.py`) | Tested on synthetic media | Source-hash-verified H.264/AAC navigation copies, cached; original unchanged. No live browser guarantee. |
+
 ## Promotion rule
 
 Upgrade only the demonstrated scope: record project, sequence ID/version, export, source/spec paths, readback, relevant frame/audio measurement, and reviewer limitations. A pristine export can prove technical execution while leaving motion smoothness, sound quality or emotional effect unassessed. Preserve unsuccessful tests and prior previews in the archive; never advertise documentation as an operational technique.
+

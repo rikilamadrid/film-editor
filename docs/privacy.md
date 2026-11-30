@@ -22,6 +22,17 @@ So the skill separates:
 
 Approve per project and say what's in scope, for example: "Downscaled frames and contact sheets are fine for this film; keep anything from the bedroom footage out." In an employer's or client's environment, the default is no.
 
+## Published films (YouTube)
+
+- Google Takeout import is local and needs no account connection. Keep ZIPs, extracted media, the manifest, raw metadata and thumbnails outside this public repository. The standalone catalogue embeds personal metadata and links to local media; it is not an anonymised or publishable example.
+- Open the catalogue as a local file. If a server is necessary, bind to `127.0.0.1` and stop it after use; do not expose the production root to a network or public host.
+- Exact duplicates are detected by media checksum; different edits or near-duplicates require review. Missing metadata stays unknown. Archive integrity does not prove all Takeout parts were supplied.
+
+- Discovery reads public metadata only. Titles and descriptions you browse are read by the agent like any metadata; descriptions are printed only on request.
+- Downloads need a recorded authorisation (your own videos, a licence, or permission), never use browser cookies and never bypass DRM, sign-in, age or membership gates. Private videos come from your YouTube Studio download or Google Takeout.
+- Archives live in `~/.film-editor/archives/youtube/`; acquired media, thumbnails, captions and analysis stay in the project. Logs hold IDs, counts and states, never keys, cookies or descriptions. An API key is redacted from every message.
+- Thumbnails and representative frames are images of your films: the same viewing consent applies as for frames.
+
 ## Your data and the skill
 
 - Your preferences, taste, sonic profile, reference library, session register and connector paths live in `~/.film-editor/` (or `$FILM_EDITOR_HOME`). A film's decisions and notes live in its project folder. Neither is ever part of this repository.

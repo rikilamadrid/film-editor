@@ -20,6 +20,29 @@ All notable changes to Film Editor, by Lamadrid Labs. The format follows [Keep a
 
 Nothing else yet. The Media Intelligence capabilities being validated in a documentary production (Apple Photos integration, local transcription, incremental ingestion; see `docs/roadmap.md`) move to the next minor release.
 
+## 1.2.0 — 2026-11-30
+
+YouTube Archive & Creative Remastering: revisit, restore and remaster films you already published. Every new tool is standard-library Python plus ffmpeg; yt-dlp and a YouTube Data API key are optional and detected.
+
+### Added
+- **Google Takeout import** (`scripts/takeout_import.py`): inspect every ZIP before extraction, CRC/path validation, storage budget, byte-preserving imports, SHA-256 deduplication, ffprobe characteristics, supported JSON/CSV metadata reconciliation, unresolved assets, real-frame thumbnails and a resumable local manifest with production/edition fields. ZIPs and originals are retained; unknown metadata remains unknown.
+- **Standalone visual film catalogue** (`scripts/archive_catalogue.py`): local thumbnails/previews, search, sorting, year/category/quality/status filters, metadata-based collections, details and archive/progress statistics; no external CDN or analytics. Empty archives show a truthful empty state.
+- Focused synthetic Takeout and catalogue tests, plus a complete Takeout-first end-user guide and release notes. No personal fixtures are included.
+- **Archive discovery** (`scripts/yt_archive.py`): channel URLs, @handles, playlists, videos, IDs and collections, validated and rebuilt into canonical URLs. Metadata only, from yt-dlp, the YouTube Data API (your key) or saved JSON: dates, durations, resolutions, codecs, frame rates, audio formats, captions, chapters, the most-replayed heatmap, licence. Pagination, incremental scans, per-video caching, duplicate and re-upload detection, graceful partial failure, a persistent manifest in `FILM_EDITOR_HOME/archives/youtube/`, search and filters, ranked remaster / restoration / reels / director's-cut recommendations with reasons, and selection into a project.
+- **Source recovery and acquisition** (`scripts/yt_acquire.py`): source priority (camera originals → project or master → Studio/Takeout → YouTube); read-only search of folders you name by name, date, duration, frame dHash and loudness-envelope fingerprints; imports in place or as APFS clones; authorised YouTube acquisition of the best streams without re-encoding (non-DRC audio, SDR unless asked, MP4 when the codecs allow), verification (duration, decode, sha256), provenance, read-only sources, retries, resumable and idempotent fetches that never overwrite. A recorded authorisation, scoped to channels, is required; DRM, private, members-only and sign-in-only videos are refused; browser cookies are never used.
+- **Assessment and remastering** (`scripts/remaster.py`, reusing `analyze_footage.py`, `reference_fingerprint.py`, `music_analysis.py` and `edit_build.py`): a measured assessment (shots and pacing, exposure, colour balance and consistency, saturation, sharpness, noise, blocking, interlacing, shake, loudness, clipping, noise floor, strong and repetitive moments, 9:16 and 1:1 windows, optional OCR) with the editorial sections; **faithful restoration, creative remaster and director's-cut** plans with enforced mode rules and lineage; labelled FFmpeg previews (before/after split, short experiments, recomposed vertical and square editions; tested on 16:9, 4:3, vertical and silent sources); Premiere packages (FCP XML for a clean original reference and versioned remaster sequences, plus a planned premiere-connector apply list with bins, editable Lumetri, audio, markers, frame checks and export); a mezzanine only when Premiere needs one.
+- `references/youtube-remastering.md` (routing for natural-language requests, progressive analysis, sources, modes, previews, Premiere, social editions, limits), `docs/youtube-archive.md` and a README section.
+- `tests/test_youtube.py` (24 cases, also in CI): YouTube mocked (fake yt-dlp, mock Data API on 127.0.0.1), Premiere simulated (apply lists checked against the allow and deny lists), media steps real on synthetic clips.
+
+- Cached, checksum-linked browser-only H.264/AAC proxies for less portable codecs (`scripts/archive_previews.py`); catalogue labels reduced-resolution previews and retains originals. Real synthetic cache/preservation regression.
+
+### Verified
+- Takeout and catalogue verification is reported by the focused tests and local production checkpoint; personal archives and results remain outside this repository.
+- Historical branch smoke record: end-to-end on an openly licensed film (Big Buck Bunny, © Blender Foundation, CC BY 3.0, official upload), in a scratch folder: discovery, selection, a 1080p acquisition with full decode verification and provenance, deep assessment, faithful and creative plans, previews passing `verify_export.py`, Premiere package generation, and source preservation by hash. Not verified: applying the package in Premiere.
+
+### Improved
+- `SKILL.md` routes published-film requests; `references/storage.md` names `00 - Source/` as permanent source; integrations, compatibility, architecture, privacy, workflows, troubleshooting and roadmap updated.
+
 ## 1.1.0 — 2026-11-28
 
 Production capabilities validated in two personal productions, generalised and tested on synthetic media. No private media, names or production data were moved; every new tool is optional and local.

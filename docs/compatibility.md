@@ -29,6 +29,9 @@ Statuses: **Tested** (exercised on real systems), **Supported by design** (meets
 | Skills CLI (`npx skills`) | 1.9.1 | **Tested**: global install for Claude Code |
 | llama.cpp `llama-server` + Qwen2.5-VL-7B GGUF | | **Tested** in production (optional); tests use a mock server |
 | Apple Vision / SoundAnalysis detectors | macOS 26 | **Tested** in production (optional); type-checked in local tests, skipped on Linux CI |
+| yt-dlp (optional) | 2026.08.19 | **Tested** on macOS: discovery and acquisition; CI uses a fake executable |
+| YouTube Data API v3 (optional) | v3 | **Tested against a mock server** only |
+| Premiere remaster apply lists | | **Supported by design**: generated and checked offline; not yet applied live |
 | Apple Photos / iCloud | | **Planned**: in development |
 | whisper.cpp | | **Planned**: in development |
 

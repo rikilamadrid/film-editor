@@ -56,6 +56,31 @@ prmcp is MIT-licensed, by zahediamrei, based on antipaster/Adobe-Premiere-Pro-MC
 | Status | **Tested** in two personal productions, sharing one server. Identity recognition by the model is **unreliable** and not offered; attributes are |
 | Limits | About 27 s per multi-frame item on a laptop. A shared server belongs to whoever started it: the client waits for idle slots, waits while it is down, and never stops it |
 
+## yt-dlp (YouTube archive and acquisition)
+
+| | |
+|---|---|
+| Purpose | Metadata discovery of a channel, playlist or video (`scripts/yt_archive.py`) and authorised acquisition of the best streams without re-encoding (`scripts/yt_acquire.py fetch`) |
+| Required | Optional. Without it: the Data API backend for metadata, `--from-json` for saved metadata, and `yt_acquire.py import` for files you already have |
+| Platforms | macOS **tested**; Linux by design (CI uses a fake executable) |
+| Install | You install it: `brew install yt-dlp` or `python3 -m pip install --user yt-dlp`. YouTube extraction also needs a JavaScript runtime that yt-dlp supports (for example `brew install deno`). Point `FILM_EDITOR_YTDLP` at a specific binary if needed |
+| Licence | yt-dlp is released under the Unlicense (public domain). It is not bundled or modified here |
+| Permissions | Network access to YouTube; write access to the project's `00 - Source/` and `FILM_EDITOR_HOME/archives/` |
+| Privacy | Always run with `--ignore-config` and `--no-cookies-from-browser`: no browser cookies, no user config. Downloads go only to your project; provenance records the tool version |
+| Status | **Tested**: 2026.08.19 on macOS, discovery and a 1080p acquisition of an openly licensed film |
+| Limits | Refuses DRM, private, members-only and sign-in-only videos (use a Studio or Takeout download). YouTube can rate-limit or ask for sign-in: the tool stops and says so |
+
+## YouTube Data API v3
+
+| | |
+|---|---|
+| Purpose | Discovery without yt-dlp: uploads playlist, dates, durations, captions flag, licence, definition |
+| Required | Optional |
+| Install | Create an API key in Google Cloud Console; set `FILM_EDITOR_YOUTUBE_API_KEY` (or `YOUTUBE_API_KEY`), or put `{"api_key": "…"}` in `FILM_EDITOR_HOME/youtube.json` with mode 600 |
+| Privacy | The key is redacted from every message and log, never written to archives |
+| Status | **Tested against a mock server** (pagination, errors, redaction); not exercised against Google in this release |
+| Limits | No stream formats, so no `fetch` from it; `/c/` custom URLs cannot be resolved (use the @handle) |
+
 ## In development
 
 These are being built during a long-form documentary production and are planned for the next minor release. They are **not available in this release**; see the [Roadmap](roadmap.md).
