@@ -5,6 +5,10 @@
 
 Every case uses its own FILM_EDITOR_HOME and project under a temporary directory.
 """
+import argparse
+import contextlib
+import importlib.util
+import io
 import json
 import os
 import shutil
@@ -13,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 SKILL = Path(__file__).resolve().parents[1]
@@ -173,6 +178,152 @@ class Preflight(Base):
         (self.home / "connector.json").unlink()
         rc, out, err = self.run_script(SESSION, "preflight", "--project", str(self.project))
         self.assertEqual(rc, 3, out + err)
+
+
+class Startup(Base):
+    """`session.py startup`: connector + active project, deny-list refusal, exclusive Premiere lease."""
+
+    def startup(self, *args, **env):
+        return self.run_script(SESSION, "startup", "--project", str(self.project), "--wait", "1", *args, **env)
+
+    def test_unconfigured_connector_stops_first(self):
+        (self.home / "connector.json").unlink()
+        rc, out, err = self.startup()
+        self.assertEqual(rc, 3, out + err)
+        self.assertIn("NOT READY", out)
+        self.assertFalse((self.home / "premiere-lease.json").exists())
+
+    def test_get_status_must_name_an_active_project(self):
+        rc, out, err = self.startup(FAKE_NO_PROJECT="yes")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("names no active project", out)
+        self.assertFalse((self.home / "premiere-lease.json").exists())
+
+    def test_the_expected_project_must_be_active(self):
+        rc, out, err = self.startup("--expect-project", "Other.prproj")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("not 'Other.prproj'", out)
+        self.assertFalse((self.home / "premiere-lease.json").exists())
+
+    def test_deny_list_refusal_is_proven_before_the_lease(self):
+        rc, out, err = self.startup("--expect-project", "Sandbox.prproj")
+        self.assertIn(f"{len(DENIED)}/{len(DENIED)} denied tools refused", out)
+        self.assertIn("project     : Sandbox.prproj", out)
+        self.assertTrue(set(DENIED).isdisjoint(self.sent_tools()))
+        # the refusal line comes before the lease step, and without an authorised harness no lease is taken
+        self.assertLess(out.index("denied tools refused"), out.index("-- 3. exclusive Premiere lease"))
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("NOT READY", out)
+        self.assertFalse((self.home / "premiere-lease.json").exists())
+
+    def test_a_denied_tool_the_server_offers_is_still_refused(self):
+        rc, out, err = self.startup(FAKE_EXPOSE="save_project_as")
+        self.assertIn(f"{len(DENIED)}/{len(DENIED)} denied tools refused", out)
+        self.assertNotIn("save_project_as", self.sent_tools())
+        self.assertNotEqual(rc, 0, out + err)
+
+
+class StartupLease(unittest.TestCase):
+    """The lease step in-process, with this test process standing in for the harness (no harness in CI).
+    Port and process scans are stubbed: they need lsof and a harness process."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="fe-startup-"))
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.project = self.tmp / "Film"
+        (self.project / ".claude").mkdir(parents=True)
+        (self.project / "CLAUDE.md").write_text("# test film\n")
+        shutil.copy(SKILL / "assets" / "harness" / "claude-settings.json", self.project / ".claude" / "settings.json")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("FAKE_", "FILM_EDITOR_"))}
+        env.update(FILM_EDITOR_HOME=str(self.home), FILM_EDITOR_CONNECTOR_NODE=sys.executable,
+                   FILM_EDITOR_CONNECTOR_SERVER=str(FAKE), FILM_EDITOR_CONNECTOR_PORT=str(free_port()))
+        self.patch = mock.patch.dict(os.environ, env, clear=True)
+        self.patch.start()
+        spec = importlib.util.spec_from_file_location(f"session_{id(self)}", SESSION)
+        self.S = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.S)
+        started = self.S.proc(os.getpid())[1]
+        self.me = {"harness": "claude-code", "config_dir": "~/.claude-film-test", "account": "unknown",
+                   "pid": os.getpid(), "pid_started": started, "harness_overridden": False, "server_pid": None,
+                   "thread_id": None}
+        self.S.environment = lambda override=None: dict(self.me)
+        self.S.port_owner = lambda env: {"state": "none"}
+        self.S.other_sessions = lambda project, env: []
+        self.quiet(self.S.cmd_authorise, argparse.Namespace(label="test", basis="scratch test, not the director",
+                                                            scope="film-editor work only", harness=None))
+
+    def tearDown(self):
+        self.patch.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def quiet(self, fn, a):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = fn(a)
+        return rc, buf.getvalue()
+
+    def startup(self, **kw):
+        a = argparse.Namespace(project=str(self.project), expect_project=kw.get("expect"), wait=1.0, timeout=20.0,
+                               note="", harness=None)
+        return self.quiet(self.S.cmd_startup, a)
+
+    def test_ready_takes_and_verifies_the_exclusive_lease(self):
+        rc, out = self.startup(expect="Sandbox.prproj")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("startup     : READY", out)
+        lease = json.loads((self.home / "premiere-lease.json").read_text())
+        self.assertEqual(lease["project"], str(self.project.resolve()))
+        self.assertEqual(lease["holder"]["pid"], os.getpid())
+        rc, out = self.startup()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("already held", out)
+
+    def test_a_lease_held_by_another_live_session_blocks(self):
+        other = subprocess.Popen(["sleep", "60"])
+        try:
+            started = None
+            for _ in range(50):
+                info = self.S.proc(other.pid)
+                if info:
+                    started = info[1]
+                    break
+            holder = dict(self.me, pid=other.pid, pid_started=started, config_dir="~/.claude-other")
+            self.S.save(self.S.PREMIERE_LEASE, {"holder": holder, "project": "/elsewhere", "claimed_at": "now",
+                                                "generation": 3})
+            rc, out = self.startup()
+            self.assertEqual(rc, 2, out)
+            self.assertIn("NOT READY", out)
+            self.assertEqual(json.loads((self.home / "premiere-lease.json").read_text())["holder"]["pid"], other.pid)
+        finally:
+            other.kill()
+            other.wait()
+
+    def test_another_operator_on_the_connector_port_fails_verification(self):
+        rc, out = self.startup()
+        self.assertEqual(rc, 0, out)
+        self.S.port_owner = lambda env: {"state": "other", "pid": 4242, "harness": "codex"}
+        problems = self.S.exclusive_premiere(self.me, self.project.resolve())
+        self.assertTrue(any("port" in p for p in problems), problems)
+        self.S.port_owner = lambda env: {"state": "unknown"}
+        self.assertTrue(self.S.exclusive_premiere(self.me, self.project.resolve()))
+
+    def test_another_session_in_the_project_fails_verification(self):
+        rc, out = self.startup()
+        self.assertEqual(rc, 0, out)
+        self.S.other_sessions = lambda project, env: [{"pid": 4243, "harness": "claude-code", "cwd": str(project)}]
+        self.assertTrue(self.S.exclusive_premiere(self.me, self.project.resolve()))
+        self.S.other_sessions = lambda project, env: None
+        self.assertTrue(self.S.exclusive_premiere(self.me, self.project.resolve()))
+
+    def test_premiere_lease_for_another_project_is_not_exclusive_here(self):
+        rc, out = self.startup()
+        self.assertEqual(rc, 0, out)
+        lease = json.loads((self.home / "premiere-lease.json").read_text())
+        lease["project"] = "/elsewhere"
+        (self.home / "premiere-lease.json").write_text(json.dumps(lease))
+        problems = self.S.exclusive_premiere(self.me, self.project.resolve())
+        self.assertTrue(any("another project" in p for p in problems), problems)
 
 
 if __name__ == "__main__":

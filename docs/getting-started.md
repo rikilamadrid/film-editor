@@ -106,7 +106,7 @@ Say "resume", or describe what you want. On a first run the agent:
 
 1. reads `CLAUDE.md` and `editing/state.md` (created as the work goes on);
 2. checks the session register. The first time in an environment, it asks whether this account may be used for film work, and records your answer;
-3. runs the connector preflight (`session.py preflight`: a live `get_status` with the panel connected and a check that every denied tool is refused; without `ready` it does no Premiere work), takes the project lease, checks that Premiere has the intended project open, and checks free disk space;
+3. runs the production startup (`session.py startup`: a live `get_status` with the panel connected and the intended project active, a check that every denied tool is refused, and the exclusive Premiere lease taken and verified; without `READY` it does no Premiere work), and checks free disk space;
 4. tells you where things stand and suggests the next stage.
 
 A small first task that touches nothing in Premiere:

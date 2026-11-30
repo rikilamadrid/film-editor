@@ -7,6 +7,9 @@
 | `link` prints `NOT SET` (exit 3) | Connector paths not recorded | `session.py connector --node … --server …` |
 | `link` prints `SKIPPED` (exit 2) | A project file differs from the adapter | Merge by hand, keeping the ten denied tools |
 | `link` refuses the folder | Not a project root, or a footage folder | Point at the folder with the `.prproj` or `CLAUDE.md` |
+| `startup` exits 2 with "names no active project" or "not '…prproj'" | No project, or another project, is open in Premiere | Open the intended project in Premiere yourself; the agent never opens or switches projects |
+| `startup` exits 2 at the lease step | Another session holds the Premiere lease, owns port 8095 or is open in the project, or this environment is not authorised | `session.py status --project …` shows who; hand off or close that session |
+| `startup` exits 3, 4 or 5 | As `preflight` below (startup runs it first) | As below |
 | `preflight` exits 4 (timeout) | Premiere is not answering, usually because a modal dialog is open (save prompt, missing media, warning) | Dismiss the dialog in Premiere, then run `preflight` again; re-read the project and timeline before repeating any edit |
 | `preflight` exits 5 | Connector server failed to start (its error is printed), or the panel is not connected | Fix the server install, or open Window → Extensions → Premiere Connector |
 | `preflight` exits 2 | Another session owns port 8095 (it is the Premiere operator), or the deny rules are missing | Work read-only or hand off; run `link` for missing deny rules |

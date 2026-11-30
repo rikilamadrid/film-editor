@@ -160,10 +160,10 @@ The skill establishes the project, runs the local analysis without touching the 
 ```sh
 python3 ~/.agents/skills/film-editor/scripts/session.py connector --node "$(command -v node)" --server /path/to/prmcp/dist/server.js
 python3 ~/.agents/skills/film-editor/scripts/session.py link --project "/path/to/My Film"
-python3 ~/.agents/skills/film-editor/scripts/session.py preflight --project "/path/to/My Film"   # Premiere open, panel open
+python3 ~/.agents/skills/film-editor/scripts/session.py startup --project "/path/to/My Film" --expect-project "My Film.prproj"   # Premiere open, panel open
 ```
 
-`preflight` is the live connector check the agent runs at the start of every production: `get_status` connected and every denied tool refused. Without `ready`, it does no Premiere work.
+`startup` is the mandatory check the agent runs at the start of every production: `get_status` connected and naming the active project, every denied tool refused, and the exclusive Premiere lease taken and verified. Without `READY`, it does no Premiere work. (`preflight` runs the first two checks alone.)
 
 Full instructions, including project-only installation: [Getting started](docs/getting-started.md).
 

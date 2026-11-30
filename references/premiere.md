@@ -8,7 +8,15 @@ Discover tools with ToolSearch (`+premiere-connector <keyword>`); never assume a
 
 ## 1. Before touching a timeline
 
-0. **Connector preflight, every production start and after any connector restart:**
+0. **Production startup, mandatory for the operator:** `python3 scripts/session.py startup --project <root>
+   --expect-project "<Film>.prproj"` runs the three startup checks in order and exits 0 (`startup: READY`) only
+   when all hold: (1) the connector answers live, `get_status` reports the panel connected **and names the active
+   project** (the expected one); (2) every denied tool is refused before it reaches the server; (3) this session
+   takes the exclusive Premiere lease (`claim --premiere`) and is verified to hold it alone, for this project, with
+   no other session on the connector port or in the project. Exit codes as for preflight below; 2 also for no or
+   the wrong active project, or a lease this session does not hold alone. It mutates nothing in Premiere. The
+   preflight it starts with can also be run on its own:
+   **Connector preflight, every production start and after any connector restart:**
    `python3 scripts/session.py preflight --project <root>` (exit 0, `result: ready`). It refuses when another
    session owns port 8095 (when listeners cannot be inspected, it says so in a NOTE: confirm no other session
    operates Premiere); otherwise it checks that the harness deny rules are configured, then starts the connector through
@@ -102,6 +110,13 @@ calls made through the client exactly as to harness tool calls.
 | A2 | buffer for linked audio of V2 material (keep empty or accept overwrites) |
 | A3 | music (locked when not editing it) |
 | A4 | ambience / sound bridges / room tone (locked when not editing it) |
+
+**Native builds (`native_build.py`) map roles to tracks**, bottom to top: `background` (grounds and `under_picture`
+graphics) → `picture` (clips) → `panel` (`tile`, `grid`) → `photo` (stills) → graphics, packed by `z_order`
+(plates, texture, type). Each tier gets as many tracks as its overlaps need. Audio: `spine` (the continuous live or
+music bed) → `secondary` (any role containing `crowd` or `secondary`) → `ambience` (`amb`, `room`). A package gives
+roles and `z_order`, never track numbers: the builder assigns tracks, so a later package cannot collide with one
+placed earlier.
 
 Add tracks with `add_tracks` (unverified) if the template sequence has fewer. Name them with `rename_track`
 (unverified). The 3 V / 4 A default comes from `create_sequence` (verified).
@@ -327,12 +342,30 @@ Lessons they encode, verified on Premiere 26.3 in production:
   gain or Lumetri values: check those in exported frames and the audio measurement. Problems exit 6 and are written to the build report; the project
   is saved (`--save`) and empty tracks removed (`--remove-empty-tracks`) only when asked and only after a clean
   readback.
+- **Track names Premiere refuses open a modal dialog.** `\ / : * ? " < > |` in `rename_track` raise a blocking
+  "Invalid Track Name" dialog, and every later call times out. The builder replaces them with `-`.
+- **A safety ceiling on every audio clip.** Each placed audio clip gets a Hard Limiter at `--limiter-ceiling`
+  (default −2.5 dB, Maximum Amplitude 0.975, Limit True Peak on; `--no-limiter` to skip). It catches stray peaks;
+  it is not the loudness step, and a value read as dB (0.85 for "−15") crushes the mix. The report records it.
+- **Package photos and stills.** A package's `photos[]` replaces the named plan item with a PNG already sized to its
+  box (placed at 100 % in the box centre, with the package's keyframes; no cover-fit). A plan clip with
+  `freeze_at` becomes a PNG of that source frame (ffmpeg, kept next to the plan in `stills/`, extracted before any
+  Premiere call), because the connector has no frame hold. Imports go into bins the builder creates when missing;
+  `find_project_items` does not return bin paths, so a same-named bin elsewhere in the project counts as present
+  (no duplicate bins, but check where the import landed).
+- **Keyframes stay on the clip.** Position, scale, rotation, opacity and the four crops can be keyed (crop keys make
+  plate wipes); a key outside the clip is clamped to its first or last frame. Plan `motion[]` keys are written in
+  plan coordinates (relative to the plan's x/y and scale, or to the box centre and 100 % for a boxed item without
+  them) and re-based after cover-fit (the centre and scale change).
+- **An audit of every call.** The builder writes each connector call and answer to `build_<name>.calls.jsonl` next
+  to the plan (`premiere_client.Client(log=...)`).
 - **Two JSON blocks.** Mutations can answer with two text blocks (result, then a change report); the client
   parses the first (`premiere_client.Client.call_json`).
 - **Finishing is gain-only and native.** `native_finish.py` exports with `export_sequence`, measures with ffmpeg
   `ebur128`, applies one offset to every audio track (`set_track_volume`, relative to each track's current value,
   so the balance is kept), re-exports and measures again; the reported numbers are always the delivered file's.
-  True peak above `--tp` reduces the offset and is reported; no limiter is added silently. Each round writes a new
+  True peak above `--tp` reduces the offset and is reported; finishing adds no limiter (the builder's per-clip
+  safety ceiling is the only one, and it is reported). Each round writes a new
   file and an existing output stops the run (`export_sequence` overwrites silently).
 - **Internal audio scales** (`scripts/premiere_levels.py`). Clip Volume Level = linear × 10^(−15/20) (0 dB =
   0.17783). Hard Limiter "Maximum Amplitude" is normalised and linear in dB: 1.0 = 0 dB, 0.0 = −100 dB, so
@@ -340,9 +373,9 @@ Lessons they encode, verified on Premiere 26.3 in production:
   "Limit True Peak" is property index 7 (set 1). Convert with `premiere_levels.py level|limiter VALUE [--reverse]`.
 
 Limitations: verified on one Premiere version and one production; the fake server in the tests reproduces the
-behaviours above but not Premiere. Keyframes support position, scale, opacity and rotation only. Looks are limited
-to explicit Lumetri values (and `bw`); creative looks such as the photocopier treatment are not part of the builder
-yet (see `creative-structures.md` §7). Track and clip volume read-back after `set_track_volume` is measured in
+behaviours above but not Premiere. Keyframes support position, scale, rotation, opacity and the four crops. Looks are
+limited to explicit Lumetri values and the `bw` and `xerox` presets (saturation 0; the xerox preset also contrast
+45, blacks −20); a full photocopier treatment is a package PNG (see `creative-structures.md` §7). Track and clip volume read-back after `set_track_volume` is measured in
 the export, not read from Premiere. A timeout mid-build leaves a partial sequence: re-read it, never re-run the
 build onto the same name (it refuses), and build the next version.
 

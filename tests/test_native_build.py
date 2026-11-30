@@ -3,6 +3,9 @@
 
     python3 tests/test_native_build.py
 """
+import argparse
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -96,6 +99,190 @@ class Geometry(unittest.TestCase):
         self.assertIn("audio items 0 != plan 1", probs[1])
 
 
+class Orientation(unittest.TestCase):
+    """Photo and phone-video orientation: Premiere places the displayed size, not the stored one."""
+
+    def test_exif_orientations_that_swap(self):
+        for o in (5, 6, 7, 8):
+            self.assertEqual(nb.oriented_size(4032, 3024, exif_orientation=o), (3024.0, 4032.0), o)
+        for o in (1, 2, 3, 4, None):
+            self.assertEqual(nb.oriented_size(4032, 3024, exif_orientation=o), (4032.0, 3024.0), o)
+
+    def test_rotation_side_data(self):
+        for r in (90, -90, 270, -270, "90"):
+            self.assertEqual(nb.oriented_size(1920, 1080, rotation=r), (1080.0, 1920.0), r)
+        for r in (0, 180, -180, None):
+            self.assertEqual(nb.oriented_size(1920, 1080, rotation=r), (1920.0, 1080.0), r)
+
+    def test_builder_notes_a_plan_size_that_disagrees_with_premiere(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            builder(MockClient(dims="3024 x 4032 (1.0)")).transform(
+                {"kind": "photo", "src": "p.jpg", "t0": 0, "t1": 1, "box": [0, 0, 100, 100], "src_size": [4032, 3024]}, "c")
+        self.assertIn("differs from Premiere's", buf.getvalue())
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            builder(MockClient(dims="3024 x 4032 (1.0)")).transform(
+                {"kind": "photo", "src": "p.jpg", "t0": 0, "t1": 1, "box": [0, 0, 100, 100], "src_size": [4032, 3024],
+                 "exif_orientation": 6}, "c")
+        self.assertNotIn("differs", buf.getvalue())
+
+    def test_portrait_cover_fit_differs_from_the_stored_landscape_size(self):
+        box = [960, 0, 960, 1080]
+        portrait = nb.cover_fit(*nb.oriented_size(4032, 3024, exif_orientation=6), box)
+        stored = nb.cover_fit(4032, 3024, box)
+        self.assertNotEqual(portrait[0], stored[0])
+        self.assertAlmostEqual(portrait[0], 960 / 3024 * 100, places=3)     # width-limited when portrait
+        self.assertAlmostEqual(portrait[1]["l"] + portrait[1]["r"], 0, places=6)
+        self.assertGreater(portrait[1]["t"] + portrait[1]["b"], 0)
+
+
+class Crop(unittest.TestCase):
+    def test_same_aspect_needs_no_crop(self):
+        scale, crop, x, y = nb.cover_fit(3840, 2160, [0, 0, 1920, 1080])
+        self.assertAlmostEqual(scale, 50)
+        self.assertTrue(all(abs(v) < 1e-9 for v in crop.values()))
+        self.assertEqual((x, y), (960, 540))
+
+    def test_crop_percentages_leave_exactly_the_box_visible(self):
+        sw, sh, box = 1920, 1080, [100, 200, 600, 800]
+        scale, crop, x, y = nb.cover_fit(sw, sh, box, (0.25, 0.5))
+        dw, dh = sw * scale / 100, sh * scale / 100
+        self.assertAlmostEqual(dh, 800, delta=0.01)                        # height-limited
+        self.assertAlmostEqual(dw * (1 - (crop["l"] + crop["r"]) / 100), 600, delta=0.01)
+        self.assertAlmostEqual(crop["l"] / (crop["l"] + crop["r"]), 0.25)
+        # the visible window's centre lands on the box centre
+        left = x - dw / 2 + crop["l"] / 100 * dw
+        self.assertAlmostEqual(left + 300, 400, delta=0.01)
+
+    def test_top_anchor_crops_only_the_bottom(self):
+        _, crop, _, y = nb.cover_fit(1080, 1920, [0, 0, 1920, 1080], (0.5, 0.0))
+        self.assertAlmostEqual(crop["t"], 0)
+        self.assertGreater(crop["b"], 0)
+        self.assertGreater(y, 540)                                          # centre moves down to show the top
+
+
+class Normalisation(unittest.TestCase):
+    """Numeric effect parameters: the plan speaks dB and names, Premiere wants its own scales and indices."""
+
+    def test_track_names_lose_the_characters_premiere_refuses(self):
+        self.assertEqual(nb.track_name('LIVE 2 / CROWD: "A" <1>?*|\\'), "LIVE 2 - CROWD- -A- -1-----")
+        self.assertEqual(nb.track_name("///"), "---")
+        self.assertEqual(nb.track_name("  "), "TRACK")
+
+    def test_markers(self):
+        mk = nb.normalise_markers([{"t": 1.5, "name": "a", "type": "beat"}, {"time": 3, "type": "chapter", "color": 2}])
+        self.assertEqual(mk, [{"time": 1.5, "name": "a", "type": "comment"},
+                              {"time": 3, "name": "", "type": "chapter", "color": 2}])
+        with self.assertRaises(nb.BuildError):
+            nb.normalise_markers([{"name": "no time"}])
+
+    def test_lumetri_by_index_and_looks(self):
+        self.assertEqual(nb.LUMETRI["saturation"], 16)
+        self.assertEqual(nb.LUMETRI["contrast"], 20)
+        self.assertEqual(nb.LUMETRI["blacks"], 24)
+        for look, values in nb.LOOKS.items():
+            self.assertTrue(set(values) <= set(nb.LUMETRI), look)
+
+    def test_lumetri_and_look_reach_premiere_as_indices(self):
+        c = MockClient()
+        b = builder(c)
+        b.transform({"kind": "clip", "src": "A001.mov", "t0": 0, "t1": 2, "look": "xerox",
+                     "lumetri": {"exposure": 0.5}}, "c1")
+        sets = {(x["property"], x["value"]) for t, x in c.calls if t == "set_effect_property"}
+        self.assertEqual(sets, {(16, 0), (20, 45), (24, -20), (19, 0.5)})
+        with self.assertRaises(nb.BuildError):
+            builder(MockClient()).transform({"kind": "clip", "src": "x", "t0": 0, "t1": 1, "lumetri": {"vibrance": 3}}, "c")
+        with self.assertRaises(nb.BuildError):
+            builder(MockClient()).transform({"kind": "clip", "src": "x", "t0": 0, "t1": 1, "look": "sepia"}, "c")
+
+    def test_keyframes_crop_and_clamp(self):
+        c = MockClient()
+        builder(c).transform({"kind": "mov", "src": "g.mov", "t0": 1, "t1": 3, "keyframes": [
+            {"prop": "cropRight", "t_seq": 0.2, "value": 100, "ease": "ease"},
+            {"prop": "cropRight", "t_seq": 9, "value": 0}]}, "c1")
+        times = [x["time"] for t, x in c.calls if t == "set_clip_transform"]
+        self.assertEqual(times, [1.0, nb.snap(3 - 1 / FPS, FPS)])
+        interp = [x for t, x in c.calls if t == "set_keyframe_interpolation"]
+        self.assertEqual(interp[0]["property"], "Crop Right")
+        with self.assertRaises(nb.BuildError):
+            builder(MockClient()).transform({"kind": "mov", "src": "g", "t0": 0, "t1": 1,
+                                             "keyframes": [{"prop": "skew", "t_seq": 0, "value": 1}]}, "c")
+
+    def test_motion_is_rebased_after_cover_fit(self):
+        c = MockClient(dims="1920 x 1080 (1.0)")
+        builder(c).transform({"kind": "photo", "src": "B002.mov", "t0": 0, "t1": 2, "x": 500, "y": 500, "scale": 50,
+                              "box": [0, 0, 960, 1080],
+                              "motion": [{"prop": "position", "keys": [{"t": 0, "v": [500, 500]}, {"t": 1, "v": [520, 500]}]},
+                                         {"prop": "scale", "keys": [{"t": 0, "v": 50}, {"t": 1, "v": 55}]}]}, "c1")
+        scale, crop, x, y = nb.cover_fit(1920, 1080, [0, 0, 960, 1080])
+        tr = [x_ for t, x_ in c.calls if t == "set_clip_transform"]
+        self.assertAlmostEqual(tr[0]["scale"], scale)
+        pos = [k for k in tr if "time" in k and "x" in k]
+        self.assertAlmostEqual(pos[0]["x"], x)
+        self.assertAlmostEqual(pos[1]["x"], x + 20)
+        sc = [k["scale"] for k in tr if "time" in k and "scale" in k]
+        self.assertAlmostEqual(sc[1], 55 * scale / 50)
+
+
+    def test_motion_of_a_boxed_item_without_plan_position_is_relative_to_the_box(self):
+        c = MockClient(dims="1920 x 1080 (1.0)")
+        builder(c).transform({"kind": "photo", "src": "B002.mov", "t0": 0, "t1": 2, "box": [0, 0, 960, 1080],
+                              "motion": [{"prop": "position", "keys": [{"t": 0, "v": [480, 540]}]},
+                                         {"prop": "scale", "keys": [{"t": 1, "v": 110}]}]}, "c1")
+        scale, crop, x, y = nb.cover_fit(1920, 1080, [0, 0, 960, 1080])
+        tr = [x_ for t, x_ in c.calls if t == "set_clip_transform" and "time" in x_]
+        self.assertAlmostEqual(tr[0]["x"], x)
+        self.assertAlmostEqual(tr[1]["scale"], 1.1 * scale)
+
+
+class LinkedHalves(unittest.TestCase):
+    """overwrite_clip brings the other half of a linked clip; only the planned half may stay."""
+
+    def test_video_keeps_video_and_removes_linked_audio_wherever_it_landed(self):
+        # a locked audio track does not block the linked audio: Premiere redirects it (here to A7), so the
+        # builder removes the other half by clip id, never by track
+        c = MockClient()
+        n = builder(c).only([{"clipId": "v1", "trackType": "video", "trackIndex": 0},
+                             {"clipId": "a7", "trackType": "audio", "trackIndex": 6}], "video", "v1")
+        self.assertEqual(n, 1)
+        self.assertEqual(c.calls, [("unlink_clip", {"clipId": "v1"}),
+                                   ("remove_clip", {"clipId": "a7", "includeLinked": False})])
+
+    def test_audio_keeps_audio_and_removes_linked_video(self):
+        c = MockClient()
+        n = builder(c).only([{"clipId": "a1", "trackType": "audio", "trackIndex": 0},
+                             {"clipId": "v9", "trackType": "video", "trackIndex": 9}], "audio", "a1")
+        self.assertEqual(n, 1)
+        self.assertEqual(c.calls[-1], ("remove_clip", {"clipId": "v9", "includeLinked": False}))
+
+    def test_unlinked_media_is_left_alone(self):
+        c = MockClient()
+        self.assertEqual(builder(c).only([{"clipId": "p", "trackType": "video", "trackIndex": 1}], "video", "p"), 0)
+        self.assertEqual(c.calls, [])
+
+
+class MockClient:
+    """In-process stand-in for premiere_client.Client: records calls, answers what the builder reads."""
+
+    def __init__(self, dims="1920 x 1080 (1.0)"):
+        self.calls, self.dims = [], dims
+
+    def call_json(self, tool, **kw):
+        self.calls.append((tool, kw))
+        if tool == "find_project_items":
+            return [{"name": kw["query"], "nodeId": "n-" + kw["query"], "type": "clip"}]
+        if tool == "get_project_item_info":
+            return {"Video Info": self.dims}
+        return {}
+
+
+def builder(client, **args):
+    a = argparse.Namespace(gfx_bin="03 Graphics", stills_bin="Stills", media_root=None, plan="plan.json",
+                           limiter_ceiling=-2.5, **args)
+    return nb.Builder(client, {"size": [1920, 1080]}, FPS, [], [], a)
+
+
 class Build(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="fe-nb-"))
@@ -118,6 +305,8 @@ class Build(unittest.TestCase):
              "native_keyframes": [{"prop": "opacity", "t_seq": 0.5, "value": 0, "ease": "ease"},
                                   {"prop": "opacity", "t_seq": 1.0, "value": 100}]}]}))
         self.pkg = pkg_dir / "spec.json"
+        for name in ("title_plate.mov", "title_type.mov"):
+            (pkg_dir / name).write_bytes(b"")
         self.plan = self.tmp / "plan.json"
         self.plan.write_text(json.dumps({
             "size": [1920, 1080], "fps": 30,
@@ -164,7 +353,8 @@ class Build(unittest.TestCase):
         info = self.calls("get_project_item_info")
         self.assertEqual(len(info), 1)
         # Lumetri by index, never by name
-        props = [c["arguments"]["property"] for c in self.calls("set_effect_property")]
+        props = [c["arguments"]["property"] for c in self.calls("set_effect_property")
+                 if c["arguments"]["effect"] == "Lumetri Color"]
         self.assertEqual(sorted(props), [16, 20])
         # picture locked during audio placement and unlocked after
         locks = [c["arguments"]["locked"] for c in self.calls("set_track_locked")]
@@ -172,6 +362,129 @@ class Build(unittest.TestCase):
         names = [c["arguments"]["name"] for c in self.calls("rename_track")]
         self.assertIn("GFX 1", names)
         self.assertIn("SECONDARY", names)
+
+    def test_portrait_photo_is_fitted_with_premieres_dimensions(self):
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        scale = nb.cover_fit(3024, 4032, [960, 0, 960, 1080])[0]        # the fake reports 3024 x 4032 (EXIF)
+        scales = {c["arguments"]["scale"] for c in self.calls("set_clip_transform") if "scale" in c["arguments"]}
+        self.assertIn(scale, scales)
+        self.assertNotIn(nb.cover_fit(4032, 3024, [960, 0, 960, 1080])[0], scales)
+
+    def test_every_audio_clip_gets_a_normalised_safety_limiter(self):
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        lim = [c["arguments"] for c in self.calls("set_effect_property") if c["arguments"]["effect"] == "Hard Limiter"]
+        self.assertEqual(sorted((x["property"], x["value"]) for x in lim), [(1, 0.975), (1, 0.975), (7, 1), (7, 1)])
+        report = json.loads((self.tmp / "build_Test_v01.json").read_text())
+        self.assertEqual((report["limiter_ceiling_db"], report["limited_audio_clips"]), (-2.5, 2))
+
+    def test_limiter_ceiling_option_and_no_limiter(self):
+        rc, out, err = self.build("--limiter-ceiling", "-1")
+        self.assertEqual(rc, 0, out + err)
+        vals = {c["arguments"]["value"] for c in self.calls("set_effect_property")
+                if c["arguments"]["effect"] == "Hard Limiter" and c["arguments"]["property"] == 1}
+        self.assertEqual(vals, {0.99})
+        self.log.unlink()
+        rc, out, err = self.build("--no-limiter", "--name", "Test v02")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual([c for c in self.calls("apply_effect") if c["arguments"]["effectName"] == "Hard Limiter"], [])
+
+    def test_a_limiter_ceiling_above_0_db_is_a_usage_error(self):
+        rc, out, err = self.build("--limiter-ceiling", "3")
+        self.assertEqual(rc, 1, out + err)
+        self.assertFalse(self.log.exists())
+
+    def test_package_photo_replaces_the_plan_item_at_its_box(self):
+        plan = json.loads(self.plan.read_text())
+        plan["video"][2].update(id="ph1", sourceIn=30, sourceOut=32)
+        self.plan.write_text(json.dumps(plan))
+        spec = json.loads(self.pkg.read_text())
+        spec.update(id="G-01", photos=[{"plan_video": "ph1", "file": "photos/ph1.png", "box_xywh_px": [1000, 100, 600, 800],
+                                        "native_keyframes": [{"prop": "rotation", "t_seq": 1, "value": -3}]}])
+        self.pkg.write_text(json.dumps(spec))
+        (self.pkg.parent / "photos").mkdir()
+        (self.pkg.parent / "photos" / "ph1.png").write_bytes(b"")
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        imp = [c["arguments"] for c in self.calls("import_media") if c["arguments"]["filePaths"][0].endswith("ph1.png")]
+        self.assertEqual(imp[0]["targetBinPath"], "03 Graphics/G-01 photos")
+        bins = [c["arguments"] for c in self.calls("create_bin")]
+        self.assertIn({"name": "G-01 photos", "parentBinPath": "03 Graphics"}, bins)
+        self.assertEqual(len(bins), len({b["name"] for b in bins}))       # an existing bin is never created again
+        tr = [c["arguments"] for c in self.calls("set_clip_transform")]
+        self.assertIn(1300, [t.get("x") for t in tr])
+        self.assertIn(-3, [t.get("rotation") for t in tr])
+        self.assertEqual(self.calls("get_project_item_info"), [])          # no cover-fit: the PNG is box-sized
+        ov = [c["arguments"] for c in self.calls("overwrite_clip") if c["arguments"]["time"] == 1.0]
+        self.assertEqual((ov[0]["sourceIn"], ov[0]["sourceOut"]), (0.0, 2.0))   # a still starts at 0
+
+    def test_package_photo_for_an_unknown_plan_item_stops(self):
+        spec = json.loads(self.pkg.read_text())
+        spec["photos"] = [{"plan_video": "nope", "file": "x.png", "box_xywh_px": [0, 0, 10, 10]}]
+        self.pkg.write_text(json.dumps(spec))
+        rc, out, err = self.build()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("do not exist", err)
+
+    def test_missing_layer_file_stops_before_premiere(self):
+        (self.pkg.parent / "title_type.mov").unlink()
+        rc, out, err = self.build()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("layer file missing", err)
+        self.assertFalse(self.log.exists())
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not installed")
+    def test_freeze_at_places_a_still_of_that_frame(self):
+        media = self.tmp / "media"
+        media.mkdir()
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=30:duration=2",
+                        str(media / "B002.mov")], check=True)
+        plan = json.loads(self.plan.read_text())
+        plan["video"][1]["freeze_at"] = 1.0
+        self.plan.write_text(json.dumps(plan))
+        rc, out, err = self.build("--media-root", str(media))
+        self.assertEqual(rc, 0, out + err)
+        stills = list((self.tmp / "stills").glob("B002_*_f1.000.png"))
+        self.assertEqual(len(stills), 1)
+        still = stills[0].resolve()
+        self.assertGreater(still.stat().st_size, 0)
+        imp = [c["arguments"] for c in self.calls("import_media")]
+        self.assertIn({"filePaths": [str(still)], "targetBinPath": "02 Photos/Stills"}, imp)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not installed")
+    def test_freeze_at_past_the_end_stops_before_premiere(self):
+        media = self.tmp / "media"
+        media.mkdir()
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=30:duration=1",
+                        str(media / "B002.mov")], check=True)
+        plan = json.loads(self.plan.read_text())
+        plan["video"][1]["freeze_at"] = 30.0
+        self.plan.write_text(json.dumps(plan))
+        rc, out, err = self.build("--media-root", str(media))
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("no frame extracted", err)
+        self.assertFalse(self.log.exists())
+
+    def test_freeze_at_without_its_source_stops_before_premiere(self):
+        plan = json.loads(self.plan.read_text())
+        plan["video"][1]["freeze_at"] = 1.0
+        self.plan.write_text(json.dumps(plan))
+        rc, out, err = self.build("--media-root", str(self.tmp / "nowhere"))
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("needs the source file", err)
+        self.assertFalse(self.log.exists())
+
+    def test_track_names_and_markers_are_normalised(self):
+        plan = json.loads(self.plan.read_text())
+        plan["track_names"] = {"secondary": "LIVE 2 / CROWD"}
+        plan["markers"] = [{"t": 4, "name": "chapter 2", "type": "beat"}]
+        self.plan.write_text(json.dumps(plan))
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("LIVE 2 - CROWD", [c["arguments"]["name"] for c in self.calls("rename_track")])
+        self.assertEqual(self.calls("add_markers")[0]["arguments"]["markers"],
+                         [{"time": 4, "name": "chapter 2", "type": "comment"}])
 
     def test_readback_catches_a_misplaced_clip(self):
         rc, out, err = self.build(FAKE_SHIFT="B002.mov")
