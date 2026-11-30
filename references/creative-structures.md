@@ -11,7 +11,7 @@ A short film organised by a count that the picture itself performs. A film about
 **Grammar.**
 - Each count is **one musical cell** (a bar or a phrase of the cue) and **one bigger composition** than the last: a full-frame single, then two panels, three, four. The audience learns the rule in the first two cells and anticipates the rest.
 - Panels enter on the cell's beats (a reveal per beat), then the full composition **holds** long enough to read (about 0.8 s at least after the last panel arrives).
-- The word or numeral of the count can appear in the negative space, small and late; the picture is already counting.
+- Numbers are optional; the picture is already counting. When the count is shown, follow `motion-design.md`, "Panel-synchronised counting reveals": one number per panel landing on that panel's first frame, at the seams toward the centre, only on the first appearance of each configuration. `count_structure`'s per-section `cards` suit a single word or numeral per section, placed small in the negative space; per-panel numbers come from that recipe (`count_reveal.py` is planned in `docs/roadmap.md`), timed from the returned `sections`.
 - One panel carries the sound. The others are muted; the music carries the cell.
 - **Looping:** in a Reel, the last count can cut back to the first single on a matching beat, so the loop restarts the count. Use it only when the return reads as the count starting again, not as a repeat.
 - The count can grow more than once (count, rest, count again bigger) but never shrinks by accident. A shrinking count reads as a mistake unless it is the ending's point (e.g. back to one, the person alone).

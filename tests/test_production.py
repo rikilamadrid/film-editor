@@ -679,6 +679,12 @@ def layouts_count_structure_grows_and_lands_on_cues():
         except ValueError:
             continue
         raise AssertionError(f"accepted {bad}")
+    with tempfile.TemporaryDirectory() as t:                # the CLI writes the same items and sections
+        t = Path(t)
+        (t / "spec.json").write_text(json.dumps({"size": [1080, 1920], "groups": groups, "cues": cues}))
+        rc, out = run(SCRIPTS / "layouts.py", "count", t / "spec.json", "--out", t / "items.json")
+        got = json.loads((t / "items.json").read_text())
+        assert rc == 0 and "count 4: 7.20s +2.40s" in out and [s["count"] for s in got["sections"]] == [1, 2, 3, 4], out
     same = L.diptych("A", "B", 2); same["stack"][1]["track"] = same["stack"][0]["track"]
     assert any("share a video track" in p for p in L.check(same["stack"], 1920, 1080, asp))
 
