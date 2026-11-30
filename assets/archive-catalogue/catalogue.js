@@ -9,7 +9,7 @@ const complete = films.filter(f=>['approved','published'].includes(f.status)).le
 for (const [value,label] of [[films.length,'Original films'],[unique('year').filter(y=>y!=='Unknown year').length,'Years collected'],[Math.round(films.reduce((s,f)=>s+(f.duration||0),0)/60),'Minutes preserved'],[complete,'New editions approved']]) {const stat=node('div',undefined,'stat');stat.append(node('strong',value),node('span',label));$('stats').append(stat);}
 $('count').textContent=films.length?String(films.length):'';
 $('progress').textContent=films.length?`${complete} of ${films.length} originals have an approved or published edition`: 'Awaiting your first import';
-$('archive-note').textContent=`${archive.archives} ZIPs recorded · ${archive.duplicates} duplicates · ${archive.unresolved} unresolved assets`;
+$('archive-note').textContent=`${archive.archives} ZIPs recorded · ${archive.duplicates} duplicates · ${archive.unresolved} unresolved assets${archive.batch_notice?" · "+archive.batch_notice:""}`;
 for (const [id,key] of [['year','year'],['category','categories'],['quality','quality'],['status','status']]) for(const value of unique(key)){const option=node('option',value);option.value=value;$(id).append(option);}
 const collections=[];
 for(const category of unique('categories')) collections.push({name:category,key:'category',value:category,count:films.filter(f=>f.categories.includes(category)).length});

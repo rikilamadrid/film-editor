@@ -44,9 +44,41 @@ Film Editor is not a language model, a video generator or a replacement for Prem
 | People and action | Who is on screen per used window (attributes, never recognition), the director's protected corrections, subject QA for a cut, whole-shot framing and subject-aware reframes, moments found from cheers and laughter, action montages, eyeline and cutaway search | Verified in two personal productions; optional local VLM and macOS detectors |
 | Plan-built cuts | Editorial intent to FCP XML (diptychs and triptychs, J-led sound, delayed picture, peak cap per shot), source ranges validated against the media, render checked shot by shot | Verified in Premiere 26.3 (`edit_build.py`, `render_match.py`) |
 | Published films | Takeout ZIP import, standalone visual library, optional URL discovery and authorised acquisition, source recovery, measured assessment, three-mode plans, labelled previews and Premiere packages | Local import/catalogue tested with synthetic fixtures; URL/remaster evidence below; live Premiere remaster application pending |
+| Film Vault | External-volume registration, copy-first archive/restore, checksum verification, offline dependency reports, incremental Takeout and unified catalogue | Local tools; synthetic test evidence and production-specific migration reports; Premiere reopening separate |
 | Delivery | Export presets, `verify_export.py` QA, publication package (default YouTube thumbnail and Instagram cover on real frames of the finished film, titles, rights note) | Verified (export QA); publication package documented |
 
 Each Premiere technique's exact status is in [`references/capability-matrix.md`](references/capability-matrix.md). Features in development are listed in the [roadmap](docs/roadmap.md), not here.
+
+## Film Vault — archive, restore and browse
+
+Keep completed productions on a configured external drive while preserving their editable project, footage,
+creative assets, final films and production records. Film Editor verifies the mounted volume UUID and its vault
+marker, copies first, then verifies paths, counts, sizes and SHA-256 checksums. A disconnected drive fails safely;
+it never creates a replacement vault folder on your internal disk. **Archive, verify and restore never delete anything**; local reclamation is a separate, token-confirmed step that moves only re-verified identical files to the Trash.
+
+From the installed skill directory:
+
+```sh
+python3 scripts/vault.py register "/Volumes/Archive Drive"
+python3 scripts/vault.py archive "/path/Completed Film" --destination "01 - Film Library/Travel/Completed Film"
+python3 scripts/vault.py verify "01 - Film Library/Travel/Completed Film"
+python3 scripts/vault.py restore "01 - Film Library/Travel/Completed Film" --destination "/path/Working Copy"
+python3 scripts/vault_catalogue.py
+```
+
+Configuration stays in `FILM_EDITOR_HOME/vault.json` (default `~/.film-editor/vault.json`), outside this repository.
+Archives keep a checksum manifest beside a `data/` directory containing the original relative structure. Restore
+makes another verified copy; relinking and actual reopening in Premiere are separate checks. Internal relative
+symlinks can be preserved without following them; external harness links require explicit, recorded exclusions.
+
+The unified local catalogue brings archived productions and historical films together. Incremental Takeout scans
+observe completed ZIPs across batches, exclude browser partials, and keep the export incomplete until every expected
+part is imported. See the [Film Vault guide](docs/film-vault.md) for download safety, portable references, dependency
+checks and cleanup approval.
+
+Try “Archive this completed film to Film Vault”, “Show me all my travel films”, or “Restore this archived film so I
+can create another cut”. The vault is archival storage, **not an independent backup**. Local removal needs your
+explicit approval after the verified migration report; logical file bytes do not predict exact APFS space recovery.
 
 ## YouTube Archive & Creative Remastering
 
