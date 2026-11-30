@@ -29,6 +29,21 @@ class BatchTests(unittest.TestCase):
             partial.unlink(); p.write_bytes(b'changed')
             self.assertFalse(B.observe(root, [inbox], 26, clock=63)['files'][0]['ready'])
 
+    def test_observe_records_expected_parts_in_existing_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve(); inbox = root / 'inbox'; inbox.mkdir()
+            (inbox / 'takeout-fixture-001.zip').write_bytes(b'not inspected')
+            manifest = root / '.film-editor/archive/manifest.json'
+            V.write_json(manifest, {'schema_version': 1, 'films': [{'id': 'kept'}]})
+            B.observe(root, [inbox], 3, clock=0)
+            doc = json.loads(manifest.read_text())
+            self.assertIs(doc['archive_complete'], False)
+            self.assertEqual(doc['expected_takeout_parts'], 3)
+            self.assertEqual(doc['films'], [{'id': 'kept'}])
+            mtime = manifest.stat().st_mtime_ns
+            B.observe(root, [inbox], 3, clock=1)
+            self.assertEqual(manifest.stat().st_mtime_ns, mtime)
+
     def test_mixed_exports_blocked(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

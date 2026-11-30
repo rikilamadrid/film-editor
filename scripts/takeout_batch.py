@@ -58,6 +58,15 @@ def observe(project, sources, expected, clock=None):
              'missing_parts': sorted(set(range(1, expected + 1)) - set(numbers)),
              'complete': set(imported) == set(range(1, expected + 1))}
     T.atomic_json(state_path, state)
+    if manifest_path.exists():
+        # Re-read under the importer's lock so a concurrent ingest checkpoint is never lost.
+        with (manifest_path.parent / '.import.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            current = json.loads(manifest_path.read_text())
+            if (current.get('archive_complete'), current.get('expected_takeout_parts')) != (state['complete'], expected):
+                current['archive_complete'] = state['complete']
+                current['expected_takeout_parts'] = expected
+                T.atomic_json(manifest_path, current)
     return state
 
 
