@@ -16,6 +16,7 @@ content is refused rather than replaced. Premiere dependency scans are read-only
 import argparse
 import contextlib
 import datetime as dt
+import errno
 import gzip
 import hashlib
 import json
@@ -36,6 +37,7 @@ import xml.etree.ElementTree as ET
 SCHEMA = 1
 MARKER = '.film-editor-vault.json'
 JOURNAL = 'vault-operations.jsonl'
+STAGING = '.vault-staging'
 PATH_TAGS = {'filepath', 'actualmediafilepath', 'relativepath', 'proxyfilepath', 'pathurl', 'mediafilepath'}
 APFS_CAVEAT = ('Logical bytes are exact for the listed files. Physical recovery on APFS is not guaranteed: clones, '
                'shared extents, hard links, compression and snapshots can keep blocks allocated. Items moved to the '
@@ -438,6 +440,15 @@ class Vault:
         usage = shutil.disk_usage(root)
         return {'status': 'connected', **config, 'free_bytes': usage.free, 'total_bytes': usage.total}
 
+    @staticmethod
+    def refuse_nested(root, folder):
+        """An envelope may not sit inside another envelope (for example in its immutable data/)."""
+        cursor = folder.parent
+        while cursor != root and cursor.is_relative_to(root):
+            if (cursor / 'manifest.json').is_file():
+                raise VaultError(f'destination is inside another archive envelope ({cursor.relative_to(root)}); choose a separate path')
+            cursor = cursor.parent
+
     def archive_path(self, root, relative):
         return safe_under(root, relative)
 
@@ -506,7 +517,7 @@ class Vault:
             folder, doc = self.load_manifest(root, relative)
             return self.verify_files(folder, doc)
 
-    def copy_entries(self, source, destination, entries, directories, symlinks=()):
+    def copy_entries(self, source, destination, entries, directories, symlinks=(), staging=None):
         # Preflight all conflicts before adding any data. Equal bytes are a valid resume.
         for link in symlinks:
             target = self.link_path(destination, link['path'])
@@ -531,6 +542,8 @@ class Vault:
             raise VaultError('insufficient destination space, including safety reserve')
         self.connected()
         destination.mkdir(parents=True, exist_ok=True)
+        stage = Path(staging) if staging else destination.parent
+        stage.mkdir(exist_ok=True)
         for d in directories:
             safe_under(destination, d).mkdir(parents=True, exist_ok=True)
         for e in entries:
@@ -540,7 +553,7 @@ class Vault:
             if target.exists():
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
-            fd, temporary = tempfile.mkstemp(prefix='.vault-copy-', dir=destination.parent)
+            fd, temporary = tempfile.mkstemp(prefix='.vault-copy-', dir=stage)
             try:
                 h = hashlib.sha256()
                 with os.fdopen(fd, 'wb') as out, original.open('rb') as inp:
@@ -582,6 +595,7 @@ class Vault:
                 raise VaultError('source and vault must not overlap')
             original, base, entries, dirs, links, skipped = inventory(source, exclude)
             folder = self.archive_path(root, relative)
+            self.refuse_nested(root, folder)
             manifest = safe_under(folder, 'manifest.json')
             doc = {'schema_version': SCHEMA, 'source_root': str(original), 'source_kind': 'directory' if original.is_dir() else 'file',
                    'entries': entries, 'directories': dirs, 'symlinks': links, 'exclusions': skipped,
@@ -623,21 +637,33 @@ class Vault:
             destination = destination.resolve()
             if destination.is_relative_to(root) or root.is_relative_to(destination):
                 raise VaultError('restore destination and vault must not overlap')
-            self.copy_entries(safe_under(folder, 'data'), destination, doc['entries'], doc.get('directories', []), doc.get('symlinks', []))
+            if STAGING in {PurePosixPath(e['path']).parts[0] for e in doc['entries']}:
+                raise VaultError('archive contains a reserved staging folder name')
+            staging = destination / STAGING  # inside the destination: works at a volume root, same device
+            self.copy_entries(safe_under(folder, 'data'), destination, doc['entries'], doc.get('directories', []),
+                              doc.get('symlinks', []), staging=staging)
+            with contextlib.suppress(OSError):
+                staging.rmdir()  # only when empty; crash leftovers stay visible
             for e in doc['entries']:
                 if sha256(safe_under(destination, e['path'])) != e['sha256']:
                     raise VaultError(f'restored bytes failed verification: {e["path"]}')
             return {'status': 'restored', 'destination': str(destination), 'file_count': doc['file_count'],
                     'total_bytes': doc['total_bytes'], 'vault_copy_retained': True}
 
-    def reclaim_plan(self, source, relative, output, only=()):
-        args = {'source': str(Path(source).expanduser()), 'archive': str(relative), 'output': str(Path(output).expanduser())}
+    @property
+    def keys(self):
+        return self.config_path.parent / 'reclaim-keys'
+
+    def reclaim_plan(self, source, relative, output, only=(), include_project_media=False, project_roots=()):
+        args = {'source': str(Path(source).expanduser()), 'archive': str(relative), 'output': str(Path(output).expanduser()),
+                'include_project_media': bool(include_project_media), 'project_roots': [str(r) for r in project_roots]}
         with self.journal.operation('reclaim-plan', args) as op:
-            op['result'] = _reclaim_plan(self, source, relative, output, only)
+            op['result'] = _reclaim_plan(self, source, relative, output, only, include_project_media, project_roots)
             return op['result']
 
     def reclaim_apply(self, plan_path, confirm, permanent=False, trash_dir=None):
-        args = {'plan': str(Path(plan_path).expanduser()), 'permanent': bool(permanent)}
+        args = {'plan': str(Path(plan_path).expanduser()), 'permanent': bool(permanent),
+                'trash_dir': str(trash_dir) if trash_dir else None}
         with self.journal.operation('reclaim-apply', args,
                                     resume=f'vault.py reclaim-apply "{args["plan"]}" --confirm TOKEN') as op:
             op['result'] = _reclaim_apply(self, plan_path, confirm, permanent, trash_dir, op)
@@ -714,7 +740,8 @@ def relink(project, old_root, new_root, output, vault_root=None):
     The input is never modified and the output must be a new file. Projects inside the vault are
     refused: restore first, then relink the restored working copy.
     """
-    from xml.sax.saxutils import escape, unescape
+    import html
+    from xml.sax.saxutils import escape
     project = Path(project).expanduser()
     if project.is_symlink():
         raise VaultError('relink input must not be a symlink')
@@ -730,7 +757,7 @@ def relink(project, old_root, new_root, output, vault_root=None):
     if not output.parent.is_dir():
         raise VaultError('relink output folder does not exist')
     if vault_root:
-        vault_root = Path(vault_root)
+        vault_root = Path(vault_root).resolve()
         for item in (project, output):
             if item.is_relative_to(vault_root):
                 raise VaultError('relink never reads or writes projects inside the vault; restore a working copy first')
@@ -738,6 +765,8 @@ def relink(project, old_root, new_root, output, vault_root=None):
     new = str(new_root).rstrip('/') or '/'
     if not old.startswith('/') or not new.startswith('/'):
         raise VaultError('--from and --to must be absolute POSIX path prefixes')
+    if vault_root and Path(new).resolve().is_relative_to(Path(vault_root).resolve()):
+        raise VaultError('--to points into the vault; relink a working project to restored local media, never to archived data')
     before = sha256(project)
     raw = project.read_bytes()
     compressed = raw[:2] == b'\x1f\x8b'
@@ -750,7 +779,7 @@ def relink(project, old_root, new_root, output, vault_root=None):
     rewritten, unmatched, relative = {}, {}, {}
 
     def replace(m):
-        stored = unescape(m.group('value'))
+        stored = html.unescape(m.group('value'))  # all XML named and numeric entities
         value = stored.strip()
         field = m.group('local').lower()
         kind, local = _decode_reference(value)
@@ -808,19 +837,52 @@ def relink(project, old_root, new_root, output, vault_root=None):
             'relative': list(relative.values()), 'missing_after_rewrite': [r['new'] for r in missing]}
 
 
-def plan_token(plan):
-    core = {k: plan.get(k) for k in ('vault_id', 'archive', 'source', 'candidates')}
-    return hashlib.sha256(json.dumps(core, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+def plan_token(plan, key):
+    """HMAC over the whole plan (except the token) with a per-plan secret kept in FILM_EDITOR_HOME.
+
+    Detects any edit by someone without access to that private folder; it is not a signature."""
+    import hmac
+    core = {k: v for k, v in plan.items() if k != 'token'}
+    body = json.dumps(core, sort_keys=True, ensure_ascii=False).encode()
+    return hmac.new(key, body, hashlib.sha256).hexdigest()[:20]
 
 
-def default_trash():
+def _device(path):
+    return Path(path).stat().st_dev
+
+
+def mount_of(path):
+    path = Path(path).resolve()
+    while not os.path.ismount(path) and path != path.parent:
+        path = path.parent
+    return path
+
+
+def default_trash(source):
+    """The Trash on the source's own volume: ~/.Trash on the home volume, else <mount>/.Trashes/<uid>."""
+    home = Path.home()
     if sys.platform == 'darwin':
-        return Path.home() / '.Trash'
-    xdg = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share')) / 'Trash/files'
-    return xdg
+        if (home / '.Trash').is_dir() and _device(home / '.Trash') == _device(source):
+            return home / '.Trash'
+        mount = mount_of(source)
+        trashes = mount / '.Trashes'
+        if not trashes.exists():
+            return None  # Finder creates it with special ownership; do not invent it here
+        mine = trashes / str(os.getuid())
+        if not mine.exists():
+            try:
+                mine.mkdir(mode=0o700)
+            except OSError:
+                return None
+        return mine
+    trash = Path(os.environ.get('XDG_DATA_HOME', home / '.local/share')) / 'Trash/files'
+    return trash if trash.is_dir() and _device(trash) == _device(source) else None
 
 
-def _reclaim_plan(vault, source, relative, output, only=()):
+PROJECT_SIDE = re.compile(r'(^|/)(Adobe Premiere Pro Auto-Save|Auto-Save)(/|$)|\.prproj$', re.I)
+
+
+def _reclaim_plan(vault, source, relative, output, only=(), include_project_media=False, project_roots=()):
     source = Path(source).expanduser()
     if source.is_symlink():
         raise VaultError('reclaim source must not be a symlink')
@@ -832,20 +894,26 @@ def _reclaim_plan(vault, source, relative, output, only=()):
         raise VaultError('plan output already exists; choose a new filename')
     output = output.resolve()
     prefixes = [str(safe_relative(o)) for o in only]
+    roots = [source] + [Path(r).expanduser().resolve(strict=True) for r in project_roots]
     with vault.locked() as root:
         _, config = vault.connected()
         if source.is_relative_to(root) or root.is_relative_to(source) or output.is_relative_to(root):
             raise VaultError('reclaim source and plan must be outside the vault')
+        if any(r.is_relative_to(root) for r in roots[1:]):
+            raise VaultError('project roots to scan must be outside the vault')
         folder, doc = vault.load_manifest(root, relative)
         if doc.get('status') != 'verified':
             raise VaultError('archive is not verified; no reclaim plan is possible')
         data = safe_under(folder, 'data')
         entries = {e['path']: e for e in doc['entries']}
-        references = {}
-        for item in dependencies(source)['projects']:
-            for d in item['dependencies']:
-                if d.get('resolved_path'):
-                    references.setdefault(d['resolved_path'], set()).add(str(Path(item['project']).relative_to(source)))
+        references, scanned = {}, []
+        for scan in roots:
+            report = dependencies(scan)
+            for item in report['projects']:
+                scanned.append(item['project'])
+                for d in item['dependencies']:
+                    if d.get('resolved_path'):
+                        references.setdefault(d['resolved_path'], set()).add(item['project'])
         candidates, excluded = [], []
         for folder_name, dirs, files in os.walk(source, followlinks=False, onerror=walk_error):
             for d in list(dirs):
@@ -857,6 +925,9 @@ def _reclaim_plan(vault, source, relative, output, only=()):
                 rel = str(p.relative_to(source))
                 if prefixes and not any(rel == x or rel.startswith(x + '/') for x in prefixes):
                     continue
+                if name.startswith('._'):
+                    excluded.append({'path': rel, 'reason': 'AppleDouble metadata file (._*), not reclaimed'})
+                    continue
                 if p.is_symlink() or not p.is_file():
                     excluded.append({'path': rel, 'reason': 'not a regular file'})
                     continue
@@ -864,13 +935,19 @@ def _reclaim_plan(vault, source, relative, output, only=()):
                 if entry is None:
                     excluded.append({'path': rel, 'reason': 'not in the verified archive manifest'})
                     continue
+                refs = sorted(references.get(str(p), ()))
+                project_file = bool(PROJECT_SIDE.search(rel))
+                if (refs or project_file) and not include_project_media:
+                    excluded.append({'path': rel, 'reason': 'Premiere project or auto-save' if project_file else
+                                     'referenced by a Premiere project (use --include-project-media)', 'referenced_by': refs})
+                    continue
                 st = p.stat()
                 if st.st_size != entry['size']:
                     excluded.append({'path': rel, 'reason': 'changed since archiving (size differs)'})
                     continue
                 checksum = sha256(p)
                 after = p.stat()
-                if (st.st_ino, st.st_size, st.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns):
+                if (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
                     excluded.append({'path': rel, 'reason': 'changed while hashing'})
                     continue
                 if checksum != entry['sha256']:
@@ -882,34 +959,51 @@ def _reclaim_plan(vault, source, relative, output, only=()):
                     excluded.append({'path': rel, 'reason': 'vault copy missing or not byte-identical'})
                     continue
                 candidates.append({'path': rel, 'size': st.st_size, 'sha256': checksum, 'mtime_ns': st.st_mtime_ns,
-                                   'inode': st.st_ino, 'device': st.st_dev, 'hard_links': st.st_nlink,
-                                   'vault_path': str(copy.relative_to(root)),
-                                   'premiere_project': p.suffix.lower() == '.prproj',
-                                   'prproj_referenced_by': sorted(references.get(str(p), ()))})
+                                   'ctime_ns': st.st_ctime_ns, 'inode': st.st_ino, 'device': st.st_dev,
+                                   'hard_links': st.st_nlink, 'vault_path': str(copy.relative_to(root)),
+                                   'premiere_project': project_file, 'prproj_referenced_by': refs})
         candidates.sort(key=lambda c: c['path'])
-        plan = {'schema_version': SCHEMA, 'kind': 'film-vault-reclaim-plan', 'created_at': now(),
-                'vault_id': config['vault_id'], 'volume_uuid': config['volume_uuid'], 'archive': str(relative),
-                'archive_verified_at': doc.get('verified_at'), 'source': str(source),
+        linked = [c for c in candidates if c['hard_links'] > 1]
+        plan = {'schema_version': SCHEMA, 'kind': 'film-vault-reclaim-plan', 'plan_id': str(uuid.uuid4()),
+                'created_at': now(), 'vault_id': config['vault_id'], 'volume_uuid': config['volume_uuid'],
+                'archive': str(relative), 'archive_verified_at': doc.get('verified_at'), 'source': str(source),
                 'source_matches_archive_source': str(source) == doc.get('source_root'), 'only': prefixes,
+                'include_project_media': bool(include_project_media),
+                'reference_scan': {'roots': [str(r) for r in roots], 'projects_scanned': len(scanned),
+                                   'note': 'Only .prproj files under these roots were scanned for references.'},
                 'candidates': candidates, 'excluded': excluded, 'file_count': len(candidates),
                 'logical_bytes': sum(c['size'] for c in candidates),
+                'hard_linked_count': len(linked), 'hard_linked_bytes': sum(c['size'] for c in linked),
                 'prproj_referenced_count': sum(bool(c['prproj_referenced_by']) for c in candidates),
                 'apfs_caveat': APFS_CAVEAT,
                 'note': 'Proposal only. Nothing was removed. Applying needs the director\'s explicit approval and the token.'}
-        plan['token'] = plan_token(plan)
+        key = os.urandom(32)
+        vault.keys.mkdir(mode=0o700, parents=True, exist_ok=True)
+        key_file = vault.keys / f'{plan["plan_id"]}.key'
+        fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'wb') as out:
+            out.write(key)
+        plan['token'] = plan_token(plan, key)
         write_json(output, plan, exclusive=True)
     return {'status': 'planned', 'plan': str(output), 'token': plan['token'], 'file_count': plan['file_count'],
-            'logical_bytes': plan['logical_bytes'], 'excluded_count': len(excluded),
-            'prproj_referenced_count': plan['prproj_referenced_count'], 'apfs_caveat': APFS_CAVEAT,
-            'apply_with': f'vault.py reclaim-apply "{output}" --confirm {plan["token"]}'}
+            'logical_bytes': plan['logical_bytes'], 'hard_linked_count': plan['hard_linked_count'],
+            'excluded_count': len(excluded), 'prproj_referenced_count': plan['prproj_referenced_count'],
+            'apfs_caveat': APFS_CAVEAT, 'apply_with': f'vault.py reclaim-apply "{output}" --confirm {plan["token"]}'}
+
+
+def _signature(st):
+    return (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_dev)
 
 
 def _reclaim_apply(vault, plan_path, confirm, permanent, trash_dir, op):
     plan = read_json(Path(plan_path).expanduser())
-    if plan.get('kind') != 'film-vault-reclaim-plan' or plan.get('schema_version') != SCHEMA:
-        raise VaultError('not a Film Vault reclaim plan')
-    if plan_token(plan) != plan.get('token'):
-        raise VaultError('plan was edited after it was generated; create a new plan')
+    if plan.get('kind') != 'film-vault-reclaim-plan' or plan.get('schema_version') != SCHEMA or not plan.get('plan_id'):
+        raise VaultError('not a current Film Vault reclaim plan; generate a new plan')
+    key_file = vault.keys / f'{safe_relative(plan["plan_id"]).name}.key'
+    if not key_file.is_file():
+        raise VaultError('this plan was not generated with this configuration (key missing); generate a new plan')
+    if plan_token(plan, key_file.read_bytes()) != plan.get('token'):
+        raise VaultError('plan was edited after it was generated; generate a new plan')
     if confirm != plan['token']:
         raise VaultError('confirmation token does not match this plan; nothing removed')
     source = Path(plan['source'])
@@ -917,10 +1011,14 @@ def _reclaim_apply(vault, plan_path, confirm, permanent, trash_dir, op):
         raise VaultError('plan source is missing or a symlink')
     bucket = None
     if not permanent:
-        trash = Path(trash_dir) if trash_dir else default_trash()
-        if not trash.is_dir() or trash.is_symlink() or trash.stat().st_dev != source.stat().st_dev:
-            raise VaultError('cannot move files to a Trash on the same volume as the source; nothing removed. '
-                             'Rerun with --permanent only if permanent deletion is approved.')
+        trash = Path(trash_dir).expanduser() if trash_dir else default_trash(source)
+        if trash is None or not trash.is_dir() or trash.is_symlink():
+            raise VaultError('no Trash folder found on the source volume; nothing removed. '
+                             'Pass --trash-dir with a folder on the same volume as the source.')
+        trash = trash.resolve()
+        if _device(trash) != _device(source):
+            raise VaultError('the Trash folder is on a different volume from the source; nothing removed. '
+                             'Pass --trash-dir with a folder on the same volume.')
         bucket = trash / f'Film Vault reclaim {plan["token"]}'
     results = {'trashed': 0, 'removed': 0, 'skipped': 0, 'already_done': 0}
     removed_bytes = 0
@@ -940,45 +1038,73 @@ def _reclaim_apply(vault, plan_path, confirm, permanent, trash_dir, op):
             p = safe_under(source, c['path'])
             record = {'path': c['path'], 'size': c['size'], 'sha256': c['sha256']}
             parked = safe_under(bucket, c['path']) if bucket else None
-            if not p.exists() and not p.is_symlink():
-                done = parked is not None and parked.is_file() and sha256(parked) == c['sha256']
-                results['already_done' if done else 'skipped'] += 1
-                op['action'](action='already_trashed' if done else 'skipped', reason=None if done else 'file missing', **record)
-                continue
-            reason = None
-            st = p.lstat()
-            entry = entries.get(c['path'])
-            if p.is_symlink() or not p.is_file():
-                reason = 'no longer a regular file'
-            elif (st.st_size, st.st_mtime_ns, st.st_ino, st.st_dev) != (c['size'], c['mtime_ns'], c['inode'], c['device']):
-                reason = 'changed since the plan'
-            elif not entry or entry['sha256'] != c['sha256'] or entry['size'] != c['size']:
-                reason = 'archive manifest no longer matches the plan'
-            elif sha256(p) != c['sha256']:
-                reason = 'local checksum changed'
-            else:
-                vault.connected()
-                copy = safe_under(data, c['path'])
-                if not copy.is_file() or copy.stat().st_size != c['size'] or sha256(copy) != c['sha256']:
-                    reason = 'vault copy failed re-verification'
-            if reason:
+
+            def skip(reason):
                 results['skipped'] += 1
                 op['action'](action='skipped', reason=reason, **record)
+
+            if not p.exists() and not p.is_symlink():
+                done = parked is not None and parked.is_file() and sha256(parked) == c['sha256']
+                if done:
+                    results['already_done'] += 1
+                    op['action'](action='already_trashed', **record)
+                else:
+                    skip('file missing')
                 continue
-            vault.connected()  # immediately before removal
-            if permanent:
-                os.unlink(p)
-                results['removed'] += 1
-                op['action'](action='removed', **record)
-            else:
-                if parked.exists() or parked.is_symlink():
-                    results['skipped'] += 1
-                    op['action'](action='skipped', reason='Trash destination already exists', **record)
+            st = p.lstat()
+            entry = entries.get(c['path'])
+            planned = (c['size'], c['mtime_ns'], c.get('ctime_ns', st.st_ctime_ns), c['inode'], c['device'])
+            if p.is_symlink() or not p.is_file():
+                skip('no longer a regular file')
+                continue
+            if _signature(st) != planned:
+                skip('changed since the plan')
+                continue
+            if not entry or entry['sha256'] != c['sha256'] or entry['size'] != c['size']:
+                skip('archive manifest no longer matches the plan')
+                continue
+            # The slow vault hash comes first; the local hash and stat come last, right before removal.
+            vault.connected()
+            copy = safe_under(data, c['path'])
+            if not copy.is_file() or copy.stat().st_size != c['size'] or sha256(copy) != c['sha256']:
+                skip('vault copy failed re-verification')
+                continue
+            before = p.lstat()
+            if _signature(before) != planned or sha256(p) != c['sha256'] or _signature(p.lstat()) != _signature(before):
+                skip('local file changed during verification')
+                continue
+            vault.connected()
+            try:
+                if permanent:
+                    quarantine = p.with_name(f'.vault-reclaim-{plan["token"]}-{p.name}')
+                    os.link(p, quarantine)  # exclusive; fails rather than replacing anything
+                    os.unlink(p)
+                    q = quarantine.lstat()
+                    if (q.st_size, q.st_mtime_ns, q.st_ino) != (before.st_size, before.st_mtime_ns, before.st_ino):
+                        os.link(quarantine, p)
+                        os.unlink(quarantine)
+                        skip('local file changed at removal; restored in place')
+                        continue
+                    os.unlink(quarantine)
+                    results['removed'] += 1
+                    op['action'](action='removed', **record)
+                else:
+                    parked.parent.mkdir(parents=True, exist_ok=True)
+                    if _device(parked.parent) != st.st_dev:
+                        skip('file is on a different device from the Trash (nested mount); left in place')
+                        continue
+                    os.link(p, parked)  # exclusive: never replaces an item already in the Trash
+                    os.unlink(p)
+                    results['trashed'] += 1
+                    op['action'](action='trashed', trash_path=str(parked), **record)
+            except FileExistsError:
+                skip('Trash or quarantine destination already exists')
+                continue
+            except OSError as e:
+                if e.errno == errno.EXDEV:
+                    skip('cross-device move refused (nested mount); left in place')
                     continue
-                parked.parent.mkdir(parents=True, exist_ok=True)
-                os.rename(p, parked)  # same device: a move, never a copy-and-delete
-                results['trashed'] += 1
-                op['action'](action='trashed', trash_path=str(parked), **record)
+                raise
             removed_bytes += c['size']
         free_after = shutil.disk_usage(source).free
     return {'status': 'applied', 'plan': str(plan_path), **results, 'logical_bytes_moved_or_removed': removed_bytes,
@@ -1010,9 +1136,14 @@ def main(argv=None):
         if cmd == 'reclaim-plan':
             c.add_argument('--archive', required=True, help='verified envelope, vault-relative')
             c.add_argument('--only', action='append', default=[], help='limit to a source-relative folder or file')
+            c.add_argument('--include-project-media', action='store_true',
+                           help='also list .prproj files, auto-saves and media referenced by scanned projects')
+            c.add_argument('--project-root', action='append', default=[],
+                           help='extra folder whose .prproj files are scanned for references (repeatable)')
         if cmd == 'reclaim-apply':
             c.add_argument('--confirm', required=True, help='token printed by reclaim-plan')
             c.add_argument('--permanent', action='store_true', help='delete instead of moving to the Trash')
+            c.add_argument('--trash-dir', type=Path, help='Trash folder on the source volume (default: that volume\'s Trash)')
         if cmd == 'ops':
             c.add_argument('--all', action='store_true', help='include finished operations')
     args = p.parse_args(argv)
@@ -1042,9 +1173,10 @@ def main(argv=None):
             if args.report:
                 write_json(args.report.expanduser(), result, exclusive=True)
         elif args.command == 'reclaim-plan':
-            result = vault.reclaim_plan(args.source, args.archive, args.output, args.only)
+            result = vault.reclaim_plan(args.source, args.archive, args.output, args.only,
+                                        args.include_project_media, args.project_root)
         elif args.command == 'reclaim-apply':
-            result = vault.reclaim_apply(args.source, args.confirm, args.permanent)
+            result = vault.reclaim_apply(args.source, args.confirm, args.permanent, args.trash_dir)
         elif args.command == 'ops':
             pending = vault.journal.unfinished(args.all)
             result = {'journal': str(vault.journal.path), 'unfinished': len([o for o in pending if o['state'] != 'finished']),

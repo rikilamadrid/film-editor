@@ -6,6 +6,7 @@ import contextlib
 import gzip
 import importlib.util
 import io
+import os
 import json
 from pathlib import Path
 import plistlib
@@ -404,6 +405,8 @@ class VaultTests(unittest.TestCase):
         clip = self.source / 'footage/clip.mov'
         clip.parent.mkdir()
         clip.write_bytes(b'camera original')
+        (self.source / 'footage/loose.mov').write_bytes(b'unreferenced take')
+        (self.source / 'footage/._loose.mov').write_bytes(b'appledouble')
         project = self.source / 'nested/edit.prproj'
         project.write_bytes(gzip.compress(f'<P><FilePath>{clip}</FilePath></P>'.encode()))
         self.vault.archive(self.source, 'reclaim')
@@ -413,42 +416,68 @@ class VaultTests(unittest.TestCase):
         trash.mkdir()
         return clip, trash
 
-    def test_reclaim_plan_lists_only_identical_files_and_changes_nothing(self):
+    def plan(self, name='plan.json', **kw):
+        path = self.root / name
+        return path, self.vault.reclaim_plan(self.source, 'reclaim', path, **kw)['token']
+
+    def test_reclaim_plan_lists_only_identical_unreferenced_files_and_changes_nothing(self):
         clip, _ = self.reclaim_fixture()
-        plan_path = self.root / 'plan.json'
-        result = self.vault.reclaim_plan(self.source, 'reclaim', plan_path)
+        plan_path, confirm_code = self.plan()
         plan = json.loads(plan_path.read_text())
-        self.assertEqual(sorted(c['path'] for c in plan['candidates']), ['footage/clip.mov', 'nested/edit.prproj'])
+        self.assertEqual([c['path'] for c in plan['candidates']], ['footage/loose.mov'])
         reasons = {e['path']: e['reason'] for e in plan['excluded']}
         self.assertIn('checksum differs', reasons['original.bin'])
         self.assertIn('not in the verified archive', reasons['new-notes.txt'])
-        self.assertEqual(plan['logical_bytes'], sum(c['size'] for c in plan['candidates']))
+        self.assertIn('referenced by a Premiere project', reasons['footage/clip.mov'])
+        self.assertIn('Premiere project', reasons['nested/edit.prproj'])
+        self.assertIn('AppleDouble', reasons['footage/._loose.mov'])
+        self.assertEqual(plan['logical_bytes'], len(b'unreferenced take'))
         self.assertIn('APFS', plan['apfs_caveat'])
-        referenced = {c['path']: c['prproj_referenced_by'] for c in plan['candidates']}
-        self.assertEqual(referenced['footage/clip.mov'], ['nested/edit.prproj'])
-        self.assertEqual(result['token'], plan['token'])
         self.assertTrue(clip.exists())
         with self.assertRaisesRegex(V.VaultError, 'already exists'):
-            self.vault.reclaim_plan(self.source, 'reclaim', plan_path)
-        only = self.vault.reclaim_plan(self.source, 'reclaim', self.root / 'only.json', only=['footage'])
-        self.assertEqual(only['file_count'], 1)
+            self.plan()
+        everything = json.loads(self.plan('all.json', include_project_media=True)[0].read_text())
+        refs = {c['path']: c['prproj_referenced_by'] for c in everything['candidates']}
+        self.assertEqual(refs['footage/clip.mov'], [str(self.source / 'nested/edit.prproj')])
+        self.assertIn('nested/edit.prproj', refs)
+        self.assertEqual(self.vault.reclaim_plan(self.source, 'reclaim', self.root / 'only.json', only=['nested'],
+                                                 include_project_media=True)['file_count'], 1)
 
-    def test_reclaim_apply_requires_token_reverifies_and_moves_to_trash(self):
-        clip, trash = self.reclaim_fixture()
-        plan_path = self.root / 'plan.json'
-        confirm_code = self.vault.reclaim_plan(self.source, 'reclaim', plan_path)['token']
+    def test_reclaim_plan_scans_extra_project_roots_for_references(self):
+        self.reclaim_fixture()
+        later = self.root / 'Later Production'
+        later.mkdir()
+        loose = self.source / 'footage/loose.mov'
+        (later / 'reuse.prproj').write_bytes(f'<P><FilePath>{loose}</FilePath></P>'.encode())
+        plan_path, _ = self.plan(project_roots=[later])
+        plan = json.loads(plan_path.read_text())
+        self.assertEqual(plan['candidates'], [])
+        self.assertEqual(plan['reference_scan']['projects_scanned'], 2)
+
+    def test_reclaim_token_is_keyed_and_plan_edits_are_refused(self):
+        self.reclaim_fixture()
+        plan_path, confirm_code = self.plan()
         with self.assertRaisesRegex(V.VaultError, 'token'):
-            self.vault.reclaim_apply(plan_path, 'wrong', trash_dir=trash)
+            self.vault.reclaim_apply(plan_path, 'wrong', trash_dir=self.root / 'Trash')
         edited = json.loads(plan_path.read_text())
         edited['candidates'].append(dict(edited['candidates'][0], path='original.bin'))
+        key = b'guess'
+        edited['token'] = V.plan_token(edited, key)  # recomputing without the private key does not help
         tampered = self.root / 'tampered.json'
         tampered.write_text(json.dumps(edited))
         with self.assertRaisesRegex(V.VaultError, 'edited'):
-            self.vault.reclaim_apply(tampered, confirm_code, trash_dir=trash)
-        # The project changes after planning: it is skipped, the clip is moved to the Trash.
+            self.vault.reclaim_apply(tampered, edited['token'], trash_dir=self.root / 'Trash')
+        other = V.Vault(self.root / 'other-home/vault.json', inspector=self.vault.inspector)
+        with self.assertRaisesRegex(V.VaultError, 'key missing'):
+            other.reclaim_apply(plan_path, confirm_code, trash_dir=self.root / 'Trash')
+        self.assertTrue((self.source / 'footage/loose.mov').exists())
+
+    def test_reclaim_apply_reverifies_and_moves_to_trash(self):
+        clip, trash = self.reclaim_fixture()
+        plan_path, confirm_code = self.plan(include_project_media=True)
         (self.source / 'nested/edit.prproj').write_bytes(b'saved again')
         result = self.vault.reclaim_apply(plan_path, confirm_code, trash_dir=trash)
-        self.assertEqual((result['trashed'], result['skipped']), (1, 1))
+        self.assertEqual((result['trashed'], result['skipped']), (2, 1))
         self.assertFalse(clip.exists())
         parked = trash / f'Film Vault reclaim {confirm_code}/footage/clip.mov'
         self.assertEqual(parked.read_bytes(), b'camera original')
@@ -457,29 +486,112 @@ class VaultTests(unittest.TestCase):
         actions = [e for e in self.journal_events() if e['event'] == 'action']
         self.assertEqual({a['action'] for a in actions}, {'trashed', 'skipped'})
         again = self.vault.reclaim_apply(plan_path, confirm_code, trash_dir=trash)
-        self.assertEqual(again['already_done'], 1)
+        self.assertEqual(again['already_done'], 2)
 
     def test_reclaim_apply_skips_when_vault_copy_no_longer_matches(self):
-        clip, trash = self.reclaim_fixture()
-        plan_path = self.root / 'plan.json'
-        confirm_code = self.vault.reclaim_plan(self.source, 'reclaim', plan_path)['token']
-        (self.disk / 'reclaim/data/footage/clip.mov').write_bytes(b'damaged vault')
+        _, trash = self.reclaim_fixture()
+        plan_path, confirm_code = self.plan()
+        (self.disk / 'reclaim/data/footage/loose.mov').write_bytes(b'damaged vault')
         result = self.vault.reclaim_apply(plan_path, confirm_code, trash_dir=trash)
-        self.assertEqual(result['trashed'], 1)  # only the unchanged project
-        self.assertTrue(clip.exists())
+        self.assertEqual((result['trashed'], result['skipped']), (0, 1))
+        self.assertTrue((self.source / 'footage/loose.mov').exists())
 
-    def test_reclaim_apply_refuses_without_same_volume_trash_unless_permanent(self):
-        clip, _ = self.reclaim_fixture()
-        plan_path = self.root / 'plan.json'
-        confirm_code = self.vault.reclaim_plan(self.source, 'reclaim', plan_path)['token']
-        with self.assertRaisesRegex(V.VaultError, 'permanent'):
+    def test_reclaim_apply_detects_a_write_during_verification(self):
+        _, trash = self.reclaim_fixture()
+        plan_path, confirm_code = self.plan()
+        loose = self.source / 'footage/loose.mov'
+        real = V.sha256
+        def racing(path):
+            digest = real(path)
+            if Path(path) == loose:
+                loose.write_bytes(b'NEW UNARCHIVED WORK')  # in place, after the local hash
+            return digest
+        with patch.object(V, 'sha256', racing):
+            result = self.vault.reclaim_apply(plan_path, confirm_code, permanent=True)
+        self.assertEqual((result['removed'], result['skipped']), (0, 1))
+        self.assertEqual(loose.read_bytes(), b'NEW UNARCHIVED WORK')
+
+    def test_reclaim_apply_trash_location_and_cross_device_handling(self):
+        _, trash = self.reclaim_fixture()
+        plan_path, confirm_code = self.plan()
+        with self.assertRaisesRegex(V.VaultError, 'trash-dir') as caught:
             self.vault.reclaim_apply(plan_path, confirm_code, trash_dir=self.root / 'no-trash')
-        self.assertTrue(clip.exists())
-        result = self.vault.reclaim_apply(plan_path, confirm_code, permanent=True)
-        self.assertEqual(result['removed'], 2)
-        self.assertFalse(clip.exists())
-        self.assertTrue((self.disk / 'reclaim/data/footage/clip.mov').is_file())
+        self.assertNotIn('--permanent', str(caught.exception))
+        # A Trash reached through a symlinked ancestor is resolved first.
+        alias = self.root / 'alias'
+        alias.symlink_to(self.root)
+        real_link = V.os.link
+        def exdev(a, b):
+            raise OSError(V.errno.EXDEV, 'Invalid cross-device link')
+        with patch.object(V.os, 'link', exdev):
+            result = self.vault.reclaim_apply(plan_path, confirm_code, trash_dir=alias / 'Trash')
+        self.assertEqual((result['trashed'], result['skipped']), (0, 1))
+        self.assertTrue((self.source / 'footage/loose.mov').exists())
+        result = self.vault.reclaim_apply(plan_path, confirm_code, trash_dir=alias / 'Trash')
+        self.assertEqual(result['trashed'], 1)
 
+    def test_default_trash_uses_the_source_volume(self):
+        mount = self.root / 'External'
+        (mount / '.Trashes').mkdir(parents=True)
+        source = mount / 'Film'
+        source.mkdir()
+        devices = {str(self.root / 'home/.Trash'): 1}
+        (self.root / 'home/.Trash').mkdir(parents=True)
+        with patch.object(V.sys, 'platform', 'darwin'), patch.object(V.Path, 'home', return_value=self.root / 'home'), \
+                patch.object(V, '_device', side_effect=lambda p: devices.get(str(p), 2)), \
+                patch.object(V.os.path, 'ismount', side_effect=lambda p: Path(p) == mount):
+            trash = V.default_trash(source)
+        self.assertEqual(trash, mount / '.Trashes' / str(os.getuid()))
+        self.assertEqual(trash.stat().st_mode & 0o777, 0o700)
+
+    def test_reclaim_apply_permanent_only_when_requested(self):
+        _, _ = self.reclaim_fixture()
+        plan_path, confirm_code = self.plan()
+        result = self.vault.reclaim_apply(plan_path, confirm_code, permanent=True)
+        self.assertEqual(result['removed'], 1)
+        self.assertFalse((self.source / 'footage/loose.mov').exists())
+        self.assertEqual(list((self.source / 'footage').glob('.vault-reclaim-*')), [])
+        self.assertTrue((self.disk / 'reclaim/data/footage/loose.mov').is_file())
+
+    # ------------------------------------------------------------ QA regressions
+    def test_archive_inside_another_envelope_is_refused(self):
+        self.vault.archive(self.source, 'films/one')
+        other = self.root / 'other'
+        other.mkdir()
+        (other / 'x').write_bytes(b'x')
+        with self.assertRaisesRegex(V.VaultError, 'inside another archive'):
+            self.vault.archive(other, 'films/one/data/nested')
+        with self.assertRaisesRegex(V.VaultError, 'nonempty'):
+            self.vault.archive(other, 'films')
+        self.assertEqual(self.vault.verify('films/one')['status'], 'verified')
+
+    def test_relink_decodes_entities_and_refuses_vault_targets(self):
+        project = self.root / 'entities.prproj'
+        project.write_text('<?xml version="1.0"?><P><FilePath>/old/Rick&apos;s clip.mov</FilePath>'
+                           '<FilePath>/old/A &amp; B.mov</FilePath><FilePath>/old/caf&#233;.mov</FilePath></P>')
+        out = self.root / 'entities-relinked.prproj'
+        result = V.relink(project, '/old', '/new', out)
+        import xml.etree.ElementTree as ET
+        self.assertEqual([e.text for e in ET.parse(out).iter('FilePath')],
+                         ["/new/Rick's clip.mov", '/new/A & B.mov', '/new/café.mov'])
+        self.assertEqual(result['rewritten'][0]['new'], "/new/Rick's clip.mov")
+        with self.assertRaisesRegex(V.VaultError, 'points into the vault'):
+            self.vault.relink(project, '/old', str(self.disk / 'films'), self.root / 'into-vault.prproj')
+        self.assertFalse((self.root / 'into-vault.prproj').exists())
+
+    def test_restore_stages_inside_destination(self):
+        self.vault.archive(self.source, 'staged')
+        dest = self.root / 'staged-restore'
+        seen = []
+        real = V.tempfile.mkstemp
+        def spy(*a, **k):
+            seen.append(Path(k['dir']))
+            return real(*a, **k)
+        with patch.object(V.tempfile, 'mkstemp', side_effect=spy):
+            self.vault.restore('staged', dest)
+        self.assertTrue(all(d == dest / V.STAGING for d in seen if d.name == V.STAGING or d == dest.parent))
+        self.assertNotIn(dest.parent, seen)
+        self.assertFalse((dest / V.STAGING).exists())
 
 if __name__ == '__main__':
     unittest.main()
