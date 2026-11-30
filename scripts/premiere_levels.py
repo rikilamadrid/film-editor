@@ -7,7 +7,7 @@ Verified on Premiere 26.3 (production measurements):
   0.17783 and the value carries 15 dB of headroom: dB = 20*log10(value) + 15.
 - Hard Limiter 'Maximum Amplitude' is normalised and linear in dB: 1.0 = 0 dB, 0.0 = -100 dB, so
   dB = (value - 1) * 100. 0.975 = -2.5 dB; 0.85 = -15 dB (a production mistake that crushed LRA 5.7 -> 2.0).
-- Hard Limiter 'Limit True Peak' is property index 7; set it to 1.
+- Hard Limiter 'Maximum Amplitude' is property index 1 and 'Limit True Peak' index 7; set the latter to 1.
 
   premiere_levels.py level 3.0          dB -> clip Level value (and back with --reverse)
   premiere_levels.py limiter -2.5       dB -> Maximum Amplitude value (and back with --reverse)
@@ -19,6 +19,7 @@ LEVEL_HEADROOM_DB = 15.0
 LEVEL_UNITY = 10 ** (-LEVEL_HEADROOM_DB / 20)          # 0.177827..., the Level value of 0 dB
 LIMITER_FLOOR_DB = -100.0
 LIMIT_TRUE_PEAK_INDEX = 7
+MAX_AMPLITUDE_INDEX = 1                               # Hard Limiter 'Maximum Amplitude' (26.3)
 
 
 def db_to_level(db):

@@ -4,6 +4,8 @@
     python3 tests/test_native_build.py
 """
 import argparse
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -112,6 +114,19 @@ class Orientation(unittest.TestCase):
         for r in (0, 180, -180, None):
             self.assertEqual(nb.oriented_size(1920, 1080, rotation=r), (1920.0, 1080.0), r)
 
+    def test_builder_notes_a_plan_size_that_disagrees_with_premiere(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            builder(MockClient(dims="3024 x 4032 (1.0)")).transform(
+                {"kind": "photo", "src": "p.jpg", "t0": 0, "t1": 1, "box": [0, 0, 100, 100], "src_size": [4032, 3024]}, "c")
+        self.assertIn("differs from Premiere's", buf.getvalue())
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            builder(MockClient(dims="3024 x 4032 (1.0)")).transform(
+                {"kind": "photo", "src": "p.jpg", "t0": 0, "t1": 1, "box": [0, 0, 100, 100], "src_size": [4032, 3024],
+                 "exif_orientation": 6}, "c")
+        self.assertNotIn("differs", buf.getvalue())
+
     def test_portrait_cover_fit_differs_from_the_stored_landscape_size(self):
         box = [960, 0, 960, 1080]
         portrait = nb.cover_fit(*nb.oriented_size(4032, 3024, exif_orientation=6), box)
@@ -208,6 +223,17 @@ class Normalisation(unittest.TestCase):
         self.assertAlmostEqual(pos[1]["x"], x + 20)
         sc = [k["scale"] for k in tr if "time" in k and "scale" in k]
         self.assertAlmostEqual(sc[1], 55 * scale / 50)
+
+
+    def test_motion_of_a_boxed_item_without_plan_position_is_relative_to_the_box(self):
+        c = MockClient(dims="1920 x 1080 (1.0)")
+        builder(c).transform({"kind": "photo", "src": "B002.mov", "t0": 0, "t1": 2, "box": [0, 0, 960, 1080],
+                              "motion": [{"prop": "position", "keys": [{"t": 0, "v": [480, 540]}]},
+                                         {"prop": "scale", "keys": [{"t": 1, "v": 110}]}]}, "c1")
+        scale, crop, x, y = nb.cover_fit(1920, 1080, [0, 0, 960, 1080])
+        tr = [x_ for t, x_ in c.calls if t == "set_clip_transform" and "time" in x_]
+        self.assertAlmostEqual(tr[0]["x"], x)
+        self.assertAlmostEqual(tr[1]["scale"], 1.1 * scale)
 
 
 class LinkedHalves(unittest.TestCase):
@@ -371,7 +397,7 @@ class Build(unittest.TestCase):
 
     def test_package_photo_replaces_the_plan_item_at_its_box(self):
         plan = json.loads(self.plan.read_text())
-        plan["video"][2]["id"] = "ph1"
+        plan["video"][2].update(id="ph1", sourceIn=30, sourceOut=32)
         self.plan.write_text(json.dumps(plan))
         spec = json.loads(self.pkg.read_text())
         spec.update(id="G-01", photos=[{"plan_video": "ph1", "file": "photos/ph1.png", "box_xywh_px": [1000, 100, 600, 800],
@@ -390,6 +416,8 @@ class Build(unittest.TestCase):
         self.assertIn(1300, [t.get("x") for t in tr])
         self.assertIn(-3, [t.get("rotation") for t in tr])
         self.assertEqual(self.calls("get_project_item_info"), [])          # no cover-fit: the PNG is box-sized
+        ov = [c["arguments"] for c in self.calls("overwrite_clip") if c["arguments"]["time"] == 1.0]
+        self.assertEqual((ov[0]["sourceIn"], ov[0]["sourceOut"]), (0.0, 2.0))   # a still starts at 0
 
     def test_package_photo_for_an_unknown_plan_item_stops(self):
         spec = json.loads(self.pkg.read_text())
@@ -417,10 +445,35 @@ class Build(unittest.TestCase):
         self.plan.write_text(json.dumps(plan))
         rc, out, err = self.build("--media-root", str(media))
         self.assertEqual(rc, 0, out + err)
-        still = (self.tmp / "stills" / "B002_f1.000.png").resolve()
-        self.assertTrue(still.is_file())
+        stills = list((self.tmp / "stills").glob("B002_*_f1.000.png"))
+        self.assertEqual(len(stills), 1)
+        still = stills[0].resolve()
+        self.assertGreater(still.stat().st_size, 0)
         imp = [c["arguments"] for c in self.calls("import_media")]
         self.assertIn({"filePaths": [str(still)], "targetBinPath": "02 Photos/Stills"}, imp)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not installed")
+    def test_freeze_at_past_the_end_stops_before_premiere(self):
+        media = self.tmp / "media"
+        media.mkdir()
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=30:duration=1",
+                        str(media / "B002.mov")], check=True)
+        plan = json.loads(self.plan.read_text())
+        plan["video"][1]["freeze_at"] = 30.0
+        self.plan.write_text(json.dumps(plan))
+        rc, out, err = self.build("--media-root", str(media))
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("no frame extracted", err)
+        self.assertFalse(self.log.exists())
+
+    def test_freeze_at_without_its_source_stops_before_premiere(self):
+        plan = json.loads(self.plan.read_text())
+        plan["video"][1]["freeze_at"] = 1.0
+        self.plan.write_text(json.dumps(plan))
+        rc, out, err = self.build("--media-root", str(self.tmp / "nowhere"))
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("needs the source file", err)
+        self.assertFalse(self.log.exists())
 
     def test_track_names_and_markers_are_normalised(self):
         plan = json.loads(self.plan.read_text())

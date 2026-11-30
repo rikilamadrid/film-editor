@@ -32,6 +32,7 @@ configured, 4 Premiere timeout, 5 server/panel failure, 6 built but the readback
 project check failed.
 """
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -240,7 +241,7 @@ def load_plan(plan_path, pkgs, fps=None, project=None, gfx_bin="03 Graphics"):
             # the package PNG is the treated photo at its box size: 100 %, no crop, no look, its own keyframes
             v = dict(v, kind="photo", src=ph["src"], path=ph["path"], bin=ph["bin"], x=ph["x"], y=ph["y"], scale=100,
                      box=None, crop=None, cropLR=0, cropTB=0, look=None, lumetri=None, motion=[], slide=None,
-                     keyframes=ph["keyframes"], freeze_at=None)
+                     keyframes=ph["keyframes"], freeze_at=None, sourceIn=0, sourceOut=None)
         elif v.get("freeze_at") is not None:
             v["still"] = True                         # extracted at build time (the connector has no frame hold)
         vids.append(v)
@@ -260,6 +261,36 @@ def load_plan(plan_path, pkgs, fps=None, project=None, gfx_bin="03 Graphics"):
         if it["t1"] <= it["t0"]:
             raise BuildError(f"{it.get('src')}: t1 {it['t1']} is not after t0 {it['t0']}")
     return plan, fps, vids, auds
+
+
+def extract_stills(vids, plan_path, media_root=None, stills_bin="02 Photos/Stills"):
+    """Before any Premiere call: every freeze_at clip becomes a PNG of that exact source frame (the connector has
+    no frame hold), kept in `stills/` next to the plan. A missing source, a failed extraction or a frame past the
+    end stops the build here, before anything is created."""
+    out_dir = Path(plan_path).resolve().parent / "stills"
+    root = Path(media_root) if media_root else Path(plan_path).resolve().parent
+    for k, v in enumerate(vids):
+        if not v.get("still"):
+            continue
+        src = Path(v["path"]) if v.get("path") else root / v["src"]
+        if not src.is_file():
+            raise BuildError(f"{v['src']}: freeze_at needs the source file (plan `path` or --media-root); {src} not found")
+        at = float(v["freeze_at"])
+        tag = hashlib.sha1(str(src.resolve()).encode()).hexdigest()[:8]   # same stem, other folder: another still
+        png = out_dir / f"{src.stem}_{tag}_f{at:.3f}.png"
+        if not png.is_file() or png.stat().st_size == 0:
+            out_dir.mkdir(exist_ok=True)
+            tmp = png.with_name(png.stem + ".part.png")
+            r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{at:.3f}", "-i", str(src), "-frames:v", "1",
+                                str(tmp)], capture_output=True, text=True)
+            if r.returncode != 0 or not tmp.is_file() or tmp.stat().st_size == 0:
+                tmp.unlink(missing_ok=True)
+                raise BuildError(f"{v['src']}: no frame extracted at freeze_at {at} (past the end?) "
+                                 f"{r.stderr.strip()[-200:]}")
+            os.replace(tmp, png)                       # never leave a truncated still to be reused
+        vids[k] = dict(v, kind="photo", src=png.name, path=str(png), bin=stills_bin, sourceIn=0, sourceOut=None,
+                       still=False)
+    return vids
 
 
 def layout(vids, auds, fps):
@@ -349,7 +380,13 @@ class Builder:
             if sub in self.bins:
                 continue
             leaf = parts[k - 1]
-            if not [h for h in self.call("find_project_items", query=leaf, type="bin") if h.get("name") == leaf]:
+            hits = [h for h in self.call("find_project_items", query=leaf, type="bin") if h.get("name") == leaf]
+            with_path = [h for h in hits if any(key in h for key in ("path", "binPath", "treePath"))]
+            if with_path:      # path-aware answer: only the bin at this path counts
+                hits = [h for h in with_path if any(str(h.get(key, "")).strip("/") == sub
+                                                    for key in ("path", "binPath", "treePath"))]
+            # without paths in the answer a same-named bin elsewhere counts as this one (never a duplicate bin)
+            if not hits:
                 try:
                     self.call("create_bin", name=leaf, parentBinPath="/".join(parts[:k - 1]))
                 except prc.ClientError as e:
@@ -391,19 +428,6 @@ class Builder:
                 self.call("remove_clip", clipId=oc, includeLinked=False)
         return len(other)
 
-    def still(self, v):
-        """A clip with freeze_at becomes a PNG of that exact source frame (Premiere's frame hold is not exposed)."""
-        src = Path(v["path"]) if v.get("path") else Path(self.a.media_root or Path(self.a.plan).resolve().parent) / v["src"]
-        if not src.is_file():
-            raise BuildError(f"{v['src']}: freeze_at needs the source file (plan `path` or --media-root); {src} not found")
-        out_dir = Path(self.a.plan).resolve().parent / "stills"
-        out_dir.mkdir(exist_ok=True)
-        png = out_dir / f"{Path(v['src']).stem}_f{float(v['freeze_at']):.3f}.png"
-        if not png.exists():
-            subprocess.run(["ffmpeg", "-v", "error", "-n", "-ss", f"{float(v['freeze_at']):.3f}", "-i", str(src),
-                            "-frames:v", "1", str(png)], check=True)
-        return dict(v, kind="photo", src=png.name, path=str(png), bin=self.a.stills_bin, sourceIn=0, sourceOut=None)
-
     def keyframes(self, v):
         """Package keyframes plus plan motion[], re-based from the plan's position and scale to the placed ones
         (cover-fit moves the centre and changes the scale)."""
@@ -421,9 +445,23 @@ class Builder:
         return kfs
 
     def transform(self, v, cid):
-        v = dict(v, plan_xy=(v.get("x"), v.get("y")) if "x" in v else (None, None), plan_scale=v.get("scale"))
+        # motion[] keys are in plan coordinates: relative to the plan's x/y and scale, or, for a boxed item
+        # without them, to the box centre and 100 %
+        box = v.get("box")
+        if "x" in v:
+            plan_xy = (v["x"], v["y"])
+        elif box:
+            plan_xy = (box[0] + box[2] / 2, box[1] + box[3] / 2)
+        else:
+            plan_xy = (None, None)
+        v = dict(v, plan_xy=plan_xy, plan_scale=v.get("scale") or (100 if box else None))
         if v.get("box") and v["kind"] != "mov":
             sw, sh = self.source_dims(self.node(v["src"], v.get("path")))
+            if v.get("src_size"):     # the plan's (ffprobe) size, oriented, must agree with Premiere's
+                ow, oh = oriented_size(*v["src_size"], v.get("rotation", 0), v.get("exif_orientation", 1))
+                if (round(ow), round(oh)) != (round(sw), round(sh)):
+                    print(f"NOTE: {v['src']}: the plan's oriented size {ow:g} x {oh:g} differs from Premiere's "
+                          f"{sw:g} x {sh:g}; fitting with Premiere's")
             scale, crop, x, y = cover_fit(sw, sh, v["box"], tuple(v.get("crop_anchor", (0.5, 0.5))))
             if v.get("slide"):
                 sl = v["slide"]
@@ -512,8 +550,6 @@ class Builder:
                         print(f"NOTE: rename_track: {e}")
         placed, removed, limited = [], 0, 0
         for i, v in enumerate(self.vids):
-            if v.get("still"):
-                v = self.still(v)
             dur = v["t1"] - v["t0"]
             sin = float(v.get("sourceIn") or 0.0)
             sout = v.get("sourceOut") if v["kind"] in ("clip", "mov") and v.get("sourceOut") else sin + dur
@@ -546,7 +582,7 @@ class Builder:
                 if a.limiter_ceiling is not None:
                     # safety ceiling only; Maximum Amplitude is normalised (1.0 = 0 dB, linear in dB to 0 = -100 dB)
                     self.call("apply_effect", clipId=cid, effectName="Hard Limiter")
-                    self.call("set_effect_property", clipId=cid, effect="Hard Limiter", property=1,
+                    self.call("set_effect_property", clipId=cid, effect="Hard Limiter", property=levels.MAX_AMPLITUDE_INDEX,
                               value=round(levels.db_to_limiter(a.limiter_ceiling), 4))
                     self.call("set_effect_property", clipId=cid, effect="Hard Limiter",
                               property=levels.LIMIT_TRUE_PEAK_INDEX, value=1)
@@ -609,6 +645,7 @@ def main(argv=None):
             raise BuildError("a live build needs --project and --expect-project")
         if not a.assume_lease:
             check_lease(a.project)
+        vids = extract_stills(vids, a.plan, a.media_root, a.stills_bin)
         log = Path(a.plan).resolve().parent / f"build_{a.name.replace(' ', '_')}.calls.jsonl"
         with prc.open_client(a.project, a.timeout, log=log) as client:
             connected, text = client.status(wait=15)

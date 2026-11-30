@@ -210,15 +210,17 @@ class Startup(Base):
         self.assertIn(f"{len(DENIED)}/{len(DENIED)} denied tools refused", out)
         self.assertIn("project     : Sandbox.prproj", out)
         self.assertTrue(set(DENIED).isdisjoint(self.sent_tools()))
-        # outside a Claude Code or Codex session no lease can be taken: never READY
-        if "startup     : READY" not in out:
-            self.assertEqual(rc, 2, out + err)
-            self.assertIn("NOT READY", out)
+        # the refusal line comes before the lease step, and without an authorised harness no lease is taken
+        self.assertLess(out.index("denied tools refused"), out.index("-- 3. exclusive Premiere lease"))
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("NOT READY", out)
+        self.assertFalse((self.home / "premiere-lease.json").exists())
 
     def test_a_denied_tool_the_server_offers_is_still_refused(self):
         rc, out, err = self.startup(FAKE_EXPOSE="save_project_as")
-        self.assertIn("refused", out)
+        self.assertIn(f"{len(DENIED)}/{len(DENIED)} denied tools refused", out)
         self.assertNotIn("save_project_as", self.sent_tools())
+        self.assertNotEqual(rc, 0, out + err)
 
 
 class StartupLease(unittest.TestCase):

@@ -349,11 +349,14 @@ Lessons they encode, verified on Premiere 26.3 in production:
   it is not the loudness step, and a value read as dB (0.85 for "−15") crushes the mix. The report records it.
 - **Package photos and stills.** A package's `photos[]` replaces the named plan item with a PNG already sized to its
   box (placed at 100 % in the box centre, with the package's keyframes; no cover-fit). A plan clip with
-  `freeze_at` becomes a PNG of that source frame (ffmpeg, kept next to the plan in `stills/`), because the connector
-  has no frame hold. Imports go into bins the builder creates when missing.
+  `freeze_at` becomes a PNG of that source frame (ffmpeg, kept next to the plan in `stills/`, extracted before any
+  Premiere call), because the connector has no frame hold. Imports go into bins the builder creates when missing;
+  `find_project_items` does not return bin paths, so a same-named bin elsewhere in the project counts as present
+  (no duplicate bins, but check where the import landed).
 - **Keyframes stay on the clip.** Position, scale, rotation, opacity and the four crops can be keyed (crop keys make
   plate wipes); a key outside the clip is clamped to its first or last frame. Plan `motion[]` keys are written in
-  plan coordinates and re-based after cover-fit (the centre and scale change).
+  plan coordinates (relative to the plan's x/y and scale, or to the box centre and 100 % for a boxed item without
+  them) and re-based after cover-fit (the centre and scale change).
 - **An audit of every call.** The builder writes each connector call and answer to `build_<name>.calls.jsonl` next
   to the plan (`premiere_client.Client(log=...)`).
 - **Two JSON blocks.** Mutations can answer with two text blocks (result, then a change report); the client
