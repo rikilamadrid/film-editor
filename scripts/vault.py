@@ -30,6 +30,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import urllib.parse
 import uuid
 import xml.etree.ElementTree as ET
@@ -730,6 +731,12 @@ def _decode_reference(raw):
     return ('absolute' if raw.startswith('/') else 'relative'), raw
 
 
+def reference_key(path):
+    """Comparison key for project references: macOS volumes are usually case-insensitive and may store
+    either Unicode normalization, so fold both. Over-matching only protects more files from reclamation."""
+    return unicodedata.normalize('NFC', str(path)).casefold()
+
+
 def _under(path, prefix):
     return path == prefix or path.startswith(prefix.rstrip('/') + '/')
 
@@ -913,7 +920,7 @@ def _reclaim_plan(vault, source, relative, output, only=(), include_project_medi
                 scanned.append(item['project'])
                 for d in item['dependencies']:
                     if d.get('resolved_path'):
-                        references.setdefault(d['resolved_path'], set()).add(item['project'])
+                        references.setdefault(reference_key(d['resolved_path']), set()).add(item['project'])
         candidates, excluded = [], []
         for folder_name, dirs, files in os.walk(source, followlinks=False, onerror=walk_error):
             for d in list(dirs):
@@ -935,7 +942,7 @@ def _reclaim_plan(vault, source, relative, output, only=(), include_project_medi
                 if entry is None:
                     excluded.append({'path': rel, 'reason': 'not in the verified archive manifest'})
                     continue
-                refs = sorted(references.get(str(p), ()))
+                refs = sorted(references.get(reference_key(p), ()))
                 project_file = bool(PROJECT_SIDE.search(rel))
                 if (refs or project_file) and not include_project_media:
                     excluded.append({'path': rel, 'reason': 'Premiere project or auto-save' if project_file else

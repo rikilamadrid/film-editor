@@ -454,6 +454,27 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(plan['candidates'], [])
         self.assertEqual(plan['reference_scan']['projects_scanned'], 2)
 
+    def test_reclaim_plan_matches_references_across_case_and_unicode_forms(self):
+        # A project may store a path with different case or Unicode normalization than the
+        # file on a case-insensitive macOS volume; it must still protect that file.
+        import unicodedata
+        self.reclaim_fixture()
+        name = unicodedata.normalize('NFD', 'Café.mov')
+        (self.source / 'footage' / name).write_bytes(b'accented take')
+        self.vault.archive(self.source, 'reclaim-2')
+        stored = unicodedata.normalize('NFC', str(self.source / 'FOOTAGE' / 'LOOSE.MOV'))
+        accented = unicodedata.normalize('NFC', str(self.source / 'footage' / 'Café.mov'))
+        (self.source / 'nested/edit.prproj').write_bytes(
+            f'<P><FilePath>{stored}</FilePath><FilePath>{accented}</FilePath></P>'.encode())
+        path = self.root / 'folded.json'
+        self.vault.reclaim_plan(self.source, 'reclaim-2', path)
+        plan = json.loads(path.read_text())
+        candidates = {unicodedata.normalize('NFC', c['path']) for c in plan['candidates']}
+        self.assertFalse(candidates & {'footage/loose.mov', 'footage/Café.mov'})
+        reasons = {unicodedata.normalize('NFC', e['path']): e['reason'] for e in plan['excluded']}
+        self.assertIn('referenced by a Premiere project', reasons['footage/loose.mov'])
+        self.assertIn('referenced by a Premiere project', reasons['footage/Café.mov'])
+
     def test_reclaim_token_is_keyed_and_plan_edits_are_refused(self):
         self.reclaim_fixture()
         plan_path, confirm_code = self.plan()

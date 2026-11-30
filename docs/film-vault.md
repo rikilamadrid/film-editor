@@ -2,7 +2,8 @@
 
 Film Vault gives your completed productions a permanent external home. It preserves footage, editable projects,
 creative assets, final films and production records, then verifies the copy before any local cleanup decision.
-It does not open Premiere, edit timelines, delete source files or upload your library.
+It does not open Premiere, edit timelines or upload your library, and it removes local files only through the
+separate, token-confirmed reclamation step described below.
 
 ## Requirements and installation
 
@@ -128,7 +129,8 @@ The plan is read-only. It lists only files whose size and SHA-256 match both the
 excludes everything changed, unarchived or symlinked and AppleDouble `._*` files, totals logical bytes (hard-linked
 files are counted but free nothing until every link goes) and prints a confirmation token. By default it also excludes
 `.prproj` files, Premiere auto-saves and any media referenced by a `.prproj` under the source; `--project-root DIR`
-adds other productions to that reference scan, which covers only the roots listed. `--include-project-media` lists
+adds other productions to that reference scan, which covers only the roots listed. References match regardless of
+letter case and Unicode normalization, so a path stored differently on a case-insensitive volume still protects its file. `--include-project-media` lists
 project files and referenced media too. `--only FOLDER` limits the plan.
 
 `reclaim-apply` needs the token. The token is an HMAC of the whole plan with a secret stored in your private
