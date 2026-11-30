@@ -61,8 +61,18 @@ def observe(project, sources, expected, clock=None):
     manifest_path = root / '.film-editor/archive/manifest.json'
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
     archived = {(a.get('path'), a.get('bytes'), a.get('mtime_ns')) for a in manifest.get('archives', []) if a.get('integrity') == 'verified'}
-    imported = sorted(f['part'] for f in found if (f['path'], f['signature'][2], f['signature'][3]) in archived)
-    state = {'schema_version': 1, 'expected_parts': expected, 'batch': batches[0] if batches else None,
+    visible_imported = {f['part'] for f in found if (f['path'], f['signature'][2], f['signature'][3]) in archived}
+    # Parts imported earlier stay imported after their ZIP is moved: read them from the manifest by
+    # part number and batch. A visible ZIP that changed is not counted as imported.
+    batch = batches[0] if batches else previous.get('batch')
+    recorded = set()
+    for a in manifest.get('archives', []):
+        m = PART.fullmatch(Path(str(a.get('name') or a.get('path') or '')).name)
+        if a.get('integrity') == 'verified' and m and (batch is None or m[1] == batch):
+            recorded.add(int(m[2]))
+            batch = batch or m[1]
+    imported = sorted(visible_imported | {n for n in recorded if n not in set(numbers)})
+    state = {'schema_version': 1, 'expected_parts': expected, 'batch': batch,
              'observed_at': stamp, 'files': found, 'ignored_names': ignored, 'active_downloads': active,
              'visible_parts': sorted(numbers), 'imported_parts': imported,
              'missing_parts': sorted(set(range(1, expected + 1)) - set(numbers)),
@@ -114,7 +124,7 @@ def track(root, state, reports=(), manifest=None):
                 new = 'stable' if f['ready'] else 'downloaded_settling'
         else:
             entry['visible'] = False
-            new = 'imported' if entry.get('state') == 'imported' else 'missing'
+            new = 'imported' if entry.get('state') == 'imported' or n in state['imported_parts'] else 'missing'
         if entry.get('state') != new or not entry['history']:
             entry['history'] = (entry.get('history', []) + [{'state': new, 'at': stamp}])[-20:]
         entry['state'] = new
@@ -184,12 +194,13 @@ def run(command, sources, project=None, expected=None, envelope=None, config=Non
                 root = V.safe_under(vroot, envelope)
                 if not root.is_dir():
                     raise V.VaultError(f'vault envelope not found: {envelope}')
+                vault.refuse_nested(vroot, root)
                 _, doc = vault.load_manifest(vroot, envelope)
                 if command == 'import' and doc.get('status') != 'verified':
                     raise V.VaultError('vault envelope is not verified; import only into a verified envelope')
                 return _run(command, sources, root.resolve(strict=True), expected)
     else:
-        journal = journal or V.Journal()
+        journal = journal or V.Journal(Path(config).expanduser().parent / V.JOURNAL if config else None)
 
         def work():
             return _run(command, sources, Path(project).resolve(strict=True), expected)

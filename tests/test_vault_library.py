@@ -132,6 +132,48 @@ class IncrementalTests(unittest.TestCase):
         self.assertEqual(journal.unfinished(), [])
 
 
+    def test_completeness_survives_moving_an_imported_zip(self):
+        z = self.inbox / 'takeout-fx-001.zip'
+        z.write_bytes(b'PK')
+        st = z.stat()
+        manifest = self.project / '.film-editor/archive/manifest.json'
+        V.write_json(manifest, {'schema_version': 1, 'films': [], 'archives': [
+            {'path': str(z), 'name': z.name, 'bytes': st.st_size, 'mtime_ns': st.st_mtime_ns, 'integrity': 'verified'}]})
+        self.assertTrue(B.observe(self.project, [self.inbox], 1, clock=0)['complete'])
+        z.unlink()
+        state = B.observe(self.project, [self.inbox], 1, clock=100)
+        self.assertTrue(state['complete'])
+        self.assertTrue(json.loads(manifest.read_text())['archive_complete'])
+        self.assertTrue(json.loads((self.project / B.TRACKER).read_text())['complete'])
+
+    def test_identity_conflict_applies_nothing_from_that_record(self):
+        film = {'id': 'f1', 'title': 'Trip', 'title_source': 'metadata', 'video_id': 'AAAAAAAAAAA',
+                'description': None, 'published': None, 'original_filename': 'clip.mp4',
+                'source_members': [{'archive_sha256': 'x', 'member': 'Takeout/videos/clip.mp4'}]}
+        manifest = {'films': [film], 'unresolved_assets': []}
+        record = {'source': {'archive_sha256': 'y', 'member': 'Takeout/channel/videos.csv', 'row': 1},
+                  'title': 'Trip', 'video_id': 'BBBBBBBBBBB', 'published': '2019-01-01',
+                  'description': 'A different video', 'categories': [], 'filename': None}
+        unresolved, _ = B.T.reconcile_existing(manifest, [record], set())
+        self.assertEqual((film['description'], film['published'], film['video_id']), (None, None, 'AAAAAAAAAAA'))
+        self.assertEqual(film['metadata_conflicts'][0]['applied'], False)
+        self.assertEqual(unresolved[0]['fields'], ['video_id'])
+        named = dict(record, video_id=None, filename='other.mp4', source=dict(record['source'], row=2))
+        unresolved, _ = B.T.reconcile_existing(manifest, [named], set())
+        self.assertIn('different file', unresolved[0]['reason'])
+        self.assertIsNone(film['description'])
+
+    def test_project_mode_journal_follows_config(self):
+        (self.inbox / 'takeout-fx-001.zip').write_bytes(b'not a zip')
+        config = self.root / 'other-home/vault.json'
+        B.observe(self.project, [self.inbox], 1, clock=0)
+        with patch.object(B.time, 'time', return_value=100):
+            state, code = B.run('import', [self.inbox], self.project, 1, config=config)
+        self.assertEqual(code, 1)
+        failed = V.Journal(config.parent / V.JOURNAL).unfinished()
+        self.assertEqual((failed[0]['operation'], failed[0]['state']), ('takeout-import', 'failed'))
+
+
 class EnvelopeImportTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
@@ -163,6 +205,12 @@ class EnvelopeImportTests(unittest.TestCase):
         self.assertEqual(self.vault.verify(self.rel)['status'], 'verified')  # data/ untouched
         self.assertEqual(len(list((envelope / '00 - Source/takeout').glob('*.mp4'))), 1)
         self.assertTrue((envelope / B.TRACKER).is_file())
+
+    def test_envelope_nested_inside_another_envelope_is_refused(self):
+        nested = '01 - Film Library/YouTube Archive/data/Takeout'
+        with self.assertRaisesRegex(V.VaultError, 'inside another archive'):
+            B.run('scan', [self.inbox], None, 1, envelope=nested, vault=self.vault)
+        self.assertFalse((self.disk / nested / '.film-editor').exists())
 
     def test_envelope_import_fails_closed_when_disconnected(self):
         self.online = False

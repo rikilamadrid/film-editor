@@ -251,6 +251,21 @@ def metadata_for(name, records, all_names):
 def merge_metadata(old, meta, matched, member_name):
     """Fill empty fields from matched metadata; never overwrite. Returns conflicting field names."""
     conflicts = []
+    if old.get('video_id') and meta.get('video_id') and old['video_id'] != meta['video_id']:
+        # A different identity means this metadata may describe another video: apply none of it.
+        detail = {'field': 'video_id', 'existing': old['video_id'], 'incoming': meta['video_id'],
+                  'sources': [r['source'] for r in matched if r.get('video_id') == meta['video_id']], 'applied': False}
+        old.setdefault('metadata_conflicts', [])
+        if detail not in old['metadata_conflicts']:
+            old['metadata_conflicts'].append(detail)
+        if not old.get('title'):
+            old['title'] = PurePosixPath(member_name).stem
+            old['title_source'] = 'filename'
+        for field in ('published', 'description', 'video_id'):
+            old.setdefault(field, None)
+        old.setdefault('url', None)
+        old.setdefault('metadata_sources', [])
+        return ['video_id']
     # A filename is a labelled fallback, not recovered title metadata. Upgrade only the
     # unmodified fallback; a manually edited title must survive even if its label is stale.
     fallback = (old.get('title_source') == 'filename' and old.get('title') ==
@@ -323,6 +338,10 @@ def reconcile_existing(manifest, records, used):
                                    film_ids=sorted(f['id'] for f in films)))
             continue
         film = films[0]
+        names = {film.get('original_filename'), *(PurePosixPath(m['member']).name for m in film.get('source_members', []))} - {None}
+        if r.get('filename') and r['filename'] not in names and PurePosixPath(r['filename']).name not in names:
+            unresolved.append(dict(r['source'], reason='metadata names a different file; not applied', film_id=film['id']))
+            continue
         meta = {k: r.get(k) for k in ('video_id', 'title', 'published', 'description', 'categories')}
         conflicts = merge_metadata(film, meta, [r], film.get('original_filename') or film['source_members'][0]['member'])
         if conflicts:
