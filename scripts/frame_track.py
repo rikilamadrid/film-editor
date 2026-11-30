@@ -17,8 +17,13 @@ asymmetric top/bottom crop) it follows the subject through the WHOLE used window
      fit, the upper body (top 45 %) must be inside instead. Below --min-coverage (0.8) the shot is marked
      "recompose": use a full-frame or paper composition rather than cropping the subject out.
 
+  6. window search (--search): when a shot cannot keep its subject in the crop, scan the whole clip for the window
+     of the same length that keeps it best and, when that beats the current window, suggest its in-point (edit the
+     intent's "at"; check the suggested coverage, which can still be below --min-coverage); detections that cover
+     the whole clip are needed (with --detect they are computed and cached).
+
 Usage:
-  frame_track.py PLAN.json OUT.json --detections DETS.jsonl [--fps 5] [--seeds SEEDS.json] [--min-coverage 0.8]
+  frame_track.py PLAN.json OUT.json --detections DETS.jsonl [--fps 5] [--seeds SEEDS.json] [--min-coverage 0.8] [--search]
   frame_track.py PLAN.json OUT.json --detect [--cache DIR] ...      # macOS: runs vision_dense.swift per shot
 
 DETS.jsonl lines: {"clip": "A", "t": 12.4, "w": 540, "h": 960, "humans": [[x, y, w, h], ...], "faces": [[x, y, w, h, q], ...]}
@@ -227,6 +232,31 @@ def detect(shot, fps, cache):
     return [json.loads(x) for x in open(out)] if out.exists() else []
 
 
+def probe_duration(path):
+    r = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', path],
+                       capture_output=True, text=True)
+    return float(r.stdout.strip() or 0)
+
+
+def search_window(shot, frames, W, H, fps, seed, min_cov, step=0.5):
+    """Best window of the shot's length elsewhere in the clip: the in-point whose crop keeps the subject inside for
+    the largest share of the window (frames without any subject count against it). Returns {at, coverage} or None."""
+    L = shot['src_out'] - shot['src_in']
+    if not frames or L <= 0:
+        return None
+    end = frames[-1]['t']; best = None; t = max(0.0, frames[0]['t'])
+    while t + L <= end + 1e-6:
+        win = [f for f in frames if t - 1e-3 <= f['t'] <= t + L + 1e-3]
+        if len(win) >= 3:
+            r = analyse({**shot, 'src_in': t, 'src_out': t + L}, win, W, H, fps, seed, min_cov)
+            if r and r.get('coverage') is not None:
+                score = r['coverage'] * r['frames'] / len(win)
+                if best is None or score > best['coverage'] + 1e-9:
+                    best = {'at': round(t, 2), 'coverage': round(score, 3)}
+        t += step
+    return best
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('plan'); ap.add_argument('out')
@@ -235,6 +265,11 @@ def main():
     ap.add_argument('--cache', default='.film-editor/vision/dense', help='detection cache for --detect')
     ap.add_argument('--fps', type=float, default=5.0, help='detection rate inside each window (default 5)')
     ap.add_argument('--seeds'); ap.add_argument('--min-coverage', type=float, default=0.8)
+    ap.add_argument('--search', action='store_true',
+                    help='for low/recompose/no-subject shots, scan the whole clip for the window of the same length that '
+                         'keeps the subject in the crop best, and report it as "suggest": {at, coverage} when it '
+                         'beats the current window')
+    ap.add_argument('--step', type=float, default=0.5, help='window step for --search (s)')
     a = ap.parse_args()
     if not (a.detections or a.detect):
         ap.error('give --detections FILE or --detect')
@@ -259,6 +294,16 @@ def main():
         key = f"{s.get('clip')}@{s['rec_in']:.3f}"
         rec = analyse(s, frames, W, H, a.fps, seeds.get(key), a.min_coverage)
         if rec:
+            if a.search and rec['verdict'] != 'ok':
+                if a.detect:
+                    whole = detect({**s, 'src_in': 0.0, 'src_out': probe_duration(s['path'])}, a.fps, a.cache)
+                else:
+                    whole = sorted(dets.get(s.get('clip'), []), key=lambda d: d['t'])
+                best = search_window(s, whole, W, H, a.fps, seeds.get(key), a.min_coverage, a.step)
+                # compare like with like: the window score counts frames without a subject against the window
+                cur = (rec['coverage'] or 0.0) * rec['frames'] / max(1, rec.get('sampled', len(frames)))
+                if best and best['coverage'] > cur + 1e-9:
+                    rec['suggest'] = best
             res[key] = rec
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     json.dump(res, open(a.out, 'w'), indent=1)
@@ -268,7 +313,8 @@ def main():
           f"needs attention {len(low)}")
     for k, v in res.items():
         if v['verdict'] != 'ok':
-            print(f"  {v['verdict'].upper():10} {k}: coverage {v['coverage']} ({v.get('rule', '')})")
+            print(f"  {v['verdict'].upper():10} {k}: coverage {v['coverage']} ({v.get('rule', '')})"
+                  + (f" · try at {v['suggest']['at']} s (coverage {v['suggest']['coverage']})" if v.get('suggest') else ''))
     return 0
 
 

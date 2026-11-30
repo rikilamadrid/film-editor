@@ -16,11 +16,14 @@ INTENT (times in seconds):
 {"name": "Trip YT v001", "size": [1920, 1080], "fps": 30,
  "media": {"A": "/path/clip_a.mov", "B": "/path/clip_b.mov"},      # ids used below (or give "path" per item)
  "paper": "/path/paper_1920x1080.mov",                             # optional background under paper/tile shots
+                                                                   # (a chapter may set its own "paper": a ground per section)
  "master_gain_db": 0, "peak_ceiling_db": -3, "card_track": 3,
  "chapters": [{"name": "Opening",
    "music": {"path": "/path/cue.wav", "gain_db": -8, "src_in": 0, "offset": 0, "tail": 0, "fade_in": 0, "fade_out": 1.2},
    "items": [
      {"card": "/path/title.mov", "len": 3.0, "over": false},       # over: true lays it over the next shot instead
+                                                                   # ("delay": s after that shot starts; "track": N for a
+                                                                   #  second graphics layer, e.g. captions under titles)
      {"clip": "A", "len": 4.0, "mode": "action|broll|hold|dialogue", "frame": "auto|fill|fit|paper",
       "x": 0.5, "at": null, "audio": "auto|sync|bed|mute", "gain": 0, "trim": 0,
       "a_lead": 0.0, "v_delay": 0.0, "crop": [top, bottom], "crop_lr": [left, right], "note": "why"},
@@ -212,11 +215,14 @@ def resolve(intent, data, peaks):
 
     def lay_over(t0):
         for ov in pending_over:
-            cards.append({'path': ov['card'], 'rec_in': t0, 'rec_out': snap(t0 + ov['len']), 'src_in': ov.get('src_in', 0)})
+            d0 = ov.get('delay', 0.0)
+            cards.append({'path': ov['card'], 'rec_in': snap(t0 + d0), 'rec_out': snap(t0 + d0 + ov['len']),
+                          'src_in': ov.get('src_in', 0), 'track': ov.get('track')})
         pending_over.clear()
 
     for ch in intent['chapters']:
         ch_start = t
+        ground = ch.get('paper', intent.get('paper'))      # a chapter may carry its own ground (e.g. per season)
         for it in ch['items']:
             if 'stack' in it:
                 t0, dmax = t, 0
@@ -253,8 +259,8 @@ def resolve(intent, data, peaks):
                                   'audio': audio, 'gain_db': round(gain, 1), 'note': sub.get('note', it.get('note', '')),
                                   'track': sub['track'], 'probe': pr, 'v_delay': sub.get('delay', 0.0), 'a_lead': 0.0,
                                   'crop': crop, 'crop_lr': crop_lr})
-                if intent.get('paper'):
-                    paper.append((t0, snap(t0 + dmax)))
+                if ground:
+                    paper.append((t0, snap(t0 + dmax), ground))
                 lay_over(t0)
                 t = snap(t0 + dmax)
                 continue
@@ -263,7 +269,8 @@ def resolve(intent, data, peaks):
                     pending_over.append(it)
                     continue
                 d = snap(it['len'])
-                cards.append({'path': it['card'], 'rec_in': t, 'rec_out': snap(t + d), 'src_in': it.get('src_in', 0)})
+                cards.append({'path': it['card'], 'rec_in': t, 'rec_out': snap(t + d), 'src_in': it.get('src_in', 0),
+                              'track': it.get('track')})
                 t = snap(t + d)
                 continue
             cid = it.get('clip', it.get('path'))
@@ -294,8 +301,8 @@ def resolve(intent, data, peaks):
                 x = W * it.get('x', 0.5)
             else:
                 scale = fit
-            if frame == 'paper':
-                paper.append((snap(t + it.get('v_delay', 0.0)), snap(t + d)))
+            if frame == 'paper' and ground:
+                paper.append((snap(t + it.get('v_delay', 0.0)), snap(t + d), ground))
             audio = it.get('audio', 'auto')
             if audio == 'auto':
                 talk = any(b > s_in and a < s_out for a, b in data.speech(cid))
@@ -325,11 +332,11 @@ def resolve(intent, data, peaks):
                           'rec_out': snap(ch_start + m.get('offset', 0) + ln), 'gain_db': round(mg, 2),
                           'fade_out': m.get('fade_out', 1.2), 'fade_in': m.get('fade_in', 0.0)})
     merged = []
-    for a, b in paper:
-        if merged and abs(merged[-1][1] - a) < 1e-6:
+    for a, b, g in paper:
+        if merged and abs(merged[-1][1] - a) < 1e-6 and merged[-1][2] == g:
             merged[-1][1] = b
         else:
-            merged.append([a, b])
+            merged.append([a, b, g])
     return {'name': intent['name'], 'size': [W, H], 'fps': fps, 'duration': t, 'card_track': intent.get('card_track', 3),
             'shots': shots, 'cards': cards, 'music': music, 'paper_ranges': merged, 'paper': intent.get('paper'),
             'warnings': warn}
@@ -436,13 +443,15 @@ def xml(plan):
                 f'<value>{lin(val)}</value>{kx}</parameter></effect></filter>')
 
     CT = plan.get('card_track', 3)
-    top = max([CT] + [x['track'] for x in plan['shots']])
+    top = max([CT] + [x['track'] for x in plan['shots']] + [c.get('track') or CT for c in plan['cards']])
     vt = {k: [] for k in range(1, max(4, top + 1))}
     at = {'sync': ([], []), 'music': ([], [])}
-    if plan.get('paper'):
-        for a, b in plan['paper_ranges']:
+    for rng in plan.get('paper_ranges', []):
+        a, b = rng[0], rng[1]
+        g = rng[2] if len(rng) > 2 else plan.get('paper')             # plans written before per-chapter grounds
+        if g:
             vt[1].append((a, f'<clipitem id="{nid("pv")}"><name>paper</name><enabled>TRUE</enabled>'
-                             f'<duration>{f(probe(plan["paper"])["dur"])}</duration>{times(a, b, 0.0)}{file_el(plan["paper"])}'
+                             f'<duration>{f(probe(g)["dur"])}</duration>{times(a, b, 0.0)}{file_el(g)}'
                              f'<sourcetrack><mediatype>video</mediatype><trackindex>1</trackindex></sourcetrack></clipitem>'))
     for s in plan['shots']:
         vid = nid('cv')
@@ -467,7 +476,7 @@ def xml(plan):
                     f'{levels(s["gain_db"], keys, ain, asrc)}{link}</clipitem>')
     for c in plan['cards']:
         pr = probe(c['path'])
-        vt[CT].append((c['rec_in'], f'<clipitem id="{nid("tv")}"><name>{escape(os.path.basename(c["path"]))}</name><enabled>TRUE</enabled>'
+        vt[c.get('track') or CT].append((c['rec_in'], f'<clipitem id="{nid("tv")}"><name>{escape(os.path.basename(c["path"]))}</name><enabled>TRUE</enabled>'
             f'<duration>{f(pr["dur"])}</duration>{times(c["rec_in"], c["rec_out"], c["src_in"])}{file_el(c["path"])}'
             f'<sourcetrack><mediatype>video</mediatype><trackindex>1</trackindex></sourcetrack></clipitem>'))
     for m in plan['music']:
