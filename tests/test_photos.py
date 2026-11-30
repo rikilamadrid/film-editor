@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Apple Photos import tests with a fake osxphotos. No Photos library, personal fixtures or network."""
 import contextlib
+import datetime
 import io
 import json
 import os
@@ -29,10 +30,11 @@ def asset(uuid, name, date, data, movie=False, cloud=False, live=None, size=None
 class FakeOsxphotos:
     """Answers --version, query --json and export like osxphotos 0.78, from an in-memory library."""
 
-    def __init__(self, library, fail_export=(), notice=True):
+    def __init__(self, library, fail_export=(), notice=True, local_tz=None):
         self.library = {a['uuid']: a for a in library}
         self.fail_export = set(fail_export)
         self.notice = notice
+        self.local_tz = local_tz  # when set, filter dates as osxphotos does: naive bound = this Mac's zone, '<' end
         self.calls = []
         self.exported_uuids = []
 
@@ -43,6 +45,15 @@ class FakeOsxphotos:
             out = 'osxphotos, version 0.78.1\n'
         elif cmd[1] == 'query':
             rows = [{k: v for k, v in a.items() if not k.startswith('_')} for a in self.library.values()]
+            if self.local_tz is not None:
+                def b(flag):
+                    if flag not in cmd:
+                        return None
+                    d = datetime.datetime.fromisoformat(cmd[cmd.index(flag) + 1])
+                    return d if d.tzinfo else d.replace(tzinfo=self.local_tz)
+                lo, hi = b('--from-date'), b('--to-date')
+                rows = [r for r in rows if (lo is None or datetime.datetime.fromisoformat(r['date']) >= lo)
+                        and (hi is None or datetime.datetime.fromisoformat(r['date']) < hi)]
             out = ('A new version of osxphotos is available\n' if self.notice else '') + json.dumps(rows)
         elif cmd[1] == 'export':
             dest = Path(cmd[2])
@@ -243,6 +254,22 @@ class PhotosTests(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertIn('symlink', err)
             self.assertEqual(list(Path(outside).iterdir()), [])
+
+    def test_naive_window_is_capture_local_even_when_mac_is_in_another_zone(self):
+        madrid = datetime.timezone(datetime.timedelta(hours=2))
+        evening_abroad = asset('DDDD4444-0000-0000-0000-000000000005', 'IMG_0005.MOV', '2025-06-15T21:00:00-04:00',
+                               b'last-evening', movie=True)  # 03:00 on the 16th in Madrid, still the 15th where shot
+        next_morning = asset('DDDD4444-0000-0000-0000-000000000006', 'IMG_0006.MOV', '2025-06-16T08:00:00-04:00',
+                             b'day-after', movie=True)
+        before = asset('DDDD4444-0000-0000-0000-000000000007', 'IMG_0007.MOV', '2025-06-13T23:30:00+09:00',
+                       b'day-before', movie=True)
+        fake = FakeOsxphotos([evening_abroad, next_morning, before], local_tz=madrid)
+        rc, doc, _ = self.run_cli(fake, 'import', *WINDOW)
+        self.assertEqual(rc, 0)
+        self.assertEqual([a['uuid'] for a in doc['assets']], [evening_abroad['uuid']])
+        query = next(c for c in fake.calls if c[1] == 'query')
+        self.assertLess(query[query.index('--from-date') + 1], '2025-06-14')
+        self.assertGreater(query[query.index('--to-date') + 1], '2025-06-16')
 
     def test_window_guard_handles_naive_and_aware_bounds(self):
         start, end = P.bound('2025-06-14', 'f'), P.bound('2025-06-16', 't')

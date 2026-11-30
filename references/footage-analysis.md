@@ -31,7 +31,7 @@ When the footage lives in a Photos library, bring in only the production's origi
 python3 -I "$SKILL_DIR/scripts/photos_import.py" inspect --project "<project root>" --from-date 2025-06-14 --to-date 2025-06-16
 ```
 
-Selection: `--from-date`/`--to-date` (ISO 8601; `--to-date` is exclusive, so name the day after the event), `--album` (repeatable; folder albums as `Folder/Album`), optional `--keyword`, `--only-movies` or `--only-photos`, `--library PATH`. A date window or an album is required. `inspect` is read-only and downloads nothing. Report to the director: asset count, videos and photos, total size, how many originals are iCloud-only (`would_download`), anything already imported, and items the library returned outside the window (`excluded_outside_window`; they are never imported). Then wait for a yes.
+Selection: `--from-date`/`--to-date` (ISO 8601; `--to-date` is exclusive, so name the day after the event; a date without an offset is the capture's local calendar time, wherever it was taken), `--album` (repeatable; folder albums as `Folder/Album`), optional `--keyword`, `--only-movies` or `--only-photos`, `--library PATH`. A date window or an album is required. `inspect` is read-only and downloads nothing. Report to the director: asset count, videos and photos, total size, how many originals are iCloud-only (`would_download`), anything already imported, and items the library returned outside the window (`excluded_outside_window`, which includes captures up to about a day either side because the library query is widened for time zones; they are never imported). Then wait for a yes.
 
 ```bash
 python3 -I "$SKILL_DIR/scripts/photos_import.py" import --project "<project root>" --from-date 2025-06-14 --to-date 2025-06-16

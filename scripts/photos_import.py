@@ -8,7 +8,8 @@ import  --project ROOT SELECTION: export unedited originals of exactly that sele
     is checked against the library's original size, hashed (SHA-256), published without overwriting anything
     and made read-only. Re-running imports only what is missing.
 verify  --project ROOT: re-hash every file in the manifest.
-SELECTION: --from-date / --to-date (ISO 8601; --to-date is exclusive), --album (repeatable), optional
+SELECTION: --from-date / --to-date (ISO 8601; --to-date is exclusive; a date without offset means the capture's
+    local calendar time, wherever it was taken), --album (repeatable), optional
     --keyword (repeatable), --only-movies / --only-photos, --library PATH. A date window or an album is required.
 Exit 0 complete; 1 blocked/invalid/verification failed; 2 imported with unresolved assets.
 osxphotos is optional and never installed here (FILM_EDITOR_OSXPHOTOS may point at a binary). macOS only.
@@ -123,8 +124,15 @@ def bound(text, name):
         raise ValueError(f'{name} must be ISO 8601, e.g. 2025-06-01 or 2025-06-01T09:00:00-07:00') from None
 
 
+# osxphotos reads a naive bound as this Mac's local time; the guard below reads it as the capture's own wall
+# clock (a trip abroad keeps its calendar days). Widening a naive bound by the largest possible offset gap
+# (UTC+14 vs UTC-12) lets osxphotos return every candidate; the guard then keeps exactly the window.
+PAD = dt.timedelta(hours=26)
+
+
 def in_window(date_text, start, end):
-    """Second, local guard on the library's own date filter: nothing outside the window is imported."""
+    """Second, local guard on the library's own date filter: nothing outside the window is imported.
+    A naive bound is compared with the capture's local wall-clock time; an aware bound with the instant."""
     if not (start or end):
         return True
     try:
@@ -176,9 +184,14 @@ def query(exe, sel):
     if not (start or end or sel.get('albums')):
         raise ValueError('choose a date window (--from-date/--to-date) or an --album; '
                          'an unbounded selection would pull in the whole library')
-    if start and end and start.tzinfo is None and end.tzinfo is None and end <= start:
+    if start and end and (start.tzinfo is None) == (end.tzinfo is None) and end <= start:
         raise ValueError('--to-date must be after --from-date (it is exclusive)')
-    rows = json_list(call([exe, 'query', *selection_args(sel), '--json'], timeout=1800))
+    wide = dict(sel)
+    if start and start.tzinfo is None:
+        wide['from_date'] = (start - PAD).isoformat()
+    if end and end.tzinfo is None:
+        wide['to_date'] = (end + PAD).isoformat()
+    rows = json_list(call([exe, 'query', *selection_args(wide), '--json'], timeout=1800))
     kept, outside, seen = [], [], set()
     for r in rows:
         if not isinstance(r, dict) or not r.get('uuid') or r['uuid'] in seen or r.get('intrash'):
