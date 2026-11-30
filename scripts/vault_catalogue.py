@@ -45,7 +45,7 @@ def collect(root, stats=None):
             if batch.is_file():
                 b = V.read_json(batch)
                 if not b.get('complete'):
-                    stats['batch_notice'] = f"Takeout incomplete: {len(b.get('imported_parts', []))}/{b['expected_parts']} parts imported; {len(b.get('visible_parts', []))} visible."
+                    stats['batch_notice'] = f"Takeout incomplete: {len(b.get('imported_parts', []))}/{b.get('expected_parts', '?')} parts imported; {len(b.get('visible_parts', []))} visible."
             for record in hist.get('films', []):
                 f = dict(record)
                 for key in ('local_path', 'thumbnail_path', 'preview_path'):
@@ -98,7 +98,11 @@ def build(config, query=None):
         page = page.replace('THE FILM LIBRARY', 'FILM VAULT').replace('The Film Library · Personal archive', 'Film Vault · The collection')
         if output.is_symlink():
             raise V.VaultError('catalogue output is a symlink')
-        output.write_text(page)
+        temp = output.with_name('.index.html.tmp')
+        if temp.is_symlink():
+            raise V.VaultError('catalogue temporary output is a symlink')
+        temp.write_text(page)
+        temp.replace(output)  # atomic: a reader never sees a half-written catalogue
         V.write_json(directory / 'asset-index.json', {'schema_version': 1, 'assets': assets})
         return {'catalogue': str(output), 'films': len(films), 'indexed_files': len(assets)}
 
