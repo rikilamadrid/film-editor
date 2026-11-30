@@ -57,6 +57,15 @@ Details for every stage, including its gate, are in `references/workflow.md`.
 
 ## Published films and the YouTube archive
 
+For Google Takeout, use `scripts/takeout_import.py inspect` before `import`, then
+`scripts/archive_catalogue.py --project ROOT`. Keep ZIPs and original media, the persistent
+`.film-editor/archive/manifest.json`, thumbnails and `catalogue/` in the dedicated local project, never in this
+public skill repository. No account integration is required. Preserve unknown metadata as unknown, retain unresolved
+assets, and report empty input as blocked. Catalogue-only work does not require Premiere and must not launch it.
+Present lightweight, evidence-labelled triage; wait for the director to select a film before complete-original
+analysis, source-recovery investigation, treatments, experiments or remaster production. See the Takeout and
+individual-production sections of `references/youtube-remastering.md`.
+
 When the director wants to revisit films already published (browse or search their channel, find the originals
 behind a video, download, restore or remaster one, make a director's cut, or turn archived films into reels), follow
 `references/youtube-remastering.md`. Discovery is metadata only; acquisition needs a recorded authorisation and never
@@ -94,7 +103,7 @@ When a director asks for a curated screening, preserve its option count. Keep re
 - `references/creative-review.md`: the independent creative review of an export. Use it at stage 8 and before delivery.
 - `references/footage-analysis.md`: running `scripts/analyze_footage.py` and `scripts/music_analysis.py`, and how to read their results. Use it for stages 2, 3 and 5.
 - `references/subject-and-action.md`: films about a person: subject identity per used window from attributes (never a poster frame or VLM recognition), the director's protected corrections, subject-relevance QA for a cut, whole-shot visibility and subject-aware reframing (`scripts/frame_track.py`), moments found from sound (`scripts/action_events.py`), action montages, eyelines and cutaways, diptychs and triptychs, the plan-to-XML builder (`scripts/edit_build.py`) and the polite local VLM client (`scripts/vlm_client.py`). Use it at stages 3, 6, 7, 9 and 12 whenever a film follows a person or an event.
-- `references/youtube-remastering.md`: published films: archive discovery and search (`scripts/yt_archive.py`), source recovery and authorised acquisition with provenance (`scripts/yt_acquire.py`), measured assessment, the three remastering modes, FFmpeg previews and Premiere packages (`scripts/remaster.py`), social editions. Use it whenever a request mentions the YouTube channel, a published video, restoring or remastering.
+- `references/youtube-remastering.md`: published films: archive discovery and search (`scripts/yt_archive.py`), Takeout ZIP import (`scripts/takeout_import.py`), local visual catalogue (`scripts/archive_catalogue.py`), source recovery and authorised acquisition with provenance (`scripts/yt_acquire.py`), measured assessment, the three remastering modes, FFmpeg previews and Premiere packages (`scripts/remaster.py`), social editions. Use it whenever a request mentions the YouTube channel, a published video, restoring or remastering.
 - `references/premiere.md`: verified connector capabilities, editing recipes, versioning and experiments, checkpoints and recovery. Read it before any Premiere edit.
 - `references/delivery-qa.md`: platform specs, export presets, the QA checklist, `scripts/verify_export.py` and `scripts/audio_qa.py`. Use it for stages 11 to 13.
 - `references/publication.md`: stage 13 publication package, including the default pair of a YouTube thumbnail and an Instagram cover on real frames of the finished film (grid-safe zones, measured verification), thumbnail art direction (real footage only, three concepts, the film's type, small-size readability checks, 1280×720 JPG under 2 MB with editable sources, contact sheet, independent pick), titles, the description template and the rights note. Renderers: `scripts/thumb_render.swift` and `scripts/cover_render` (to be added).

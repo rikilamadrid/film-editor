@@ -16,3 +16,9 @@ __pycache__/
 .film-editor/
 editing/
 exports/
+
+# Local Takeout containers and generated film libraries
+*.zip
+/catalogue/
+/Takeout/
+/00 - Source/

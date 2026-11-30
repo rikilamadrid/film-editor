@@ -1,12 +1,94 @@
 # YouTube Archive & Creative Remastering
 
-Revisit the films you already published. Film Editor can catalogue your YouTube channel, find the strongest
-candidates, look for the original footage on your disks, acquire an authorised copy when no better source exists,
-measure what is wrong and what is good in the film, and then restore it, remaster it or reimagine it, in Premiere or
-as an FFmpeg preview. It also turns archived films into reels, Shorts, square cuts, trailers and compilations.
+Build a private library of your old films from Google Takeout, browse it locally, and choose one film at a time
+for a faithful restoration, creative remaster or director's cut. The primary workflow needs no Google sign-in,
+yt-dlp or API key. Optional URL discovery and authorised source acquisition remain available.
 
-You talk to it in plain language; the commands below are what the agent runs for you, shown so you can check them or
-run them yourself.
+You talk to Film Editor in plain language. The commands below are the reproducible tools the agent runs for you.
+
+## Google Takeout: private local import
+
+Download all ZIP parts from your Takeout export into `<project>/Takeout/`. Use a dedicated production folder outside
+the Film Editor repository. Install Film Editor with the README quick start; Python 3.11+, ffmpeg and ffprobe are
+the media dependencies. Commands below run from the installed skill directory; paths may contain spaces when quoted.
+
+```sh
+python3 scripts/takeout_import.py inspect "/path/My Archive/Takeout" --project "/path/My Archive"
+python3 scripts/takeout_import.py import "/path/My Archive/Takeout" --project "/path/My Archive" --thumbnails
+python3 scripts/archive_catalogue.py --project "/path/My Archive"
+```
+
+`inspect` inventories every ZIP, checks member paths and integrity, and estimates expanded storage against available
+disk space before extraction. `import` repeats the safety preflight, preserves the media bytes without transcoding,
+calculates SHA-256 checksums, deduplicates byte-identical media, reconciles supported metadata, and gathers technical
+characteristics with ffprobe. It records archive/member provenance and unresolved metadata rather than inventing
+missing titles, dates or YouTube IDs. A filename may be displayed as a fallback label; it is not a recovered title.
+Supported metadata is UTF-8 (optional BOM) JSON objects/lists of objects or header-based CSV, up to 32 MiB per
+metadata member. Matching uses exact sidecar basenames, explicit filenames, explicit IDs or unique exact titles.
+A filename title fallback is marked `title_source: filename`. Dates are never derived from ZIP timestamps.
+ZIPs are retained. Re-running the same import resumes from the manifest and verifies existing sources; it does not
+overwrite original media. `--thumbnails` creates derived real-frame images, never replacements for originals.
+
+Import exit codes are 0 complete, 1 blocked and 2 completed with unresolved assets.
+An empty directory, invalid ZIP or unsafe archive is a blocked import, not a successful archive with zero films.
+Unsupported metadata layouts and ambiguous associations require reconciliation; a successful checksum does not prove
+that a missing Takeout part was delivered or that the uploaded film matches a camera master. Do not remove ZIPs just
+because import completed.
+
+| Local output | Purpose |
+|---|---|
+| `00 - Source/takeout/` | Preserved exported media, no unnecessary re-encoding |
+| `.film-editor/archive/manifest.json` | Resumable film records, checksums, source members, archive inventory, duplicates, unresolved assets and production state |
+| `.film-editor/archive/thumbs/` | Derived thumbnails made from actual media frames |
+| `catalogue/index.html` | Standalone responsive local film collection |
+| `editing/state.md` | Agent-maintained resume point, active decisions and verification evidence |
+
+Open `catalogue/index.html` in your browser. It contains search, sorting, year/category/quality/status filters,
+film details, local previews, original YouTube links when known, technical information, statistics and collections
+based on available metadata. No remote fonts, analytics or CDN are required. Browser codec support varies: a file
+that ffprobe can read may still need a later derived preview for browser playback. Keep the original unchanged.
+The catalogue is a generated view; regenerate after manifest changes. It is private only while you keep it local.
+If a local HTTP server is needed, bind explicitly to loopback and stop it after use:
+
+```sh
+python3 -m http.server 8765 --bind 127.0.0.1 --directory "/path/My Archive"
+# Browse http://127.0.0.1:8765/catalogue/ ; Ctrl-C stops serving.
+```
+
+The server exposes files under the selected project to processes on this machine. Do not bind to all interfaces,
+publish this folder, or commit its contents. Exact duplicates are identified by checksum; near-duplicates and
+alternate edits need later visual comparison. Missing dates stay undated; collections do not manufacture genres.
+
+For triage, inspect metadata, real thumbnails and a few representative frames. Offer five candidates only when at
+least five actual films are available, state the evidence behind each recommendation, and avoid exhaustive
+transcription or full-archive analysis. Importing and browsing do not authorise remastering or uploading.
+
+## Choose one film before remastering
+
+After the director selects a film:
+
+1. Create an isolated production under the archive project conventions. Record the original film ID and SHA-256,
+   source path and selected creative mode; keep `editions` linked to the original manifest record.
+2. Investigate camera originals, projects and master exports in folders the director names. A Takeout export is the
+   exported source, not proof that the camera original has been recovered. Preserve the provenance of the chosen source.
+3. Analyse the **complete original** and build a shot/story assessment. `--quick` is useful for triage, not a substitute
+   for this complete-film pass. Measurements support judgement; they do not identify emotional value automatically.
+4. Propose distinct treatments and short, labelled experiments. Get the director's creative selection before the full
+   cut. Keep original-reference and alternate sequences alongside the chosen version.
+5. Build editable Premiere sequences through the connector, with the correct project, lease, checkpoints and readbacks.
+   Run independent creative and technical review, incorporate feedback and retain versioned exports.
+6. Prepare the publishing package and obtain final approval. Publishing itself is separate; no uploader or OAuth
+   automation is supplied by this release.
+
+The manifest's `production_status` and `editions` support tracking, but do not claim automatic approval, export
+registration or publishing. Keep each edition's mode, version, source hash, project, master, thumbnail and package
+paths in the production record; update the manifest deliberately after verifying those files.
+
+Each approved edition should include the final master, editable project and assets, a real-frame YouTube thumbnail
+with frame timecode, title, description, credits, music-rights assessment and technical/audio QA. Follow
+`references/publication.md` for cover/thumbnail direction and `references/delivery-qa.md` for export gates.
+Finished films follow the default YouTube thumbnail and Instagram cover policy unless explicitly disabled.
+Instagram video editions are requested separately, with their own framing and QA.
 
 ## How it fits together
 
@@ -25,7 +107,7 @@ flowchart LR
 | Layer | Where it lives |
 |---|---|
 | Archive manifest, details, recommendations, analysis proxies | `~/.film-editor/archives/youtube/<name>/` (or `--archive DIR`) |
-| Acquired YouTube copy, recovered masters and Takeout files | `<project>/00 - Source/youtube/<id>/`, `<project>/00 - Source/recovered/<id>/` (read-only) |
+| Acquired YouTube copy, recovered masters and Takeout files | `<project>/00 - Source/youtube/<id>/`, `<project>/00 - Source/recovered/<id>/`, `<project>/00 - Source/takeout/` (read-only) |
 | Source ledger, assessment, frames, plans, previews, Premiere package | `<project>/.film-editor/remaster/<id>/` |
 | Final exports | `<project>/exports/` (versioned, never overwritten) |
 
@@ -92,7 +174,7 @@ separate editing copy.
 python3 scripts/remaster.py assess "00 - Source/youtube/VIDEO_ID/VIDEO_ID.mp4" .film-editor/remaster/VIDEO_ID --archive ~/.film-editor/archives/youtube/yourhandle --video-id VIDEO_ID
 ```
 
-It measures shots and pacing, exposure, contrast, white balance and shot-to-shot consistency, saturation, sharpness,
+The assessment script computes technical proxies for shots and pacing, exposure, contrast, white balance and shot-to-shot consistency, saturation, sharpness,
 noise, compression blocking, interlacing, camera shake, fades, loudness, true peak, clipping, noise floor, voice-band
 level, an energy curve, strong moments, look-alike shots, long holds, 9:16 and 1:1 windows per shot, and (macOS, with
 `--ocr`) on-screen text. `assessment.md` reports source quality, technical problems, creative opportunities,
@@ -158,6 +240,17 @@ own opening, length and loop.
 
 Nothing is bundled or installed by the skill. Tested with yt-dlp 2026.08.19 and ffmpeg 8.1 on macOS.
 
+## Optional official account integration
+
+The implemented Data API backend uses **your API key for public metadata discovery**, not OAuth account access.
+It supplies neither original media nor private-account access or upload capability. Google Takeout and manual
+YouTube Studio downloads are the primary paths for your exported/private films.
+
+A future official account connection would need explicit OAuth consent, appropriate API scopes, credential storage,
+quota handling and verification against current Google policies. OAuth and automatic upload are not implemented in
+this release. Uploading a new edition does not replace an existing video's media, URL, comments or viewing history;
+plan a separately approved release and links between editions. Verify current platform requirements when publishing.
+
 ## Configuration
 
 | Setting | Effect |
@@ -170,13 +263,18 @@ Nothing is bundled or installed by the skill. Tested with yt-dlp 2026.08.19 and 
 
 ## Natural-language examples
 
+- "Import all my Takeout ZIPs, preserve the originals, and build a local visual catalogue."
+- "Show the archive by year and recommend five real films; wait for me to select one."
 - "Browse my YouTube channel @yourhandle." · "Show me all my travel videos." · "Find my oldest published films."
 - "Review my YouTube archive and recommend films worth revisiting." · "Which videos would benefit most from remastering?"
 - "Find the original footage for this published video. Look in /Volumes/Archive."
 - "Download one of my old films" · "Remaster my 2018 vacation video." · "Restore my old home movies."
 - "Make a modern director's cut of this travel film." · "Turn my old vacation videos into Instagram reels."
 
-## A complete workflow
+## Example URL-based workflow
+
+The following is an illustrative production, not evidence that these personal assets were imported. For Takeout,
+start with the local import above and select an actual manifest film; URL discovery is optional.
 
 1. "Review my channel @yourhandle and recommend films worth revisiting." → discovery (metadata), 200 details,
    `recommend --for remaster`; the agent presents five candidates with reasons.
@@ -226,10 +324,18 @@ model, like any metadata; frames and thumbnails follow the per-project viewing c
 
 ## How it was tested
 
+- **Takeout and catalogue:** synthetic ZIP/media fixtures exercise preflight, metadata, checksums, deduplication,
+  resume and generated HTML safety. Run `python3 tests/test_takeout.py` and `python3 tests/test_catalogue.py`.
+  These fixtures are not a substitute for reporting the actual local Takeout inventory and its unresolved assets.
+
 - **Automated (CI):** `tests/test_youtube.py`, 24 cases. YouTube is **mocked** (a fake `yt-dlp` executable and a mock
   Data API on 127.0.0.1); Premiere is **simulated** (generated XML and apply lists checked against the connector's
   allow and deny lists); every media step is **real** ffmpeg on synthetic clips.
 - **End-to-end smoke test, executed for real** on an openly licensed film (Big Buck Bunny, © Blender Foundation,
   CC BY 3.0, the official upload on the Blender channel), in a scratch folder outside the repository: discovery,
-  selection, acquisition, assessment, faithful and creative plans, previews, export QA and source preservation. See
-  the release notes for the measured results. No Premiere step was executed.
+  selection, acquisition, assessment, faithful and creative plans, previews, export QA and source preservation. This is recovered historical verification recorded in the changelog; a new session must report its own executed checks. No Premiere step was executed.
+
+
+### Browser-compatible archive previews
+
+When an original uses ProRes, HEVC or another less portable codec, run `python3 scripts/archive_previews.py --project "/path/My Archive"` from the skill directory, then rebuild the catalogue. This creates cached H.264/AAC browsing copies at up to 960×540 in `.film-editor/archive/previews/`, keyed to the verified source checksum. The catalogue labels them as reduced-resolution browser previews; source media remains unchanged. These navigation copies are neither remasters nor publishing masters. Original H.264 with AAC/MP3 (or no audio) is used directly.
