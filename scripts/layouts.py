@@ -22,7 +22,8 @@ strip is "recompose", and frame_track --search proposes a better window in the s
 Usage:
   layouts.py check INTENT.json [--aspect A=1.7778 ...]   # aspects default from ffprobe of the intent's media paths
   layouts.py count SPEC.json [--out ITEMS.json]          # SPEC: {"size": [W, H], "groups": [["A"], ["B", "C"], ...],
-                                                         #        "cues": [0, 2.4, 4.8, ...], "cards": [...], "beat": 0.25}
+                                                         #        "cues": [0, 2.4, 4.8, ...], "cards": [...], "beat": 0.25,
+                                                         #        "fps": 30}
 """
 import json, subprocess, sys
 
@@ -88,7 +89,7 @@ def tiles(clips, length, beat=0.25, note=''):
 
 
 def count_structure(groups, cues, size=(1080, 1920), beat=None, voice=0, cards=None, card_track=None, hold=0.8,
-                    note=''):
+                    note='', fps=30):
     """A counting structure: one section per count, each a bigger composition and one musical cell long.
 
     groups: one list of clips per section; its length is the section's panel count (1-4). The idea is that the
@@ -101,6 +102,9 @@ def count_structure(groups, cues, size=(1080, 1920), beat=None, voice=0, cards=N
     voice:  the audible panel (index in the group); the others are muted.
     cards:  optional card files, one per section (e.g. the count's word), laid over the section's start.
     hold:   seconds the full composition should hold after its last panel enters (a warning otherwise).
+    fps:    the sequence frame rate. Section lengths are whole frames taken from the cue boundaries snapped to
+            frames (relative to the first cue), so rounding never accumulates: every section starts within half a
+            frame of its cue, however many sections there are.
 
     Returns {'items': edit_build items, 'sections': [{count, start, len, beat}], 'warnings': [...]}. A loop (the end
     cutting back to the start) is an editorial choice: end the last section on a cue that matches the first."""
@@ -113,7 +117,10 @@ def count_structure(groups, cues, size=(1080, 1920), beat=None, voice=0, cards=N
         raise ValueError('give one card per section')
     items, sections, warns = [], [], []
     for k, (g, a, b) in enumerate(zip(groups, cues, cues[1:])):
-        n, L = len(g), round(b - a, 3)
+        n = len(g)
+        L = round((round((b - cues[0]) * fps) - round((a - cues[0]) * fps)) / fps, 6)
+        if L <= 0:
+            raise ValueError(f'section {k + 1}: cues {a} and {b} fall on the same frame at {fps} fps')
         if not 1 <= n <= 4:
             raise ValueError(f'section {k + 1}: {n} panels; a count section has 1 to 4')
         if k and n <= len(groups[k - 1]):
@@ -143,7 +150,8 @@ def count_structure(groups, cues, size=(1080, 1920), beat=None, voice=0, cards=N
                 c['track'] = card_track
             items.append(c)
         items.append(it)
-        sections.append({'count': n, 'start': round(a, 3), 'len': L, 'beat': bt})
+        sections.append({'count': n, 'start': round(cues[0] + round((a - cues[0]) * fps) / fps, 6), 'len': L,
+                         'beat': bt})
     return {'items': items, 'sections': sections, 'warnings': warns}
 
 
@@ -205,7 +213,8 @@ def main():
     if len(sys.argv) >= 3 and sys.argv[1] == 'count':
         spec = json.load(open(sys.argv[2]))
         r = count_structure(spec['groups'], spec['cues'], tuple(spec.get('size', (1080, 1920))), spec.get('beat'),
-                            spec.get('voice', 0), spec.get('cards'), spec.get('card_track'), spec.get('hold', 0.8))
+                            spec.get('voice', 0), spec.get('cards'), spec.get('card_track'), spec.get('hold', 0.8),
+                            fps=spec.get('fps', 30))
         for w in r['warnings']:
             print('WARN ', w)
         for sec in r['sections']:

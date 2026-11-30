@@ -685,6 +685,21 @@ def layouts_count_structure_grows_and_lands_on_cues():
         rc, out = run(SCRIPTS / "layouts.py", "count", t / "spec.json", "--out", t / "items.json")
         got = json.loads((t / "items.json").read_text())
         assert rc == 0 and "count 4: 7.20s +2.40s" in out and [s["count"] for s in got["sections"]] == [1, 2, 3, 4], out
+    # cues off the frame grid: lengths are whole frames and the boundaries never drift from the cues
+    odd = [0.0, 2.35, 4.7, 7.05, 9.4, 11.75]                     # 70.5 frames per cell at 30 fps
+    c = L.count_structure([["A"], ["B", "C"], ["D", "E", "F"], ["G", "H", "I", "J"], ["A", "B", "C", "D"]], odd,
+                          fps=30)
+    lens = [s["len"] for s in c["sections"]]
+    assert all(abs(x * 30 - round(x * 30)) < 1e-4 for x in lens), lens
+    edges = [sum(lens[:k]) for k in range(len(lens) + 1)]
+    assert all(abs(e - q) <= 0.5 / 30 + 1e-5 for e, q in zip(edges, odd)), (edges, odd)
+    assert all(abs(s["start"] - e) < 1e-4 for s, e in zip(c["sections"], edges)), c["sections"]
+    try:
+        L.count_structure([["A"], ["B", "C"]], [0, 1.0, 1.01], fps=30)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("accepted two cues on one frame")
     same = L.diptych("A", "B", 2); same["stack"][1]["track"] = same["stack"][0]["track"]
     assert any("share a video track" in p for p in L.check(same["stack"], 1920, 1080, asp))
 
