@@ -8,7 +8,19 @@ All notable changes to Film Editor, by Lamadrid Labs. The format follows [Keep a
 
 ## Unreleased
 
+Nothing yet.
+
+## 1.4.0 — 2026-11-30
+
+Premiere Connector verification becomes a permanent production-startup requirement, and the creative-structure, layout and typography techniques from two productions are released.
+
 ### Added
+- **Connector preflight** (`session.py preflight --project ROOT`), mandatory before any Premiere work: refuses when another session owns the connector port, checks the harness deny rules, then starts the connector and proves live that `get_status` reports the panel connected and that every denied tool is refused before reaching the server. Exit codes: 0 ready, 2 blocked, 3 not configured, 4 timeout (diagnosed as a probable modal dialog in Premiere), 5 server failed or panel not connected. Documented as a startup step in `SKILL.md`, `references/premiere.md` §1 and `references/orchestration.md`.
+- **`scripts/premiere_client.py`**: a standard-library stdio MCP client for the single Premiere operator when the harness does not expose the connector tools (e.g. sub-agents without the connector: the orchestrator operates). `list`, `call` (several tools in one server session, stopping at the first tool error) and `probe`; deny list = the skill's canonical list plus the project's `.claude/settings.json` premiere-connector rules (a project can add, never remove); denied tools are refused without being sent; per-call timeouts with a modal-dialog diagnosis; server crashes reported with their stderr. `tests/test_premiere_client.py` runs it against a fake MCP server (`tests/fake_premiere_mcp.py`); no Premiere in CI.
+- **`scripts/native_build.py`**: plan JSON plus graphics package specs to an editable Premiere sequence through the connector, with the production lessons verified on Premiere 26.3: linked audio/video halves removed after `overwrite_clip` (an audio overwrite brings its video onto a new top track), picture locked during audio placement, cover-fit from Premiere's own `Video Info` dimensions with the crop-anchor centre shift, Lumetri addressed by index, `ease` read back as bezier, tiered greedy track allocation with order-preserving graphics packing by `z_order` (2-frame tolerance), and a readback of every placement and of the item counts. Requires the Premiere lease and `--expect-project`; saves and removes empty tracks only when asked, after a clean readback. `--dry-run` needs no Premiere.
+- **`scripts/native_finish.py`**: native export, ebur128 measurement, one gain offset on every audio track (`set_track_volume`), re-export and verify; true-peak and track-gain ceilings reduce the offset and are reported; every round is a new file and existing exports stop the run.
+- **`scripts/premiere_levels.py`**: Clip Level (0 dB = 0.17783) and Hard Limiter Maximum Amplitude (1.0 = 0 dB, linear to 0 = −100 dB; 0.975 = −2.5 dB) conversions; Limit True Peak is index 7. `references/premiere.md` §6b documents the techniques and their limitations. `premiere_client.Client.call_json` parses the first of the two JSON blocks a mutation can return. `tests/test_native_build.py` runs everything against the fake MCP server, which now reproduces the linked-half behaviours and a measurable export.
+- `references/creative-structures.md` §7: a reserved section for the photocopier, editorial grid and split-flap techniques, which land once validated in production.
 - Default two-asset cover policy: every finished video ships with one YouTube thumbnail and one Instagram cover on real frames of the finished film, unless explicitly disabled. `references/publication.md` (sections 0, 3b, 3c: grid-safe zones, text and design rules, frame selection, local measured verification incl. OCR at phone and tile size), workflow stage 13 gate, delivery-qa checklist, SKILL.md; planned `scripts/cover_render` in the roadmap.
 - `references/motion-design.md`: text on footage (shaped local ink pool plus fine contour, phone-size maths, entrances readable from frame 3, measured contrast on the real export, the OCR limit on tracked small caps) and panel-synchronised counting reveals.
 - `references/sound-and-music.md`: selective score, matching several recordings into one instrument world, entries and exits on measured breaths, accents harvested from the score, rights per recording (evidence, checksums, undocumented-instrument risk, Content ID).
@@ -28,7 +40,7 @@ All notable changes to Film Editor, by Lamadrid Labs. The format follows [Keep a
 - The "scrim, not outlines" line in `motion-design.md` now allows a shaped local scrim with a fine contour; the "no baked ducking" line in `sound-and-music.md` now allows final-level stems when the NLE cannot host the automation.
 - `docs/roadmap.md`: planned scripts for these techniques.
 
-The other Media Intelligence capabilities being validated in a documentary production (Apple Photos discovery by place and person, per-cut iCloud retrieval, local transcription, incremental ingestion; see `docs/roadmap.md`) are not part of 1.3.0 and move to a later minor release.
+The other Media Intelligence capabilities being validated in a documentary production (Apple Photos discovery by place and person, per-cut iCloud retrieval, local transcription, incremental ingestion; see `docs/roadmap.md`) are not part of 1.4.0 and move to a later minor release.
 
 ## 1.3.0 — 2026-11-30
 

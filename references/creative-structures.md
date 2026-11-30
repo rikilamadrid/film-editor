@@ -78,6 +78,13 @@ A panel is a crop; it can lose its subject like any crop.
 
 When the director brings new footage to an approved film, the film grows without losing what was approved. See `workflow.md`, "New footage for an approved film".
 
+## 7. Reserved: photocopier, editorial grid and split-flap techniques
+
+Placeholder. Three graphic techniques (a photocopier look for stills and archival material, an editorial grid
+system for multi-panel compositions and type, and split-flap board transitions for counts, places and dates) are
+being validated in a production. They land here, with when to use them and when not, once they have been used in a
+finished film, generalised and tested. Until then, do not propose them as established recipes.
+
 ## How to propose them
 
 In the treatment (stage 4), offer a structure as one of the directions, with a 10–20 second study of its first two cells or compositions, and say which moments would fill it. Record the chosen system (counts and cells, collage list with their relationships, grounds and motif) in `editing/paper-edit.md` so later rounds keep it.

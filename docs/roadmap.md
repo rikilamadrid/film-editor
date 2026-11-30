@@ -29,6 +29,15 @@ journal, and incremental multi-part Takeout ingestion into vault envelopes. See 
 Next for it: a schema-2 library page across all collections with a local mirror, a live Premiere reopen check of
 relinked projects, and a non-hard-link publication fallback for drives without hard links.
 
+## Released in 1.4.0
+
+Connector preflight as a mandatory production-startup step (`session.py preflight`: live `get_status`, denied-tool
+refusal check, modal-dialog timeout diagnosis), the single-operator stdio client `scripts/premiere_client.py`, and the
+creative structures, layouts, window search and typography techniques from two productions.
+
+Next for it: photocopier, editorial grid and split-flap techniques (reserved in `references/creative-structures.md`
+§7), once validated in production.
+
 ## Next (deferred from 1.1.0)
 
 - An intent language for paper edits (lengths in bars of each chapter's cue, fixed structural anchors, date order between anchors, laugh in-points from sound events), generating `edit_build.py` intents.
