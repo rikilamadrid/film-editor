@@ -1,0 +1,134 @@
+# Film Vault: archive, restore and browse
+
+Film Vault gives your completed productions a permanent external home. It preserves footage, editable projects,
+creative assets, final films and production records, then verifies the copy before any local cleanup decision.
+It does not open Premiere, edit timelines, delete source files or upload your library.
+
+## Requirements and installation
+
+Install or update Film Editor using the [quick start](../README.md#quick-start). Vault scripts use Python 3.11+
+and the standard library. Volume identity requires `diskutil` on macOS or `findmnt` with a reported UUID on Linux.
+Takeout technical inspection, thumbnails and optional browser previews need `ffprobe` / `ffmpeg`. Premiere and its
+connector are needed only when reopening and editing a restored production.
+
+Commands below run from the installed skill directory. Paths are examples; substitute your own mounted drive and
+project folders. Registration never creates a missing mount path.
+
+```sh
+python3 scripts/vault.py register "/Volumes/Archive Drive"
+python3 scripts/vault.py status
+```
+
+Private configuration defaults to `~/.film-editor/vault.json` (or `FILM_EDITOR_HOME/vault.json`). Each command accepts
+`--config FILE`. The real mounted volume UUID and `.film-editor-vault.json` marker must match. A disconnected or
+swapped drive fails closed, even when another folder has the same name. Do not work around that failure by creating
+the missing drive directory on internal storage.
+
+## Archive a completed production
+
+```sh
+python3 scripts/vault.py dependencies "/path/Completed Film" --output "/path/reports/dependencies.json"
+python3 scripts/vault.py archive "/path/Completed Film" --destination "01 - Film Library/Travel/Completed Film"
+python3 scripts/vault.py verify "01 - Film Library/Travel/Completed Film"
+```
+
+The destination contains `manifest.json` and `data/`, where the project's relative tree is preserved. The manifest
+records the copy's files, sizes, SHA-256 checksums and verification state. Identical existing content can be resumed;
+conflicting files are refused. Choose a new destination name for a changed production rather than overwriting an
+archived version. Sources remain where they were.
+
+Safe internal relative symlinks can be preserved without following them. An external harness skill link should be
+excluded explicitly with `--exclude .claude/skills/film-editor`; the exclusion is recorded. Never apply a blanket
+exclusion to original footage, unique stems, graphics, editable covers, rights records or project dependencies.
+
+The dependency command reads Premiere gzip/XML paths offline. Already removed media in historical sequences can
+appear missing even when approved finals retain their media. Report those findings separately where evidence
+permits. Neither this path scan nor matching checksums proves Premiere can reopen the project with all fonts,
+plugins, dynamic links and timelines intact. Actual reopening is a separate supervised check.
+
+If a separate finished-film collection already matches archived exports by SHA-256, keep a named path/checksum
+index instead of copying the same bytes again. Preserve distinct versions, rights evidence and editable thumbnail
+sources even when their names resemble one another.
+
+## Restore for another cut
+
+```sh
+python3 scripts/vault.py restore "01 - Film Library/Travel/Completed Film" --destination "/path/Working Copy"
+```
+
+Restore verifies the vault copy and the new working copy, retains the vault archive and refuses conflicting local
+files. It does not rewrite `.prproj` files. If Premiere retains old absolute media paths, use a documented old-root
+to new-root mapping and relink in a versioned working project through the supported connector or Premiere UI.
+Keep archived originals unchanged. A restored byte-identical project is not a claimed live reopening test.
+
+## Browse the library
+
+```sh
+python3 scripts/vault_catalogue.py
+python3 scripts/vault_catalogue.py --query "coast" --json
+```
+
+The query searches recorded asset paths, including prior footage; it is a filename/path search, not semantic scene recognition.
+
+The local portal is written to `04 - Catalogue/index.html` inside the configured vault. It connects archived
+productions, available final films and historical YouTube records. The existing project catalogue remains useful
+for its thumbnails, local previews, metadata, status, filters and editorial recommendations. Keep runtime links
+relative to their current project or vault root. Preserve historical absolute paths as provenance rather than
+silently rewriting old evidence. Browser playback still depends on codecs; labelled H.264/AAC navigation proxies
+can be created with `scripts/archive_previews.py` without modifying original media.
+
+## Incremental Google Takeout
+
+Tell the agent the expected part count. While downloads continue, scan filenames and stat observations without
+processing partial transfers:
+
+```sh
+python3 scripts/takeout_batch.py scan "/path/Inbox/YouTube Takeout" --project "/path/YouTube Library" --expected-parts 26
+python3 scripts/takeout_batch.py scan "/path/Inbox/YouTube Takeout" --source "/path/Previous ZIPs" --project "/path/YouTube Library" --expected-parts 26
+python3 scripts/takeout_batch.py import "/path/Inbox/YouTube Takeout" --source "/path/Previous ZIPs" --project "/path/YouTube Library" --expected-parts 26
+```
+
+Two unchanged observations at least 60 seconds apart and subsequent ZIP integrity checks are required before import. Browser partials such as
+`.crdownload` and `.part` are excluded; a final-looking filename alone is insufficient. Changed files are deferred.
+Original ZIPs stay in place. Metadata can arrive in a later part and is reconciled with the unified film library;
+unknown or conflicting fields remain explicit. Expected-part accounting stays incomplete until every expected
+part is imported. These are on-demand commands, not a daemon or a download manager.
+
+## Local cleanup and storage accounting
+
+The agent first reports verified destinations, source/destination counts, byte sizes, checksums, dependencies,
+exclusions and recoverability limits. Only then may you approve removal of specific local completed-production
+copies. There is no delete command in the vault tool. Active productions, original Takeout ZIPs and irreplaceable
+assets are not routine cleanup candidates.
+
+Logical bytes are exact for the listed files. Physical APFS recovery is not: clones, shared extents, hard links,
+compression and snapshots can change the result. Record allocated-byte estimates separately and measure actual
+free-space change after any approved cleanup. Never claim a sum of logical sizes as guaranteed reclaimed space.
+
+**Archival storage is not an independent backup.** If the vault is the only remaining copy, a drive failure can lose
+the archive. Record whether an independent backup exists. A directory named “Archive Backups” on the same volume
+does not provide independent protection.
+
+## Natural-language examples
+
+- “Archive this completed film to Film Vault.”
+- “Restore this archived travel film so I can create another cut.”
+- “Show me all my travel films.”
+- “Import the latest YouTube Takeout batch.”
+- “Find footage from previous productions.”
+- “Reclaim local space from completed films; show the verified cleanup proposal first.”
+
+The agent keeps the archive and restore actions separate from creative approval and publishing. It should preserve
+a local resume document with manifest locations, volume identity, verification evidence and remaining parts so
+another harness can continue without repeating checks.
+
+## Verification limits and privacy
+
+Synthetic tests cover filesystem safety, copy/verify/restore and failure paths; production-specific manifests hold
+real migration results. Report completed checks separately from unperformed Premiere reopening or browser tests.
+No claim is made that an offline dependency scan resolves external media automatically. Review external dependencies
+and consolidate needed files explicitly before accepting a production as recoverable.
+
+Media, manifests, UUID configuration, thumbnails, logs and generated catalogues remain outside the public skill
+repository. A catalogue contains personal metadata and may expose local media; keep it local unless you deliberately
+choose to share it. General cloud-agent privacy still applies to anything an agent reads; see [Privacy](privacy.md).

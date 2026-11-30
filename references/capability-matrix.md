@@ -134,8 +134,19 @@ Validated in two personal productions (Premiere 26.3, macOS). The scripts and th
 | Original/edition relationship | **Manifest fields and documented workflow** | `editions` and `production_status` preserved on import; verified edition registration is deliberate, not an automatic approval command |
 | Publishing package | **Documented production gate** | Master, editable project, real-frame covers, text, rights and QA; no automatic upload |
 | Official OAuth account access/upload | **Not implemented** | Optional API-key public discovery is separate; Takeout requires no account connection |
-
 | Browser-only archive proxies (`scripts/archive_previews.py`) | Tested on synthetic media | Source-hash-verified H.264/AAC navigation copies, cached; original unchanged. No live browser guarantee. |
+
+## Film Vault (1.3.0)
+
+| Capability | Status | Evidence and limits |
+|---|---|---|
+| UUID/mount/marker registration and disconnect protection (`vault.py`) | Implemented; synthetic failure tests | Real volume identity and write checks must be recorded in each local migration report; no substitute mount directory |
+| Copy-first archive, SHA-256 verification, conflict-safe resume and restore | Implemented; synthetic round trip | Relative payload tree, internal links and explicit exclusions; no deletion and no automatic project rewriting |
+| Offline Premiere dependency report | Implemented; read-only XML/gzip scan | Finds stored paths; does not prove final-sequence closure, external dependency consolidation, relinking or live reopening |
+| Incremental Takeout (`takeout_batch.py`) | Implemented; focused test scope | Stable completed parts, integrity checks, cross-part metadata and expected-part accounting; partial downloads remain untouched |
+| Unified local vault portal (`vault_catalogue.py`) | Implemented; generated local HTML | Production and historical-film links; codec/browser playback and visual QA reported separately |
+| Local-space recovery | Deliberate approval gate | Exact logical candidate bytes; physical APFS recovery is an estimate until measured; no vault delete command |
+| Independent backup and live Premiere recovery | Separate work | A vault on one external drive is not an independent backup; reopening must be tested in the intended editing environment |
 
 ## Promotion rule
 

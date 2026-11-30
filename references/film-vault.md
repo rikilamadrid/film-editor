@@ -1,0 +1,64 @@
+# Film Vault workflows
+
+Use this reference for external-vault registration, completed-production archiving, restoration, prior-footage
+search, unified browsing, incremental Takeout and local-space requests. The end-user commands and limitations are
+in `docs/film-vault.md`. Run scripts relative to the installed skill directory.
+
+## Establish identity and scope
+
+1. Read project state and the configured vault (`FILM_EDITOR_HOME/vault.json`, normally `~/.film-editor/vault.json`).
+2. `scripts/vault.py status` must establish the mounted volume UUID and vault marker. Registration is an explicit
+   setup action on an existing mount. If the drive is absent, swapped, locked or unidentifiable, stop vault I/O;
+   never `mkdir` a substitute mount directory. macOS uses `diskutil`; Linux uses `findmnt`.
+3. Inventory only productions in scope. Keep active productions and ongoing downloads untouched. Check free space
+   on the destination volume for the complete copy and transfer staging. A disconnected drive is not empty storage.
+
+## Copy, verify, retain
+
+- Inventory the entire project: camera originals, `.prproj` and backups, generated graphics/stems, music and rights,
+  final cuts/covers, editable sources, editing records and state. Do not omit a dependency because it is generated.
+- `scripts/vault.py dependencies SOURCE --output NEW_JSON` is a read-only gzip/XML path report. It does not prove
+  final-sequence closure, plugin/font availability, dynamic links, relinking or actual Premiere reopening. Where
+  final sequences can be traced offline, record the method and uncertainty separately. Document pre-existing gaps.
+- Reconcile separate deliverables by size and SHA-256. Preserve distinct cuts and titles; matched filenames alone
+  are not deduplication evidence. A checksum-to-archived-path index can consolidate identical deliveries without
+  writing a second full copy.
+- `archive SOURCE --destination RELATIVE` writes `RELATIVE/manifest.json` plus `RELATIVE/data/`. Existing identical
+  files support resume; conflicting content is refused. Keep exclusions explicit and recorded (`--exclude RELATIVE`),
+  never silently drop media. Preserve safe internal relative links without following them; exclude external harness
+  links explicitly rather than archiving another skill or an unrelated production.
+- Run `verify RELATIVE`. Independently compare source and destination counts, sizes, SHA-256 and dependency findings.
+  Preserve source state, historical paths and all originals. No vault command removes local files.
+
+## Restore and relink
+
+`restore RELATIVE --destination LOCAL` verifies the archive and restored copy. Choose a separate working directory;
+conflicting files are not overwritten. Retain the vault copy. The relative project tree supports relinking, but
+Premiere may retain old absolute paths. Prepare a source-root-to-restored-root mapping and found/missing report;
+relink only through the supported Premiere workflow after project identity, lease and checkpoint gates. Do not
+modify an archived `.prproj` or claim a reopening test from XML inspection. Work on a versioned restored project.
+
+## Unified library and Takeout
+
+`scripts/vault_catalogue.py` creates the local vault portal; project-local archive catalogues retain their media,
+metadata, thumbnails, previews and editorial notes. Use `vault_catalogue.py --query WORD --json` to search indexed asset paths, not inferred scene content. Keep original-to-edition IDs and production status. Runtime
+links should be relative to their current project or vault root; historical absolute probe paths remain provenance.
+
+`scripts/takeout_batch.py scan INBOX --project ROOT --expected-parts N` records stable observations at least 60 seconds apart. Additional
+`--source DIR` inputs can include previously imported ZIPs. Do not read, move or rename `.crdownload`, `.part` or
+other browser partials. A `.zip` extension alone does not establish completion. Import only stable completed ZIPs
+that pass integrity inspection; compare source stat before/after processing. Reconcile metadata across completed
+parts, retain ambiguous findings, and keep the library incomplete until all expected numbered parts are imported.
+No scheduler or background download monitor is implied; rerun on demand.
+
+## Cleanup gate and handoff
+
+Present exact candidate paths, file counts, logical bytes, verified destination and excluded/missing dependencies.
+State that APFS clones, hard links, compression and snapshots make immediate physical recovery uncertain; measure
+free space after any approved removal rather than promising the sum of file sizes. Ask for explicit local-removal
+approval only after verification. Do not remove ZIPs, vault originals, irreplaceable assets or active productions.
+
+Film Vault is archival storage, not an independent backup. After local removal it may be the only copy; record that
+fact and the independent-backup status without claiming redundancy. Persist configuration, manifests, checksum
+ledgers, dependencies, consolidation maps, catalogue location, current blockers and the next command in the local
+resume document. Public commits contain only generalized tools/docs and synthetic test fixtures.

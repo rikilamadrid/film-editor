@@ -20,6 +20,22 @@ All notable changes to Film Editor, by Lamadrid Labs. The format follows [Keep a
 
 Nothing else yet. The Media Intelligence capabilities being validated in a documentary production (Apple Photos integration, local transcription, incremental ingestion; see `docs/roadmap.md`) move to the next minor release.
 
+## 1.3.0 — 2026-11-30
+
+Film Vault: copy-first permanent archive storage and restoration, with a private unified library.
+
+### Added
+- `scripts/vault.py`: persistent private configuration, mounted-volume UUID and marker checks, copy-first archival manifests, relative payload paths, SHA-256 verification, conflict-safe resume, restoration, safe internal symlinks and explicit exclusion records. No deletion command or automatic project overwrite.
+- Read-only Premiere gzip/XML dependency reporting, with offline-reference limits kept distinct from live relinking and reopening.
+- `scripts/takeout_batch.py`: stable completed-part observations, partial-download exclusion, integrity-checked incremental Takeout imports, cross-part metadata reconciliation and explicit expected-part completeness.
+- `scripts/vault_catalogue.py`: a local portal connecting archived productions, final exports and historical-film records while preserving project catalogues.
+- Vault guide, agent workflow, natural-language examples, capability status and focused synthetic safety/round-trip tests. Personal volume identities, paths, media and migration evidence remain local.
+
+### Safety and limits
+- Copy and verification precede any local-cleanup proposal; local removal needs explicit director approval. All originals, Takeout ZIPs and active productions are protected.
+- A vault is archival storage, not an independent backup. Logical byte totals and APFS allocated estimates are reported separately from measured physical recovery.
+- Production-specific verification reports hold actual migration evidence; no live Premiere reopening, automatic external-dependency consolidation or browser-playback claim follows from offline tests.
+
 ## 1.2.0 — 2026-11-30
 
 YouTube Archive & Creative Remastering: revisit, restore and remaster films you already published. Every new tool is standard-library Python plus ffmpeg; yt-dlp and a YouTube Data API key are optional and detected.

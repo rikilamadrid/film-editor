@@ -42,6 +42,10 @@ jobs:
           python3 film-editor/tests/test_takeout.py
           python3 film-editor/tests/test_catalogue.py
           python3 film-editor/tests/test_previews.py
+      - name: Film Vault and multipart archive library
+        run: |
+          python3 film-editor/tests/test_vault.py
+          python3 film-editor/tests/test_vault_library.py
       - name: Shell syntax
         run: sh -n film-editor/install.sh
 

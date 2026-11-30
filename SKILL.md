@@ -1,10 +1,10 @@
 ---
 name: film-editor
-description: Acts as editor and assistant editor for personal films in Adobe Premiere Pro through the premiere-connector MCP (prmcp), with the user as creative director. Covers footage analysis and shot catalogues, reference-film analysis and a personal reference library, creative treatments, music selection and beat analysis, paper edits, rough and fine cuts, colour, sound design, titles and motion graphics, independent creative review, checks that the right person stays on screen and in frame, platform versions (YouTube, Reels, square), verified exports, and remastering published YouTube films (archive search, originals, restoration, director's cuts, reels). Use when the user wants to edit, cut, recut, review or export a film, travel film, reel, trailer or montage, analyse footage or a reference video, save a reference, choose or cut to music, make titles or graphics, try alternates, grade, mix, resume an editing project, or browse, restore or remaster their YouTube archive.
+description: Acts as editor and assistant editor for personal films in Adobe Premiere Pro through the premiere-connector MCP (prmcp), with the user as creative director. Covers footage analysis and shot catalogues, reference-film analysis and a personal reference library, creative treatments, music selection and beat analysis, paper edits, rough and fine cuts, colour, sound design, titles and motion graphics, independent creative review, checks that the right person stays on screen and in frame, platform versions (YouTube, Reels, square), verified exports, and remastering published YouTube films (archive search, originals, restoration, director's cuts, reels). Use when the user wants to edit, cut, recut, review or export a film, travel film, reel, trailer or montage, analyse footage or a reference video, save a reference, choose or cut to music, make titles or graphics, try alternates, grade, mix, resume an editing project, or archive, restore and browse a Film Vault or YouTube library.
 license: MIT
 compatibility: Designed for Claude Code and Codex on macOS. Premiere editing needs Adobe Premiere Pro with the prmcp premiere-connector MCP server and panel; analysis, music, audio and QA scripts need Python 3.11+ and ffmpeg/ffprobe; motion graphics and OCR use Swift on macOS.
 metadata:
-  version: "1.2.0"
+  version: "1.3.0"
   author: "Lamadrid Labs"
   repository: "https://github.com/rikilamadrid/film-editor"
 ---
@@ -54,6 +54,24 @@ The director can enter at any stage, say "resume", or give a direct instruction 
 | 13 | Final exports, publication package and handover | `exports/`, `exports/thumbnails/` (YouTube thumbnail and Instagram cover by default), `editing/handover.md` |
 
 Details for every stage, including its gate, are in `references/workflow.md`.
+
+## Film Vault and completed productions
+
+For “archive this completed film”, “restore a film for another cut”, “show my travel films”, “find previous footage”,
+“import the latest Takeout batch” or “reclaim local space”, read `references/film-vault.md`. Use the persistent vault
+configuration and verify the real mount, volume UUID and vault marker before access. Never create a missing mount
+path. Keep personal configuration, manifests and catalogues outside this public skill repository.
+
+Archive and restore use `scripts/vault.py`: copy first, verify counts/bytes/SHA-256, retain sources and preserve the
+project's relative tree. Inspect dependencies offline; classify already missing historical references separately
+from dependencies of approved finals. Do not call this a successful Premiere relink or reopening test. Reconcile
+separate final exports by checksum, without discarding alternate cuts, editable cover sources or rights evidence.
+
+Use `scripts/takeout_batch.py` for stable completed Takeout parts and `scripts/vault_catalogue.py` for the unified
+local library. Keep expected-part completeness explicit, ignore partial transfers, and retain ZIPs. Preserve
+historical absolute paths as provenance while runtime media links remain portable relative paths. Do not start a
+remaster merely because a film is archived. Local cleanup requires the director's explicit approval of the verified
+migration report; vault storage alone is not an independent backup. The vault CLI has no delete command.
 
 ## Published films and the YouTube archive
 
