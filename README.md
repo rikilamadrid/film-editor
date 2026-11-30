@@ -178,7 +178,8 @@ Details: [Architecture](docs/architecture.md).
 | llama.cpp + a local vision model | Attribute and per-frame questions for subject checks, eyelines and cutaways | Optional | Tested in production |
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) | YouTube archive discovery and authorised acquisition | Optional | Tested (2026.08.19) |
 | YouTube Data API v3 (your key) | Archive discovery without yt-dlp | Optional | Tested against a mock server |
-| Apple Photos, iCloud retrieval | Find and fetch library media on demand | Optional | In development |
+| [osxphotos](https://github.com/RhetTbull/osxphotos) | Apple Photos import by date window or album, with iCloud originals downloaded for that selection | Optional (macOS) | Tested with a mocked osxphotos |
+| Apple Photos discovery, per-cut iCloud retrieval | Find media by place or person; fetch only what a cut uses | Optional | In development |
 | whisper.cpp | Local multilingual transcription with timestamps | Optional | In development |
 
 Installing Film Editor installs none of these and grants no permissions. Purpose, platforms, permissions and privacy for each: [Integrations](docs/integrations.md).

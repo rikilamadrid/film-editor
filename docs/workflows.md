@@ -23,6 +23,12 @@ You can enter at any stage ("we're at fine cut") or say "resume". The agent back
 
 The agent catalogues the footage and favours native portrait clips (it does not reframe everything). It proposes three treatments, for example observational with ambient sound, a music-led arc, or a photographic sequence. Then it maps the chosen music's phrases, writes a paper edit with a designed opening and a loop decision, and builds a 1080×1920 30 fps sequence in Premiere. Each export is checked with `verify_export.py --platform reel`.
 
+## Footage from Apple Photos
+
+> The trip footage is in my Photos library, 14 to 16 June. Bring in the originals, but don't touch anything outside those days.
+
+The agent runs `photos_import.py inspect` with that date window and reports what it found: how many videos and photos, the total size, and how many originals live only in iCloud and would be downloaded. Nothing is exported until you agree. `import` then exports unedited originals of exactly that selection into `00 - Source/photos/`, checks each file's size against the library, records a SHA-256 manifest in `.film-editor/ingest/` and makes the files read-only. Items outside the window are never pulled in, and running it again imports only what is missing. Analysis continues from that folder as usual.
+
 ## Revisiting a published film
 
 > Review my YouTube channel and recommend films worth revisiting. Then restore the 2018 vacation film faithfully and make a reel from it.
@@ -67,4 +73,4 @@ The agent exports with verified presets to new file names (it never overwrites).
 
 ## In development
 
-Documentary editing from large personal libraries, Apple Photos sourcing, transcription-led story discovery and films that grow incrementally over a year are being developed in a real production and are not available yet. See the [Roadmap](roadmap.md).
+Documentary editing from large personal libraries, Apple Photos discovery by place and person, transcription-led story discovery and films that grow incrementally over a year are being developed in a real production and are not available yet. See the [Roadmap](roadmap.md).

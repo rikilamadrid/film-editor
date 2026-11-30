@@ -42,6 +42,8 @@ jobs:
           python3 film-editor/tests/test_takeout.py
           python3 film-editor/tests/test_catalogue.py
           python3 film-editor/tests/test_previews.py
+      - name: Apple Photos import (osxphotos mocked)
+        run: python3 film-editor/tests/test_photos.py
       - name: Shell syntax
         run: sh -n film-editor/install.sh
 

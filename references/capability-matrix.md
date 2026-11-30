@@ -137,6 +137,12 @@ Validated in two personal productions (Premiere 26.3, macOS). The scripts and th
 
 | Browser-only archive proxies (`scripts/archive_previews.py`) | Tested on synthetic media | Source-hash-verified H.264/AAC navigation copies, cached; original unchanged. No live browser guarantee. |
 
+## Media sources
+
+| Capability | Status | Evidence and limits |
+|---|---|---|
+| Apple Photos import (`photos_import.py`, optional osxphotos) | **Implemented; mocked osxphotos** | Selection, window guard, iCloud download flags, size check against the library, SHA-256 manifest, read-only files, no overwrite and idempotent re-runs in `tests/test_photos.py`. The same command sequence was run by hand in one production (osxphotos 0.78.1); the script itself has not yet run against a real library |
+
 ## Promotion rule
 
 Upgrade only the demonstrated scope: record project, sequence ID/version, export, source/spec paths, readback, relevant frame/audio measurement, and reviewer limitations. A pristine export can prove technical execution while leaving motion smoothness, sound quality or emotional effect unassessed. Preserve unsuccessful tests and prior previews in the archive; never advertise documentation as an operational technique.
