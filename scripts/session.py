@@ -1270,7 +1270,7 @@ def cmd_preflight(a):
             print(f"NOTE: {n}")
         print(f"result      : {label}")
         return e.code if e.code in (3, 4, 5) else 2
-    print(f"live probe  : get_status connected · {len(r['refused'])}/{len(r['denied'])} denied tools refused by "
+    print(f"live probe  : get_status connected · {len(r['refused'])}/{len(r['checked'])} denied tools refused by "
           "the client without reaching the server")
     first = r["status"].strip().splitlines()
     if first:

@@ -226,6 +226,28 @@ def check_lease(project):
                          + (r.stdout + r.stderr).strip()[-400:], 7)
 
 
+def check_open_project(call, expect_name, project_root):
+    """The open project must be the expected one: its name, a path inside the project root, and no other project
+    open. Anything else stops before any mutation (never switch projects)."""
+    info = call("get_project_info") or {}
+    name, path = info.get("name"), info.get("path")
+    if name != expect_name:
+        raise BuildError(f"the open project is {name!r}, not {expect_name!r}: stop, never switch projects", 7)
+    root = Path(project_root).resolve()
+    try:
+        inside = path and Path(path).resolve().is_relative_to(root)
+    except (OSError, ValueError):
+        inside = False
+    if not inside:
+        raise BuildError(f"the open project {path!r} is not inside the project root {str(root)!r} "
+                         "(a backup or copy with the same name?): stop, never switch projects", 7)
+    others = [o for o in info.get("openProjects") or [] if o.get("path") != path]
+    if others:
+        raise BuildError(f"other projects are open ({', '.join(str(o.get('name')) for o in others)}): "
+                         "ask the director to close them", 7)
+    return info
+
+
 class Builder:
     def __init__(self, client, plan, fps, vids, auds, args):
         self.s, self.plan, self.fps, self.vids, self.auds, self.a = client, plan, fps, vids, auds, args
@@ -237,12 +259,17 @@ class Builder:
     def node(self, src, path=None):
         if src in self.nodes:
             return self.nodes[src]
-        hits = [h for h in self.call("find_project_items", query=src) if h["name"] == src and h.get("type") != "bin"]
+        def find():
+            return [h for h in self.call("find_project_items", query=src) if h["name"] == src and h.get("type") != "bin"]
+        hits = find()
         if not hits and path:
             self.call("import_media", filePaths=[path], targetBinPath=self.a.gfx_bin)
-            hits = [h for h in self.call("find_project_items", query=src) if h["name"] == src and h.get("type") != "bin"]
+            hits = find()
         if not hits:
             raise BuildError(f"project item not found: {src}", 2)
+        if len(hits) > 1:
+            raise BuildError(f"{len(hits)} project items are named {src!r}: rename or remove the duplicates so the "
+                             "plan names one item", 2)
         self.nodes[src] = hits[0]["nodeId"]
         return self.nodes[src]
 
@@ -319,10 +346,7 @@ class Builder:
 
     def run(self, vmap, vt, nv, amap, at, na):
         a, s = self.a, self.s
-        status = self.call("get_status")
-        name = ((status or {}).get("project") or {}).get("name")
-        if name != a.expect_project:
-            raise BuildError(f"the open project is {name!r}, not {a.expect_project!r}: stop, never switch projects", 7)
+        check_open_project(self.call, a.expect_project, a.project)
         if any(q["name"] == a.name for q in self.call("get_sequences")):
             raise BuildError(f"sequence {a.name!r} exists: bump the version instead", 1)
         W, H = self.plan["size"]
@@ -333,7 +357,14 @@ class Builder:
             dest = [h for h in self.call("find_project_items", query=leaf, type="bin") if h["name"] == leaf]
             if seqs and dest:
                 self.call("move_project_item", nodeId=seqs[0]["nodeId"], targetBinPath=a.bin)
+            else:
+                print(f"NOTE: bin {a.bin!r} not found; the sequence stays where Premiere created it")
         cur = [q for q in self.call("get_sequences") if q["name"] == a.name][0]
+        # every track, clip and readback call acts on the active sequence: make it the new one, and check
+        self.call("set_active_sequence", sequence=cur.get("id") or a.name)
+        active = self.call("get_active_sequence") or {}
+        if active.get("name") != a.name:
+            raise BuildError(f"the active sequence is {active.get('name')!r}, not the new {a.name!r}: stop", 2)
         if nv > cur["videoTracks"] or na > cur["audioTracks"]:
             self.call("add_tracks", videoTracks=max(0, nv - cur["videoTracks"]), audioTracks=max(0, na - cur["audioTracks"]))
         names = dict(DEFAULT_TRACK_NAMES, **(self.plan.get("track_names") or {}))
@@ -349,7 +380,7 @@ class Builder:
         for i, v in enumerate(self.vids):
             dur = v["t1"] - v["t0"]
             sin = float(v.get("sourceIn") or 0.0)
-            sout = v.get("sourceOut") if v["kind"] == "clip" and v.get("sourceOut") else sin + dur
+            sout = v.get("sourceOut") if v["kind"] in ("clip", "mov") and v.get("sourceOut") else sin + dur
             r = self.call("overwrite_clip", nodeId=self.node(v["src"], v.get("path")), trackType="video",
                           trackIndex=vmap[i], sourceIn=sin, sourceOut=sout, time=v["t0"])
             cid = [p for p in r["placed"] if p["trackType"] == "video"][0]["clipId"]
@@ -362,9 +393,10 @@ class Builder:
             self.call("set_track_locked", trackType="video", trackIndex=i, locked=True)
         try:
             for i, x in enumerate(self.auds):
+                ain = float(x.get("sourceIn") or 0.0)
                 r = self.call("overwrite_clip", nodeId=self.node(x["src"], x.get("path")), trackType="audio",
-                              trackIndex=amap[i], sourceIn=x.get("sourceIn", 0),
-                              sourceOut=x.get("sourceOut", x.get("sourceIn", 0) + x["t1"] - x["t0"]), time=x["t0"])
+                              trackIndex=amap[i], sourceIn=ain, sourceOut=x.get("sourceOut") or ain + x["t1"] - x["t0"],
+                              time=x["t0"])
                 cid = [p for p in r["placed"] if p["trackType"] == "audio"][0]["clipId"]
                 removed += self.only(r["placed"], "audio", cid)
                 placed.append((x, cid, amap[i]))
@@ -435,7 +467,7 @@ def main(argv=None):
     except (BuildError, prc.ClientError) as e:
         print(f"native_build: {e}", file=sys.stderr)
         return e.code
-    except (OSError, ValueError, KeyError) as e:
+    except (OSError, ValueError, KeyError, TypeError, IndexError) as e:
         print(f"native_build: plan or response error: {e!r}", file=sys.stderr)
         return 1
 

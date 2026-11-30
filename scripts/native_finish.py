@@ -25,6 +25,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -32,13 +33,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import premiere_client as prc  # noqa: E402
-from native_build import BuildError, check_lease  # noqa: E402
+from native_build import BuildError, check_lease, check_open_project  # noqa: E402
 
 
 def measure(path):
     """Integrated loudness (LUFS), loudness range (LU) and true peak (dBTP) with ffmpeg's ebur128."""
-    err = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-af", "ebur128=peak=true",
-                          "-f", "null", "-"], capture_output=True, text=True).stderr
+    try:
+        err = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-af", "ebur128=peak=true",
+                              "-f", "null", "-"], capture_output=True, text=True).stderr
+    except FileNotFoundError:
+        raise BuildError("ffmpeg is not installed: the export exists but cannot be measured", 2)
     summary = err[err.rfind("Summary:"):]
     try:
         i = float(re.search(r"I:\s+(-?[\d.]+|-inf) LUFS", summary).group(1))
@@ -50,6 +54,8 @@ def measure(path):
 
 
 def probe(path):
+    if not shutil.which("ffprobe"):
+        return {"duration": None, "streams": [], "note": "ffprobe not installed"}
     out = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
                           "stream=codec_type,codec_name,width,height,r_frame_rate,sample_rate,channels:format=duration",
                           "-of", "json", str(path)], capture_output=True, text=True).stdout
@@ -94,6 +100,8 @@ def main(argv=None):
     try:
         if not out.is_absolute():
             raise BuildError("--out must be an absolute path")
+        if a.rounds < 1:
+            raise BuildError("--rounds must be at least 1")
         clash = [str(p) for p in [out, *(round_path(out, n) for n in range(1, a.rounds + 1))] if p.exists()]
         if clash:
             raise BuildError(f"would overwrite {', '.join(clash)}: exports are never overwritten; bump the version")
@@ -104,13 +112,13 @@ def main(argv=None):
             connected, _ = s.status(wait=15)
             if not connected:
                 raise prc.ClientError(prc.NOT_CONNECTED, 5)
-            name = ((s.call_json("get_status") or {}).get("project") or {}).get("name")
-            if name != a.expect_project:
-                raise BuildError(f"the open project is {name!r}, not {a.expect_project!r}: stop", 7)
+            check_open_project(s.call_json, a.expect_project, a.project)
             seqs = [q for q in s.call_json("get_sequences") if q["name"] == a.sequence]
             if len(seqs) != 1:
                 raise BuildError(f"{len(seqs)} sequences named {a.sequence!r}", 1)
             sq = seqs[0]
+            if not sq.get("audioTracks"):
+                raise BuildError(f"{a.sequence!r} has no audio tracks: nothing to measure or correct", 1)
             s.call_json("set_active_sequence", sequence=sq["id"])
             rounds, notes, applied = [], [], 0.0
             for n in range(1, a.rounds + 1):
@@ -128,8 +136,8 @@ def main(argv=None):
                     break
                 current = [float(s.call_json("get_track_volume", trackIndex=i).get("volumeDb") or 0.0)
                            for i in range(sq["audioTracks"])]
-                room = a.max_track_gain - max(current)
-                if off > room:
+                room = max(0.0, a.max_track_gain - max(current))
+                if off > room:                    # only a boost can hit the ceiling; a cut is never limited
                     notes.append(f"track gain ceiling {a.max_track_gain:+g} dB limits the offset to {room:+.2f} dB")
                     off = round(room, 2)
                 if abs(off) < 0.05:
@@ -140,7 +148,11 @@ def main(argv=None):
             if a.save:
                 s.call_json("save_project")
         final = rounds[-1]
-        os.replace(final["file"], out)            # our own new file; nothing existing is replaced (checked above)
+        try:
+            os.link(final["file"], out)           # fails if --out appeared meanwhile: never overwrite an export
+        except FileExistsError:
+            raise BuildError(f"{out} appeared during the run; the result stays at {final['file']}", 1)
+        os.unlink(final["file"])
         final = dict(final, file=str(out))
         rounds[-1] = final
         qa = dict(sequence=a.sequence, file=str(out), preset=a.preset, target_lufs=a.target, tp_max=a.tp,

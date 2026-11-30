@@ -108,7 +108,8 @@ class Build(unittest.TestCase):
         shutil.copy(SKILL / "assets" / "harness" / "claude-settings.json", self.project / ".claude" / "settings.json")
         self.log = self.tmp / "requests.jsonl"
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("FAKE_", "FILM_EDITOR_CONNECTOR_"))}
-        self.env.update(FILM_EDITOR_HOME=str(home), FAKE_LOG=str(self.log))
+        self.env.update(FILM_EDITOR_HOME=str(home), FAKE_LOG=str(self.log),
+                        FAKE_PROJECT_PATH=str(self.project / "Sandbox.prproj"))
         pkg_dir = self.tmp / "pkg"
         pkg_dir.mkdir()
         (pkg_dir / "spec.json").write_text(json.dumps({"graphics_layers": [
@@ -184,6 +185,28 @@ class Build(unittest.TestCase):
         self.assertIn("never switch projects", err)
         self.assertEqual(self.calls("create_sequence"), [])
 
+    def test_same_name_project_elsewhere_stops(self):
+        rc, out, err = self.build(FAKE_PROJECT_PATH="/Volumes/Backup/Sandbox.prproj")
+        self.assertEqual(rc, 7, out + err)
+        self.assertIn("not inside the project root", err)
+        self.assertEqual(self.calls("create_sequence"), [])
+
+    def test_another_open_project_stops(self):
+        rc, out, err = self.build(FAKE_OTHER_OPEN="Old.prproj")
+        self.assertEqual(rc, 7, out + err)
+        self.assertEqual(self.calls("create_sequence"), [])
+
+    def test_new_sequence_must_become_active_before_any_placement(self):
+        rc, out, err = self.build(FAKE_NO_ACTIVATE="yes")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("active sequence", err)
+        self.assertEqual(self.calls("overwrite_clip"), [])
+
+    def test_ambiguous_item_names_stop(self):
+        rc, out, err = self.build(FAKE_DUPLICATE="A001.mov")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("named 'A001.mov'", err)
+
     def test_save_only_when_asked_and_clean(self):
         rc, out, err = self.build("--save")
         self.assertEqual(rc, 0, out + err)
@@ -254,7 +277,8 @@ class Finish(unittest.TestCase):
         (self.project / "CLAUDE.md").write_text("# test\n")
         self.log = self.tmp / "requests.jsonl"
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("FAKE_", "FILM_EDITOR_CONNECTOR_"))}
-        self.env.update(FILM_EDITOR_HOME=str(home), FAKE_LOG=str(self.log), FAKE_SEQUENCE="Film v07")
+        self.env.update(FILM_EDITOR_HOME=str(home), FAKE_LOG=str(self.log), FAKE_SEQUENCE="Film v07",
+                        FAKE_PROJECT_PATH=str(self.project / "Sandbox.prproj"))
         self.out = self.tmp / "exports" / "Film_v07.wav"
 
     def tearDown(self):
@@ -291,6 +315,19 @@ class Finish(unittest.TestCase):
         self.assertEqual(rc, 1, out + err)
         self.assertIn("never overwritten", err)
         self.assertEqual(self.out.read_bytes(), b"approved")
+
+    def test_track_gain_ceiling_never_turns_a_boost_into_a_cut(self):
+        rc, out, err = self.finish("--max-track-gain", "6", FAKE_TRACK_DB="8")
+        self.assertEqual(rc, 6, out + err)
+        qa = json.loads(Path(f"{self.out}.qa.json").read_text())
+        self.assertEqual(qa["gain_applied_db"], 0)
+        self.assertEqual(self.volume_calls(), [])
+        self.assertTrue(any("ceiling" in n for n in qa["notes"]))
+
+    def test_wrong_project_path_stops(self):
+        rc, out, err = self.finish(FAKE_PROJECT_PATH="/elsewhere/Sandbox.prproj")
+        self.assertEqual(rc, 7, out + err)
+        self.assertFalse(self.out.exists())
 
     def test_true_peak_ceiling_limits_the_offset_and_reports_it(self):
         rc, out, err = self.finish("--tp", "-15")

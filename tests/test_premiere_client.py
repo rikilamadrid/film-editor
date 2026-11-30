@@ -87,14 +87,33 @@ class Client(Base):
         self.assertIn("REFUSED", out)
         self.assertNotIn("get_timeline_clips", self.sent_tools())
 
-    def test_call_runs_tools_in_order_and_refuses_denied_ones(self):
+    def test_a_sequence_with_a_denied_tool_is_refused_whole(self):
         rc, out, err = self.client("call", "get_project_info", "save_project_as", '{"path": "/tmp/x.prproj"}',
                                    "get_status", "--wait", "1")
         self.assertEqual(rc, 2, out + err)
-        self.assertIn("== get_project_info\n", out)
         self.assertIn("== save_project_as REFUSED", out)
-        self.assertIn("== get_status\n", out)
-        self.assertNotIn("save_project_as", self.sent_tools())
+        self.assertNotIn("== get_project_info", out)
+        self.assertEqual(self.sent_tools(), [], "nothing in a refused sequence reaches the server")
+
+    def test_call_runs_tools_in_order(self):
+        rc, out, err = self.client("call", "get_project_info", "get_status", "--wait", "1")
+        self.assertEqual(rc, 0, out + err)
+        self.assertLess(out.index("== get_project_info"), out.index("== get_status\n"))
+
+    def test_wildcard_and_server_wide_deny_rules(self):
+        for rule in ("mcp__premiere-connector__*", "mcp__premiere-connector", "mcp__premiere-connector__save_*"):
+            (self.project / ".claude" / "settings.json").write_text(json.dumps({"permissions": {"deny": [rule]}}))
+            rc, out, err = self.client("call", "save_project", "--project", str(self.project))
+            self.assertEqual(rc, 2, rule)
+            self.assertIn("REFUSED", out, rule)
+        self.assertNotIn("save_project", self.sent_tools())
+
+    def test_settings_local_rules_count(self):
+        (self.project / ".claude" / "settings.local.json").write_text(json.dumps(
+            {"permissions": {"deny": ["mcp__premiere-connector__get_project_info"]}}))
+        rc, out, err = self.client("call", "get_project_info", "--project", str(self.project))
+        self.assertEqual(rc, 2)
+        self.assertEqual(self.sent_tools(), [])
 
     def test_list_marks_denied_tools(self):
         rc, out, err = self.client("list")

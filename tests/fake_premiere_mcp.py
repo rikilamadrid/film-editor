@@ -15,6 +15,11 @@ Behaviour from the environment:
   FAKE_CRASH      'init': exit before answering initialize, with a message on stderr
   FAKE_PROJECT    the open project's name (default Sandbox.prproj)
   FAKE_SHIFT      an item name whose placements land 0.5 s late (to test readback)
+  FAKE_PROJECT_PATH  the open project's path (default /tmp/sandbox.prproj)
+  FAKE_OTHER_OPEN  a second open project's name
+  FAKE_DUPLICATE  an item name that exists twice (in two bins)
+  FAKE_NO_ACTIVATE  'yes': set_active_sequence does nothing
+  FAKE_TRACK_DB   starting volume of every audio track, dB
   FAKE_SEQUENCE   name of an existing sequence (4 audio tracks) for export/finish tests
   FAKE_BASE_DB    export level offset in dB (default 0): export_sequence writes a 4 s 440 Hz tone with ffmpeg at
                   this level plus the mean track volume, so loudness passes can be measured for real
@@ -103,7 +108,21 @@ def tool(name, args):
         return text({"connected": True, "premiere": "26.3.0",
                      "project": {"name": os.environ.get("FAKE_PROJECT", "Sandbox.prproj")}})
     if name == "get_project_info":
-        return text({"name": os.environ.get("FAKE_PROJECT", "Sandbox.prproj"), "path": "/tmp/sandbox.prproj"})
+        pname = os.environ.get("FAKE_PROJECT", "Sandbox.prproj")
+        path = os.environ.get("FAKE_PROJECT_PATH", "/tmp/sandbox.prproj")
+        open_ = [{"name": pname, "path": path}]
+        if os.environ.get("FAKE_OTHER_OPEN"):
+            open_.append({"name": os.environ["FAKE_OTHER_OPEN"], "path": "/elsewhere/" + os.environ["FAKE_OTHER_OPEN"]})
+        return text({"name": pname, "path": path, "openProjects": open_,
+                     "activeSequence": state.get("active")})
+    if name == "set_active_sequence":
+        if os.environ.get("FAKE_NO_ACTIVATE") != "yes":
+            state["active"] = next(s["name"] for s in state["sequences"]
+                                   if args["sequence"] in (s.get("id"), s["name"]))
+        return text({"active": state.get("active")})
+    if name == "get_active_sequence":
+        s = next((s for s in state["sequences"] if s["name"] == state.get("active")), None)
+        return text({"id": s.get("id"), "name": s["name"]} if s else {"name": None})
     if name == "get_sequences":
         return text([{k: s.get(k) for k in ("id", "name", "videoTracks", "audioTracks")} for s in state["sequences"]])
     if name == "create_sequence":
@@ -113,7 +132,9 @@ def tool(name, args):
         return text({"created": args["name"]}, {"changes": ["sequence"]})
     if name == "find_project_items":
         q, t = args.get("query", ""), args.get("type")
-        return text([dict(v) for v in state["items"].values() if q in v["name"] and (not t or v["type"] == t)])
+        hits = [dict(v) for v in state["items"].values() if q in v["name"] and (not t or v["type"] == t)]
+        hits += [dict(h, nodeId=h["nodeId"] + "-copy") for h in hits if h["name"] == os.environ.get("FAKE_DUPLICATE")]
+        return text(hits)
     if name == "import_media":
         for path in args["filePaths"]:
             n = os.path.basename(path)
@@ -146,13 +167,16 @@ def tool(name, args):
     if name == "get_timeline_clips":
         return text({"clips": state["clips"]})
     if name == "get_track_volume":
-        return text({"trackIndex": args["trackIndex"], "volumeDb": state["volumes"].get(args["trackIndex"], 0.0)})
+        start = float(os.environ.get("FAKE_TRACK_DB", "0"))
+        return text({"trackIndex": args["trackIndex"], "volumeDb": state["volumes"].get(args["trackIndex"], start)})
     if name == "set_track_volume":
         state["volumes"][args["trackIndex"]] = args["volumeDb"]
         return text({"trackIndex": args["trackIndex"], "volumeDb": args["volumeDb"]}, {"changes": ["volume"]})
     if name == "export_sequence":
         n = seq()["audioTracks"]
-        level = float(os.environ.get("FAKE_BASE_DB", "0")) + sum(state["volumes"].get(i, 0.0) for i in range(n)) / n
+        start = float(os.environ.get("FAKE_TRACK_DB", "0"))
+        level = float(os.environ.get("FAKE_BASE_DB", "0")) + sum(state["volumes"].get(i, start) - start
+                                                                  for i in range(n)) / n
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
                         "-af", f"volume={level}dB", args["outputPath"]], check=True)
         return text({"exported": args["outputPath"], "exists": True}, {"changes": []})

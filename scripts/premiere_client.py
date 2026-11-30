@@ -15,13 +15,16 @@ Options: --project ROOT (adds the project's .claude/settings.json deny rules), -
 The server is found as in session.py: FILM_EDITOR_CONNECTOR_NODE/_SERVER, else FILM_EDITOR_HOME/connector.json.
 
 Deny list: the skill's canonical list (assets/harness/claude-settings.json) plus any premiere-connector rule in
-the project's .claude/settings.json. A project can add denied tools, never remove one. A denied tool is
-refused here and is never sent to the server.
+the project's .claude/settings.json and .claude/settings.local.json. A project can add denied tools, never remove
+one; `mcp__premiere-connector__*`, the bare `mcp__premiere-connector` and glob patterns are honoured. A denied tool
+is refused here and is never sent to the server. A `call` sequence with a denied tool is refused whole, before
+anything is sent; it stops at the first tool error.
 
 Exit codes: 0 ok, 1 usage, 2 refused (denied tool) or tool error, 3 connector not configured,
 4 timeout (Premiere did not answer), 5 server failed or Premiere not connected.
 """
 import argparse
+import fnmatch
 import json
 import os
 import queue
@@ -70,11 +73,24 @@ def connector_paths():
 
 
 def _rules(path):
+    """Deny patterns for this server in one settings file: tool names or globs; '*' denies every tool."""
     try:
         rules = json.loads(Path(path).read_text()).get("permissions", {}).get("deny", [])
     except (OSError, ValueError, AttributeError):
         return set()
-    return {r[len(PREFIX):] for r in rules if isinstance(r, str) and r.startswith(PREFIX)}
+    out = set()
+    for r in rules:
+        if not isinstance(r, str):
+            continue
+        if r in (f"mcp__{SERVER_NAME}", f"mcp__{SERVER_NAME}__"):
+            out.add("*")                                  # the whole server denied
+        elif r.startswith(PREFIX):
+            out.add(r[len(PREFIX):] or "*")
+    return out
+
+
+def is_denied(tool, patterns):
+    return any(tool == p or fnmatch.fnmatchcase(tool, p) for p in patterns)
 
 
 def default_denied():
@@ -89,7 +105,8 @@ def denied_tools(project=None):
     """Canonical list plus the project's own premiere-connector deny rules: a project can only add."""
     denied = default_denied()
     if project:
-        denied |= _rules(Path(project) / ".claude" / "settings.json")
+        for name in ("settings.json", "settings.local.json"):
+            denied |= _rules(Path(project) / ".claude" / name)
     return denied
 
 
@@ -200,7 +217,7 @@ class Client:
 
     def call(self, tool, arguments=None, timeout=None):
         """{'tool', 'text', 'is_error'}; a denied tool raises before anything is sent."""
-        if tool in self.denied:
+        if is_denied(tool, self.denied):
             raise ClientError(f"{tool} is denied for this project; it was not sent to Premiere. "
                               "Never work around a denied tool: say it is unavailable.", 2)
         result = self.request("tools/call", {"name": tool, "arguments": arguments or {}}, timeout=timeout, label=tool)
@@ -212,7 +229,7 @@ class Client:
 
         prmcp mutations can answer with two JSON text blocks: the result, then a change report. The first block
         that parses as JSON is the result; text that is not JSON is returned as a string."""
-        if tool in self.denied:
+        if is_denied(tool, self.denied):
             self.call(tool)                       # raises the refusal
         result = self.request("tools/call", {"name": tool, "arguments": arguments}, label=tool)
         blocks = [c.get("text", "") for c in result.get("content", []) if c.get("type") == "text"]
@@ -271,8 +288,11 @@ def probe(project=None, wait=15.0, timeout=None):
         if "get_status" not in tools:
             raise ClientError("the connector server does not offer get_status: wrong server or version", 5)
         report["denied"] = sorted(c.denied)
-        report["server_exposes_denied"] = sorted(c.denied & set(tools))
-        for tool in sorted(c.denied):
+        report["server_exposes_denied"] = sorted(t for t in tools if is_denied(t, c.denied))
+        # every named denied tool, plus every offered tool a pattern denies
+        targets = sorted({p for p in c.denied if not any(ch in p for ch in "*?[")} | set(report["server_exposes_denied"]))
+        report["checked"] = targets
+        for tool in targets:
             sent_before = c.next_id
             try:
                 c.call(tool)
@@ -320,7 +340,7 @@ def main(argv=None):
             r = probe(a.project, wait=a.wait, timeout=a.timeout)
             out.append(r)
             if not a.json:
-                print(f"premiere-connector live: get_status connected · {len(r['refused'])}/{len(r['denied'])} "
+                print(f"premiere-connector live: get_status connected · {len(r['refused'])}/{len(r['checked'])} "
                       "denied tools refused by the client before reaching the server")
                 if r["server_exposes_denied"]:
                     print("NOTE: the server still offers " + ", ".join(r["server_exposes_denied"])
@@ -328,38 +348,39 @@ def main(argv=None):
         elif a.cmd == "list":
             with open_client(a.project, a.timeout) as c:
                 tools = c.list_tools()
-                out = [{"tool": t, "denied": t in c.denied} for t in tools]
+                out = [{"tool": t, "denied": is_denied(t, c.denied)} for t in tools]
                 if not a.json:
                     for t in tools:
-                        print(t + ("  [DENIED]" if t in c.denied else ""))
+                        print(t + ("  [DENIED]" if is_denied(t, c.denied) else ""))
         else:
             calls = parse_calls(a.items)
             if not calls:
                 raise ClientError("call needs at least one TOOL", 1)
             rc = 0
+            denied = denied_tools(a.project)
+            refused = [t for t, _ in calls if is_denied(t, denied)]
+            if refused:                       # refuse the whole sequence before anything is sent
+                for tool in refused:
+                    msg = (f"{tool} is denied for this project; nothing in this sequence was sent to Premiere. "
+                           "Never work around a denied tool: say it is unavailable.")
+                    out.append({"tool": tool, "refused": msg})
+                    if not a.json:
+                        print(f"== {tool} REFUSED\n{msg}")
+                if a.json:
+                    print(json.dumps(out, indent=2))
+                return 2
             with open_client(a.project, a.timeout) as c:
-                if any(t not in c.denied for t, _ in calls):
-                    connected, text = c.status(wait=a.wait)
-                    if not connected:
-                        raise ClientError(NOT_CONNECTED + f" get_status said: {text.strip()[:300]}", 5)
+                connected, text = c.status(wait=a.wait)
+                if not connected:
+                    raise ClientError(NOT_CONNECTED + f" get_status said: {text.strip()[:300]}", 5)
                 for tool, args in calls:
-                    try:
-                        r = c.call(tool, args)
-                    except ClientError as e:
-                        if e.code != 2:
-                            raise
-                        r = {"tool": tool, "refused": str(e)}
-                        rc = 2
-                    if r.get("is_error"):
-                        rc = 2
+                    r = c.call(tool, args)
                     out.append(r)
                     if not a.json:
-                        if "refused" in r:
-                            print(f"== {tool} REFUSED\n{r['refused']}")
-                        else:
-                            print(f"== {tool}{' ERROR' if r['is_error'] else ''}\n{r['text']}")
-                    if rc == 2 and r.get("is_error"):
-                        break                 # stop a sequence at the first tool error: later calls may depend on it
+                        print(f"== {tool}{' ERROR' if r['is_error'] else ''}\n{r['text']}")
+                    if r["is_error"]:
+                        rc = 2
+                        break                 # stop at the first tool error: later calls may depend on it
             if a.json:
                 print(json.dumps(out, indent=2))
             return rc

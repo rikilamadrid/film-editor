@@ -9,8 +9,9 @@ Discover tools with ToolSearch (`+premiere-connector <keyword>`); never assume a
 ## 1. Before touching a timeline
 
 0. **Connector preflight, every production start and after any connector restart:**
-   `python3 scripts/session.py preflight --project <root>` (exit 0, `result: ready`). It checks that no other
-   session owns port 8095, that the harness deny rules are configured, then starts the connector through
+   `python3 scripts/session.py preflight --project <root>` (exit 0, `result: ready`). It refuses when another
+   session owns port 8095 (when listeners cannot be inspected, it says so in a NOTE: confirm no other session
+   operates Premiere), that the harness deny rules are configured, then starts the connector through
    `scripts/premiere_client.py`, waits for the panel, proves `get_status` reports `connected: true`, and proves
    each denied tool is refused by the client without reaching the server. Results: 2 blocked (another session
    operates Premiere, or deny rules missing), 3 connector not configured, 4 timeout (usually a modal dialog in
@@ -41,10 +42,12 @@ python3 scripts/premiere_client.py probe --project <root>                       
 ```
 
 It reads the server from `FILM_EDITOR_HOME/connector.json` (or `FILM_EDITOR_CONNECTOR_NODE/_SERVER`). Its deny list
-is the skill's canonical list (`assets/harness/claude-settings.json`) plus any `mcp__premiere-connector__` deny rule
-in the project's `.claude/settings.json`: a project can add tools, never remove one. A denied tool is refused and
-never sent. Each call has a timeout (`--timeout`, default 90 s); a timeout is reported with the modal-dialog
-diagnosis and exit 4. A sequence of calls stops at the first tool error. If a harness connector is already running,
+is the skill's canonical list (`assets/harness/claude-settings.json`) plus any premiere-connector deny rule in the
+project's `.claude/settings.json` and `.claude/settings.local.json` (tool names, globs such as
+`mcp__premiere-connector__save_*`, `mcp__premiere-connector__*` or the bare server name): a project can add tools,
+never remove one. A denied tool is refused and never sent; a `call` sequence that contains one is refused whole,
+before anything is sent. Each call has a timeout (`--timeout`, default 90 s); a timeout is reported with the
+modal-dialog diagnosis and exit 4. A sequence of calls stops at the first tool error. If a harness connector is already running,
 prmcp relays the client through it, so there is still one link to the panel. Every rule in this manual applies to
 calls made through the client exactly as to harness tool calls.
 
@@ -291,7 +294,10 @@ locally: `get_project_items recursive:true`, then test every `mediaPath` exists 
 A plan JSON (plus graphics package specs) becomes an editable Premiere sequence through the connector itself, not an
 XML import; `native_finish.py` exports, measures and applies the final gain natively. Both run only in the operator
 session: `preflight` ready, Premiere lease held (`session.py check --premiere` is run first), and the open project
-named on the command line (`--expect-project "My Film.prproj"`; anything else stops before any mutation). Both use
+named on the command line (`--expect-project "My Film.prproj"`), with its path inside `--project` and no other
+project open; anything else stops before any mutation (a same-named backup elsewhere does not pass). The builder
+makes the new sequence active and checks it with `get_active_sequence` before placing anything, and refuses a
+plan item whose name matches more than one project item. Both use
 `premiere_client.py`, so the deny list holds. `native_build.py --dry-run` prints the track allocation without
 Premiere. Plan and spec fields are in the script's `--help`.
 
@@ -317,7 +323,8 @@ Lessons they encode, verified on Premiere 26.3 in production:
   lower-z layer and free in time. Overlaps of up to 2 frames (rounding) share a lane. Audio: spine, secondary,
   ambience tiers. Track names default to the tier names; a plan may set `track_names`.
 - **Readback is the proof.** Every placement is compared with the plan (start and end within one frame, same
-  track), plus the video and audio item counts. Problems exit 6 and are written to the build report; the project
+  track), plus the video and audio item counts. It does not read back source in/out, transforms, crops, clip
+  gain or Lumetri values: check those in exported frames and the audio measurement. Problems exit 6 and are written to the build report; the project
   is saved (`--save`) and empty tracks removed (`--remove-empty-tracks`) only when asked and only after a clean
   readback.
 - **Two JSON blocks.** Mutations can answer with two text blocks (result, then a change report); the client
