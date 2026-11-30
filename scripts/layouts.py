@@ -83,11 +83,15 @@ def tiles(clips, length, beat=0.25, note=''):
         _sub(c, 2 + i, fit_h=0.5, x=x, y=y, delay=round(i * beat, 3), audio='mute') for i, (c, (x, y)) in enumerate(zip(clips, pos))]}
 
 
+def _id(s):
+    return s.get('clip', s.get('path'))          # edit_build accepts a media id or a direct path per panel
+
+
 def rects(stack, W, H, aspects):
     """Screen rectangles (x0, y0, x1, y1) of a stack's panels; aspects: clip -> display h/w."""
     out = []
     for s in stack:
-        a = aspects.get(s['clip'], PORTRAIT)
+        a = aspects.get(_id(s), PORTRAIT)
         if 'fit_h' in s:
             h = s['fit_h'] * H; w = h / a
             cx, cy = s['x'] * W, (s['y'] * H if s['y'] <= 1 else s['y'])
@@ -104,12 +108,12 @@ def check(stack, W, H, aspects, tol=1.0):
     R = rects(stack, W, H, aspects)
     for s, (x0, y0, x1, y1) in zip(stack, R):
         if x0 < -tol or y0 < -tol or x1 > W + tol or y1 > H + tol:
-            probs.append(f"{s['clip']}: panel leaves the frame ({x0:.0f},{y0:.0f})-({x1:.0f},{y1:.0f})")
+            probs.append(f"{_id(s)}: panel leaves the frame ({x0:.0f},{y0:.0f})-({x1:.0f},{y1:.0f})")
     for i in range(len(R)):
         for j in range(i + 1, len(R)):
             a, b = R[i], R[j]
             if min(a[2], b[2]) - max(a[0], b[0]) > tol and min(a[3], b[3]) - max(a[1], b[1]) > tol:
-                probs.append(f"{stack[i]['clip']} / {stack[j]['clip']}: panels overlap")
+                probs.append(f"{_id(stack[i])} / {_id(stack[j])}: panels overlap")
     if sum(1 for s in stack if s.get('audio') == 'sync') > 1:
         probs.append('more than one audible panel')
     return probs
@@ -144,8 +148,9 @@ def main():
             if 'stack' not in it:
                 continue
             for s in it['stack']:
-                if s['clip'] not in aspects and s['clip'] in media:
-                    aspects[s['clip']] = _aspect(media[s['clip']])
+                cid = _id(s)
+                if cid not in aspects and (cid in media or 'path' in s):
+                    aspects[cid] = _aspect(media.get(cid, s.get('path')))
             n += 1
             for p in check(it['stack'], W, H, aspects):
                 bad += 1; print(f"{ch.get('name', '?')}: {p}")

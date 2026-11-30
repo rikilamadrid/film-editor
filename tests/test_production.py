@@ -564,6 +564,21 @@ def layouts_compositions_fit_the_frame_and_flag_collisions():
     assert [s["audio"] for s in seq["stack"]] == ["mute", "sync", "mute"] and seq["stack"][2]["delay"] == 1.0
     off = L.offset("A", 3, side="left")
     assert off["frame"] == "paper" and off["x"] < 0.5
+    with tempfile.TemporaryDirectory() as t:                # the CLI: exit 1 and one line per problem
+        t = Path(t)
+        intent = {"size": [1920, 1080], "chapters": [{"name": "One", "items": [L.diptych("A", "B", 3), bad]}]}
+        (t / "i.json").write_text(json.dumps(intent))
+        rc, out = run(SCRIPTS / "layouts.py", "check", t / "i.json", "--aspect", "A=1.7778", "--aspect", "B=1.7778")
+        assert rc == 1 and "One: A / B: panels overlap" in out and "2 compositions checked, 1 problems" in out, out
+        src = t / "v.mp4"                                    # a panel given by path: aspect from ffprobe
+        if shutil.which("ffmpeg"):
+            ff("-f", "lavfi", "-i", "color=c=gray:s=360x640:r=30:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", src)
+            by_path = L.diptych("A", "B", 3)
+            by_path["stack"][0] = {k: v for k, v in by_path["stack"][0].items() if k != "clip"}
+            by_path["stack"][0]["path"] = str(src)
+            (t / "p.json").write_text(json.dumps({"size": [1920, 1080], "chapters": [{"items": [by_path]}]}))
+            rc, out = run(SCRIPTS / "layouts.py", "check", t / "p.json")
+            assert rc == 0 and "1 compositions checked, 0 problems" in out, out
 
 
 @case
@@ -609,6 +624,22 @@ def frame_track_search_suggests_a_window_that_keeps_the_subject():
     best = ft.search_window(shot, frames, 1920, 1080, 5, None, 0.8, step=0.5)
     assert first["frames"] < first["sampled"], first      # the subject is lost in half the window
     assert best and best["at"] >= 6.0 and best["coverage"] >= 0.9, (first, best)
+
+    # CLI: the current window keeps the subject in 4 of the 5 frames where it is detected (coverage 0.8) but has no
+    # subject in the other 11; a window later on with the subject central in every other frame scores 0.5 and must
+    # be suggested (scores compare frames without a subject the same way on both sides)
+    ys = [0.0, 0.0, 0.0, 0.05, 0.1]
+    gappy = [{"clip": "P", "t": round(i / 5, 3), "w": 540, "h": 960,
+              "humans": ([[0.4, ys[i - 5], 0.2, 0.25]] if 5 <= i < 10 else []) if i < 30
+              else ([[0.4, 0.4, 0.2, 0.25]] if i % 2 else [])} for i in range(60)]
+    with tempfile.TemporaryDirectory() as t:
+        t = Path(t)
+        (t / "plan.json").write_text(json.dumps({"size": [1920, 1080], "shots": [dict(shot, rec_in=10.0)]}))
+        (t / "d.jsonl").write_text("".join(json.dumps(d) + "\n" for d in gappy))
+        rc, out = run(SCRIPTS / "frame_track.py", t / "plan.json", t / "o.json", "--detections", t / "d.jsonl", "--search")
+        rec = json.loads((t / "o.json").read_text())["P@10.000"]
+        assert rc == 0 and rec["verdict"] == "low" and rec["coverage"] == 0.8, (out, rec)
+        assert rec.get("suggest", {}).get("at", 0) >= 6.0 and "try at" in out, (out, rec)
 
 
 

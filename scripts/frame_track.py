@@ -298,7 +298,9 @@ def main():
                 else:
                     whole = sorted(dets.get(s.get('clip'), []), key=lambda d: d['t'])
                 best = search_window(s, whole, W, H, a.fps, seeds.get(key), a.min_coverage, a.step)
-                if best and (rec['coverage'] is None or best['coverage'] > rec['coverage']):
+                # compare like with like: the window score counts frames without a subject against the window
+                cur = (rec['coverage'] or 0.0) * rec['frames'] / max(1, rec.get('sampled', len(frames)))
+                if best and best['coverage'] > cur + 1e-9:
                     rec['suggest'] = best
             res[key] = rec
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
