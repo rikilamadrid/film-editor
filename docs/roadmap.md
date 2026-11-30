@@ -20,6 +20,15 @@ Next for it: live verification of the remaster apply list in Premiere (and a hel
 subject-aware vertical recomposition by default on macOS, chapter cards rendered automatically, caption download into
 dialogue search once local transcription lands, and audio fingerprints robust to re-mixes.
 
+## Released in 1.3.0
+
+Film Vault: registered external archive volumes with UUID and marker checks, copy-first archive, SHA-256 verify and
+restore, offline `.prproj` relinking of restored copies, verified local reclamation through the Trash, an operations
+journal, and incremental multi-part Takeout ingestion into vault envelopes. See [Film Vault](film-vault.md).
+
+Next for it: a schema-2 library page across all collections with a local mirror, a live Premiere reopen check of
+relinked projects, and a non-hard-link publication fallback for drives without hard links.
+
 ## Next (deferred from 1.1.0)
 
 - An intent language for paper edits (lengths in bars of each chapter's cue, fixed structural anchors, date order between anchors, laugh in-points from sound events), generating `edit_build.py` intents.
@@ -33,7 +42,7 @@ dialogue search once local transcription lands, and audio fingerprints robust to
 
 These are being built in a long-form documentary production (a personal film that grows over a year, with long and short companion films):
 
-- **Media-source adapters**, starting with Apple Photos. Import by date window, album and keyword, with iCloud originals downloaded for exactly that selection, is in *Unreleased* (`scripts/photos_import.py`). Still to come: discovery by place and person, and retrieving only the originals a cut uses.
+- **Media-source adapters**, starting with Apple Photos. Import by date window, album and keyword, with iCloud originals downloaded for exactly that selection, is in 1.3.0 (`scripts/photos_import.py`). Still to come: discovery by place and person, and retrieving only the originals a cut uses.
 - **Persistent media catalogue**: one record per asset with stable identifiers, so a library is analysed once and only new material is processed (**incremental ingestion**).
 - **Adaptive frame sampling and contact sheets**: more frames where the picture changes, fewer where it doesn't; visual analysis cached and reused.
 - **Local multilingual transcription** with whisper.cpp: Spanish, English and mixed speech, timestamped, with uncertain words marked rather than guessed. Transcripts cached per asset.

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Offline catalogue and privacy regression tests; synthetic metadata only."""
+import os as _os, tempfile as _tempfile
+_os.environ['FILM_EDITOR_HOME'] = _tempfile.mkdtemp(prefix='film-editor-test-home-')  # never the real journal
 import base64
 import hashlib
 import importlib.util

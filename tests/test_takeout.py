@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Synthetic offline Takeout ingestion tests. No personal fixtures or network."""
+import os as _os, tempfile as _tempfile
+_os.environ['FILM_EDITOR_HOME'] = _tempfile.mkdtemp(prefix='film-editor-test-home-')  # never the real journal
 import contextlib
 import importlib.util
 import io

@@ -9,7 +9,6 @@ All notable changes to Film Editor, by Lamadrid Labs. The format follows [Keep a
 ## Unreleased
 
 ### Added
-- **Apple Photos import** (`scripts/photos_import.py`, optional osxphotos on macOS): `inspect` a date window, album and optional keyword read-only (counts, photo/video split, total size, iCloud-only originals it would download); `import` unedited originals of exactly that selection into `00 - Source/photos/` with iCloud download, size check against the library's original size, SHA-256 manifest in `.film-editor/ingest/`, read-only files, no overwrites and idempotent re-runs; `verify` re-hashes. osxphotos is detected, never installed. `tests/test_photos.py` mocks osxphotos (no Photos library); generalised from a manual production run with osxphotos 0.78.1, with no personal material.
 - Default two-asset cover policy: every finished video ships with one YouTube thumbnail and one Instagram cover on real frames of the finished film, unless explicitly disabled. `references/publication.md` (sections 0, 3b, 3c: grid-safe zones, text and design rules, frame selection, local measured verification incl. OCR at phone and tile size), workflow stage 13 gate, delivery-qa checklist, SKILL.md; planned `scripts/cover_render` in the roadmap.
 - `references/motion-design.md`: text on footage (shaped local ink pool plus fine contour, phone-size maths, entrances readable from frame 3, measured contrast on the real export, the OCR limit on tracked small caps) and panel-synchronised counting reveals.
 - `references/sound-and-music.md`: selective score, matching several recordings into one instrument world, entries and exits on measured breaths, accents harvested from the score, rights per recording (evidence, checksums, undocumented-instrument risk, Content ID).
@@ -19,7 +18,29 @@ All notable changes to Film Editor, by Lamadrid Labs. The format follows [Keep a
 - The "scrim, not outlines" line in `motion-design.md` now allows a shaped local scrim with a fine contour; the "no baked ducking" line in `sound-and-music.md` now allows final-level stems when the NLE cannot host the automation.
 - `docs/roadmap.md`: planned scripts for these techniques.
 
-The other Media Intelligence capabilities being validated in a documentary production (Apple Photos discovery by place and person, per-cut iCloud retrieval, local transcription, incremental ingestion; see `docs/roadmap.md`) move to the next minor release.
+Nothing else yet. The other Media Intelligence capabilities being validated in a documentary production (Apple Photos discovery by place and person, per-cut iCloud retrieval, local transcription, incremental ingestion; see `docs/roadmap.md`) are not part of 1.3.0 and move to a later minor release.
+
+## 1.3.0 — 2026-11-30
+
+Film Vault: copy-first permanent archive storage and restoration, with a private unified library. Apple Photos import: bring a production's originals out of a Photos library, verified byte for byte.
+
+### Added
+- **Apple Photos import** (`scripts/photos_import.py`, optional osxphotos on macOS): `inspect` a date window, album and optional keyword read-only (counts, photo/video split, total size, iCloud-only originals it would download); `import` unedited originals of exactly that selection into `00 - Source/photos/` with iCloud download, size check against the library's original size, SHA-256 manifest in `.film-editor/ingest/`, read-only files, no overwrites and idempotent re-runs; `verify` re-hashes. osxphotos is detected, never installed. `tests/test_photos.py` mocks osxphotos (no Photos library); generalised from a manual production run with osxphotos 0.78.1, with no personal material.
+- `scripts/vault.py`: persistent private configuration, mounted-volume UUID and marker checks, copy-first archival manifests, relative payload paths, SHA-256 verification, conflict-safe resume, restoration, safe internal symlinks and explicit exclusion records. Archive/verify/restore never delete or overwrite projects.
+- `vault.py relink`: offline prefix rewrite of media paths in a new copy of a gzip/XML `.prproj`, with a report of rewritten, unmatched, relative and missing references. Never in place, never on the vault; not a Premiere reopening test.
+- `vault.py reclaim-plan` / `reclaim-apply`: read-only plan of files byte-identical to a verified envelope (size + SHA-256, `.prproj` references marked, logical bytes and APFS caveat), excluding project files, auto-saves and referenced media (matched case- and Unicode-insensitively) by default (`--include-project-media`, `--project-root`), then application confirmed by an HMAC token keyed in FILM_EDITOR_HOME that re-verifies the vault copy and then the local file and stat immediately before each move, uses the source volume's Trash (`--trash-dir`), skips cross-device files, deletes only with `--permanent`, and journals each action. Vault drives need hard links (APFS/HFS+/ext4; not exFAT).
+- Operations journal (`vault-operations.jsonl`) for archive, verify, restore, relink, reclaim and Takeout import; `vault.py ops` lists interrupted or failed operations. Clearer disconnect, unmounted-folder and swapped-marker messages; mid-operation drive loss is reported as resumable.
+- `takeout_batch.py --vault-envelope`, persistent per-part tracker, metadata-only later parts reconciled onto earlier films with conflicts recorded (a record with a conflicting video ID or filename contributes nothing), completeness kept after imported ZIPs are moved, and checksum duplicate detection across parts.
+- Archives may not be created inside another envelope; restore stages temporary files inside the destination; the vault catalogue is written atomically.
+- Read-only Premiere gzip/XML dependency reporting, with offline-reference limits kept distinct from live relinking and reopening.
+- `scripts/takeout_batch.py`: stable completed-part observations, partial-download exclusion, integrity-checked incremental Takeout imports, cross-part metadata reconciliation and explicit expected-part completeness.
+- `scripts/vault_catalogue.py`: a local portal connecting archived productions, final exports and historical-film records while preserving project catalogues.
+- Vault guide, agent workflow, natural-language examples, capability status and focused synthetic safety/round-trip tests. Personal volume identities, paths, media and migration evidence remain local.
+
+### Safety and limits
+- Copy and verification precede any local-cleanup proposal; local removal needs explicit director approval. All originals, Takeout ZIPs and active productions are protected.
+- A vault is archival storage, not an independent backup. Logical byte totals and APFS allocated estimates are reported separately from measured physical recovery.
+- Production-specific verification reports hold actual migration evidence; no live Premiere reopening, automatic external-dependency consolidation or browser-playback claim follows from offline tests.
 
 ## 1.2.0 — 2026-11-30
 

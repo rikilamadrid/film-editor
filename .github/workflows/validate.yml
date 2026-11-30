@@ -11,11 +11,11 @@ jobs:
   skill:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: film-editor          # the folder name must match the skill name
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install ffmpeg
@@ -42,6 +42,10 @@ jobs:
           python3 film-editor/tests/test_takeout.py
           python3 film-editor/tests/test_catalogue.py
           python3 film-editor/tests/test_previews.py
+      - name: Film Vault and multipart archive library
+        run: |
+          python3 film-editor/tests/test_vault.py
+          python3 film-editor/tests/test_vault_library.py
       - name: Apple Photos import (osxphotos mocked)
         run: python3 film-editor/tests/test_photos.py
       - name: Shell syntax
@@ -50,9 +54,9 @@ jobs:
   secrets:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
+      - uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -69,3 +69,12 @@ The plan never contains anything referenced by a `.prproj`, anything in source o
 - **Previews and auto-saves** live next to the project. Auto-saves are bounded by `BE.Prefs.AutoSave.MaxProjectVersions`; video previews can be deleted from Premiere (Sequence > Delete Render Files) when space is critical.
 - **Never** delete the Media Cache database or preview files while Premiere is open.
 - **If Premiere quits:** look for real evidence before blaming disk space: `~/Library/Logs/DiagnosticReports`, `~/Library/Logs/Adobe/Adobe Premiere Pro <ver>/`, and the Sentry minidumps under `~/Library/Caches/Adobe/Premiere Pro/<ver>/SentryIO-db`.
+
+## External archive storage
+
+Use `references/film-vault.md` for persistent external-vault identity, copy-first archive/restore and unified
+browsing. `scripts/vault.py status` checks the configured mount, UUID and marker before vault access. Check storage
+on the destination volume; never substitute an internal folder when the drive disconnects. Vault commands retain
+local sources. Removing completed local copies requires a verified report and explicit director approval; this is
+separate from routine cache housekeeping. Film Vault is archival storage, not an independent backup. Report logical
+bytes and allocated estimates separately: APFS shared extents make exact physical recovery unknowable beforehand.
