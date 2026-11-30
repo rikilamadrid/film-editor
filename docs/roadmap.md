@@ -20,6 +20,15 @@ Next for it: live verification of the remaster apply list in Premiere (and a hel
 subject-aware vertical recomposition by default on macOS, chapter cards rendered automatically, caption download into
 dialogue search once local transcription lands, and audio fingerprints robust to re-mixes.
 
+## Released in 1.3.0
+
+Film Vault: registered external archive volumes with UUID and marker checks, copy-first archive, SHA-256 verify and
+restore, offline `.prproj` relinking of restored copies, verified local reclamation through the Trash, an operations
+journal, and incremental multi-part Takeout ingestion into vault envelopes. See [Film Vault](film-vault.md).
+
+Next for it: a schema-2 library page across all collections with a local mirror, a live Premiere reopen check of
+relinked projects, and a non-hard-link publication fallback for drives without hard links.
+
 ## Next (deferred from 1.1.0)
 
 - An intent language for paper edits (lengths in bars of each chapter's cue, fixed structural anchors, date order between anchors, laugh in-points from sound events), generating `edit_build.py` intents.

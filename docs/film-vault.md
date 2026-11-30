@@ -11,6 +11,10 @@ and the standard library. Volume identity requires `diskutil` on macOS or `findm
 Takeout technical inspection, thumbnails and optional browser previews need `ffprobe` / `ffmpeg`. Premiere and its
 connector are needed only when reopening and editing a restored production.
 
+The vault drive must use a filesystem with hard links: **APFS** or Mac OS Extended (HFS+) on macOS, ext4 or similar
+on Linux. Archive, register and relink publish files exclusively with hard links, so exFAT and FAT drives fail closed
+(`Operation not supported`) without writing data. Reformat such a drive, or choose another, before registering it.
+
 Commands below run from the installed skill directory. Paths are examples; substitute your own mounted drive and
 project folders. Registration never creates a missing mount path.
 
@@ -96,7 +100,7 @@ python3 scripts/takeout_batch.py scan "/path/Inbox/YouTube Takeout" --source "/p
 python3 scripts/takeout_batch.py import "/path/Inbox/YouTube Takeout" --source "/path/Previous ZIPs" --project "/path/YouTube Library" --expected-parts 26
 ```
 
-Two unchanged observations at least 60 seconds apart and subsequent ZIP integrity checks are required before import. Browser partials such as
+Two unchanged observations at least 60 seconds apart and subsequent ZIP integrity checks are required before import. If any stable part fails its integrity check, that import run imports nothing; replace or remove the damaged part and rerun. Browser partials such as
 `.crdownload` and `.part` are excluded; a final-looking filename alone is insufficient. Changed files are deferred.
 Original ZIPs stay in place. Metadata can arrive in a later part and is reconciled with the unified film library;
 unknown or conflicting fields remain explicit. Expected-part accounting stays incomplete until every expected
@@ -121,11 +125,21 @@ python3 scripts/vault.py reclaim-apply "/path/reports/reclaim-plan.json" --confi
 ```
 
 The plan is read-only. It lists only files whose size and SHA-256 match both the verified manifest and the vault copy,
-excludes everything changed, unarchived or symlinked, marks media referenced by `.prproj` files, totals logical bytes
-and prints a confirmation token. `--only FOLDER` limits it. `reclaim-apply` needs that token, refuses an edited plan, and
-immediately before each removal re-checks the local file's stat and checksum and the vault copy's checksum. It moves files
-to the Trash on the same volume (`Film Vault reclaim TOKEN/`), or refuses unless you pass `--permanent`. Files in the Trash
-free no space until the Trash is emptied. Every action is journalled; `vault.py ops` lists unfinished operations.
+excludes everything changed, unarchived or symlinked and AppleDouble `._*` files, totals logical bytes (hard-linked
+files are counted but free nothing until every link goes) and prints a confirmation token. By default it also excludes
+`.prproj` files, Premiere auto-saves and any media referenced by a `.prproj` under the source; `--project-root DIR`
+adds other productions to that reference scan, which covers only the roots listed. `--include-project-media` lists
+project files and referenced media too. `--only FOLDER` limits the plan.
+
+`reclaim-apply` needs the token. The token is an HMAC of the whole plan with a secret stored in your private
+`FILM_EDITOR_HOME/reclaim-keys/`, so any edit to the plan, by a person or a tool without that folder, is refused; it
+is not a signature against someone who can read your home folder. For each file it checks the plan's stat, re-hashes
+the vault copy, then re-hashes the local file and re-checks its stat immediately before the move, and skips the file on
+any difference. Files go to the Trash of the source's own volume (`~/.Trash`, or `/Volumes/NAME/.Trashes/<uid>` on
+external drives) inside `Film Vault reclaim TOKEN/`; `--trash-dir DIR` chooses another folder on that volume. A file on
+a different device (a nested mount) is skipped and reported. `--permanent` deletes instead and is only for an explicit
+request. Files in the Trash free no space until the Trash is emptied. Every action is journalled; `vault.py ops` lists
+unfinished operations.
 Active productions, original Takeout ZIPs and irreplaceable
 assets are not routine cleanup candidates.
 

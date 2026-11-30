@@ -28,15 +28,17 @@ in `docs/film-vault.md`. Run scripts relative to the installed skill directory.
   never silently drop media. Preserve safe internal relative links without following them; exclude external harness
   links explicitly rather than archiving another skill or an unrelated production.
 - Run `verify RELATIVE`. Independently compare source and destination counts, sizes, SHA-256 and dependency findings.
-  Preserve source state, historical paths and all originals. No vault command removes local files.
+  Preserve source state, historical paths and all originals. Archive, verify and restore never remove local files;
+  only `reclaim-apply`, after the director approves a plan, moves verified identical files to the Trash.
 
 ## Restore and relink
 
 `restore RELATIVE --destination LOCAL` verifies the archive and restored copy. Choose a separate working directory;
 conflicting files are not overwritten. Retain the vault copy. The relative project tree supports relinking, but
-Premiere may retain old absolute paths. Prepare a source-root-to-restored-root mapping and found/missing report;
-relink only through the supported Premiere workflow after project identity, lease and checkpoint gates. Do not
-modify an archived `.prproj` or claim a reopening test from XML inspection. Work on a versioned restored project.
+Premiere may retain old absolute paths. Use `vault.py relink` (below) to write a new versioned copy with the
+source root rewritten to the restored root, and read its rewritten/unmatched/missing report. That is an offline XML
+rewrite. Then open the new copy in Premiere after project identity, lease and checkpoint gates and confirm media is
+online before editing; relink any remaining items there. Never modify an archived `.prproj` or point `--to` at vault data.
 
 ## Unified library and Takeout
 
@@ -56,8 +58,11 @@ No scheduler or background download monitor is implied; rerun on demand.
 - After `restore`, `relink COPY.prproj --from OLD --to NEW --output NEW_COPY.prproj` writes a new project with rewritten
   absolute path prefixes and reports unmatched references. Call it an offline rewrite; reopening in Premiere is separate.
 - `reclaim-plan SOURCE --archive REL --output PLAN.json` is the default path: present its candidates, exclusions,
-  `.prproj` references, logical bytes and APFS caveat. Run `reclaim-apply PLAN.json --confirm TOKEN` only after the
-  director approves that plan. It re-verifies each file and moves it to the Trash; use `--permanent` only on explicit request.
+  logical bytes, hard-linked items and APFS caveat. It excludes `.prproj` files, auto-saves and media referenced by
+  `.prproj` files under SOURCE; add `--project-root DIR` for every other production that might reuse this footage
+  (the scan covers only those roots). `--include-project-media` lifts the exclusion; ask first. Run
+  `reclaim-apply PLAN.json --confirm TOKEN` only after the director approves that plan. It re-verifies each file and
+  moves it to the source volume's Trash (`--trash-dir` to choose one); use `--permanent` only on explicit request.
 - Run `vault.py ops` at session start to find interrupted or failed vault operations; rerun the recorded command to resume.
 - For Takeout in a vault envelope use `takeout_batch.py ... --vault-envelope REL`; the part tracker lives in the envelope.
 
