@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Synthetic multipart-completeness and unified-catalogue tests."""
+import os as _os, tempfile as _tempfile
+_os.environ['FILM_EDITOR_HOME'] = _tempfile.mkdtemp(prefix='film-editor-test-home-')  # never the real journal
 import json
 from pathlib import Path
 import subprocess
@@ -12,6 +14,165 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import takeout_batch as B
 import vault_catalogue as C
 import vault as V
+
+
+def make_clip(path, seconds=1, colour='testsrc2'):
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', f'{colour}=size=160x90:rate=24:duration={seconds}',
+                    '-c:v', 'libx264', str(path)], check=True)
+
+
+def zip_part(path, members):
+    with zipfile.ZipFile(path, 'w') as z:
+        for name, value in members.items():
+            if isinstance(value, Path):
+                z.write(value, name)
+            else:
+                z.writestr(name, value)
+
+
+def settle_and(command, sources, root, expected, **kw):
+    B.observe(root, sources, expected, clock=0) if 'envelope' not in kw else None
+    with patch.object(B.time, 'time', return_value=10 ** 6):
+        return B.run(command, sources, root, expected, **kw)
+
+
+class IncrementalTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.project = self.root / 'project'; self.project.mkdir()
+        self.inbox = self.root / 'inbox'; self.inbox.mkdir()
+        self.clip = self.root / 'clip.mp4'; make_clip(self.clip)
+
+    def manifest(self, root=None):
+        return json.loads(((root or self.project) / '.film-editor/archive/manifest.json').read_text())
+
+    def test_later_metadata_only_part_reconciles_earlier_film_and_records_conflicts(self):
+        zip_part(self.inbox / 'takeout-fx-001.zip', {'Takeout/videos/Harbour walk.mp4': self.clip})
+        state, code = settle_and('import', [self.inbox], self.project, 3)
+        self.assertEqual(code, 2)  # imported, metadata unresolved
+        film = self.manifest()['films'][0]
+        self.assertEqual((film['title'], film['title_source']), ('Harbour walk', 'filename'))
+        # Part 1 leaves the inbox; part 2 brings only metadata for that earlier film.
+        (self.inbox / 'takeout-fx-001.zip').rename(self.root / 'takeout-fx-001.zip')
+        zip_part(self.inbox / 'takeout-fx-002.zip', {
+            'Takeout/videos/Harbour walk.mp4.json': json.dumps({'title': 'Harbour Walk at Dusk', 'videoId': 'abcdefghijk',
+                                                              'publishedAt': '2019-06-01T10:00:00Z'})})
+        state, code = settle_and('import', [self.inbox], self.project, 3)
+        doc = self.manifest(); film = doc['films'][0]
+        self.assertEqual((film['title'], film['title_source']), ('Harbour Walk at Dusk', 'metadata'))
+        self.assertEqual(film['published'], '2019-06-01T10:00:00Z')
+        self.assertFalse(any(u.get('reason', '').startswith('no matching') for u in doc['unresolved_assets']))
+        # Part 3: a CSV row with a different date is recorded as a conflict, never applied.
+        zip_part(self.inbox / 'takeout-fx-003.zip', {
+            'Takeout/channel/videos.csv': 'Video ID,Title,Published\nabcdefghijk,Harbour Walk at Dusk,2020-01-01\n'})
+        settle_and('import', [self.inbox], self.project, 3)
+        doc = self.manifest(); film = doc['films'][0]
+        self.assertEqual(film['published'], '2019-06-01T10:00:00Z')
+        self.assertEqual(film['metadata_conflicts'][0]['field'], 'published')
+        self.assertEqual(film['metadata_conflicts'][0]['incoming'], '2020-01-01')
+        self.assertTrue(any(u.get('reason') == 'conflicting metadata' for u in doc['unresolved_assets']))
+        tracker = json.loads((self.project / B.TRACKER).read_text())
+        self.assertEqual(tracker['parts'][0]['state'], 'imported')  # retained although no longer visible
+        self.assertFalse(tracker['parts'][0]['visible'])
+        self.assertEqual(tracker['imported_parts'], [1, 2, 3])
+        self.assertTrue(tracker['complete'])
+
+    def test_duplicate_media_across_parts_is_detected_by_checksum(self):
+        zip_part(self.inbox / 'takeout-fx-001.zip', {'Takeout/videos/First upload.mp4': self.clip})
+        zip_part(self.inbox / 'takeout-fx-002.zip', {'Takeout/videos/Re-upload.mp4': self.clip})
+        settle_and('import', [self.inbox], self.project, 2)
+        doc = self.manifest()
+        self.assertEqual(len(doc['films']), 1)
+        self.assertEqual(len(doc['duplicates']), 1)
+        self.assertEqual(len(doc['films'][0]['source_members']), 2)
+        self.assertEqual(len(list((self.project / '00 - Source/takeout').glob('*.mp4'))), 1)
+
+    def test_tracker_counts_26_parts_and_partials_without_opening_them(self):
+        (self.inbox / 'takeout-fx-004.zip').write_bytes(b'complete-looking name')
+        partial = self.inbox / 'Unconfirmed 123.crdownload'
+        partial.write_bytes(b'active')
+        partial.chmod(0)
+        try:
+            B.observe(self.project, [self.inbox], 26, clock=0)
+            B.observe(self.project, [self.inbox], 26, clock=61)
+        finally:
+            partial.chmod(0o644)
+        tracker = json.loads((self.project / B.TRACKER).read_text())
+        self.assertEqual(len(tracker['parts']), 26)
+        self.assertEqual(tracker['parts'][3]['state'], 'stable')
+        self.assertEqual(tracker['active_downloads'], 1)
+        self.assertEqual(len(tracker['missing_parts']), 25)
+        self.assertFalse(tracker['complete'])
+        self.assertEqual(partial.read_bytes(), b'active')
+
+    def test_interrupted_import_resumes_without_duplicates(self):
+        other = self.root / 'other.mp4'; make_clip(other, colour='testsrc')
+        zip_part(self.inbox / 'takeout-fx-001.zip', {'Takeout/videos/A.mp4': self.clip, 'Takeout/videos/B.mp4': other})
+        real = B.T.atomic_json
+        calls = {'n': 0}
+        def crash(path, doc):
+            if Path(path).name == 'manifest.json' and doc.get('films'):
+                calls['n'] += 1
+                if calls['n'] == 1:
+                    real(path, doc)
+                    raise KeyboardInterrupt('synthetic interruption after first film')
+            return real(path, doc)
+        with patch.object(B.T, 'atomic_json', side_effect=crash):
+            with self.assertRaises(KeyboardInterrupt):
+                settle_and('import', [self.inbox], self.project, 1)
+        self.assertEqual(len(self.manifest()['films']), 1)
+        journal = V.Journal()
+        self.assertEqual(journal.unfinished()[0]['state'], 'interrupted')
+        state, code = settle_and('import', [self.inbox], self.project, 1)
+        self.assertTrue(state['complete'])
+        doc = self.manifest()
+        self.assertEqual(len(doc['films']), 2)
+        self.assertEqual(len(list((self.project / '00 - Source/takeout').glob('*.mp4'))), 2)
+        self.assertEqual(journal.unfinished(), [])
+
+
+class EnvelopeImportTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.disk = self.root / 'volume'; self.disk.mkdir()
+        mount = patch.object(V.os.path, 'ismount', return_value=True); mount.start(); self.addCleanup(mount.stop)
+        self.online = True
+        def inspector(path):
+            if not self.online:
+                raise V.VaultError('volume disconnected')
+            return {'mount_point': str(self.disk), 'volume_uuid': 'synthetic'}
+        self.vault = V.Vault(self.root / 'home/vault.json', inspector=inspector)
+        self.vault.register(self.disk)
+        library = self.root / 'library'; (library / 'Takeout').mkdir(parents=True)
+        (library / 'Takeout/notes.txt').write_text('synthetic')
+        self.rel = '01 - Film Library/YouTube Archive'
+        self.vault.archive(library, self.rel)
+        self.inbox = self.disk / '00 Inbox'; self.inbox.mkdir()
+        clip = self.root / 'clip.mp4'; make_clip(clip)
+        zip_part(self.inbox / 'takeout-fx-001.zip', {'Takeout/videos/Clip.mp4': clip})
+
+    def test_import_beside_immutable_envelope_data_and_catalogue_sees_it(self):
+        with patch.object(B.time, 'time', return_value=0):
+            B.run('scan', [self.inbox], None, 1, envelope=self.rel, vault=self.vault)
+        with patch.object(B.time, 'time', return_value=61):
+            state, code = B.run('import', [self.inbox], None, 1, envelope=self.rel, vault=self.vault)
+        self.assertTrue(state['complete'])
+        envelope = self.disk / self.rel
+        self.assertEqual(self.vault.verify(self.rel)['status'], 'verified')  # data/ untouched
+        self.assertEqual(len(list((envelope / '00 - Source/takeout').glob('*.mp4'))), 1)
+        self.assertTrue((envelope / B.TRACKER).is_file())
+
+    def test_envelope_import_fails_closed_when_disconnected(self):
+        self.online = False
+        with self.assertRaisesRegex(V.VaultError, 'disconnected'):
+            B.run('import', [self.inbox], None, 1, envelope=self.rel, vault=self.vault)
+        self.assertFalse((self.disk / self.rel / '.film-editor').exists())
+        self.online = True
+        with self.assertRaisesRegex(V.VaultError, 'not found|no archive manifest'):
+            B.run('scan', [self.inbox], None, 1, envelope='01 - Film Library/Absent', vault=self.vault)
+        self.assertFalse((self.disk / '01 - Film Library/Absent').exists())
 
 
 class BatchTests(unittest.TestCase):

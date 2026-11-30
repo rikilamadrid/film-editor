@@ -248,6 +248,91 @@ def metadata_for(name, records, all_names):
     return merged, matches, conflicts
 
 
+def merge_metadata(old, meta, matched, member_name):
+    """Fill empty fields from matched metadata; never overwrite. Returns conflicting field names."""
+    conflicts = []
+    # A filename is a labelled fallback, not recovered title metadata. Upgrade only the
+    # unmodified fallback; a manually edited title must survive even if its label is stale.
+    fallback = (old.get('title_source') == 'filename' and old.get('title') ==
+                PurePosixPath(old.get('original_filename') or member_name).stem)
+    if old.get('title_source') == 'filename' and old.get('title') and not fallback:
+        old['title_source'] = 'editorial'
+    if meta.get('title') and (not old.get('title') or fallback):
+        old['title'] = meta['title']
+        old['title_source'] = 'metadata'
+    # Other existing editorial or metadata values are never silently replaced.
+    for field, value in meta.items():
+        if not old.get(field) and value not in (None, '', []):
+            old[field] = value
+        elif value not in (None, '', []) and old.get(field) not in (None, value, []):
+            conflicts.append(field)
+            detail = {'field': field, 'existing': old.get(field), 'incoming': value,
+                      'sources': [r['source'] for r in matched if r.get(field) == value]}
+            old.setdefault('metadata_conflicts', [])
+            if detail not in old['metadata_conflicts']:
+                old['metadata_conflicts'].append(detail)
+    if not old.get('title'):
+        old['title'] = PurePosixPath(member_name).stem
+        old['title_source'] = 'filename'
+    old.setdefault('published', None)
+    old.setdefault('description', None)
+    old.setdefault('video_id', None)
+    old['url'] = f'https://www.youtube.com/watch?v={old["video_id"]}' if old.get('video_id') else None
+    old.setdefault('metadata_sources', [])
+    for r in matched:
+        if r not in old['metadata_sources']:
+            old['metadata_sources'].append(r)
+    return conflicts
+
+
+def existing_matches(record, films):
+    """Films imported from earlier parts that a later metadata record describes (sidecar, filename, ID, title)."""
+    rp = PurePosixPath(record['source']['member'])
+    found = []
+    for film in films:
+        members = [PurePosixPath(m['member']) for m in film.get('source_members', [])]
+        names = {film.get('original_filename'), *(m.name for m in members)} - {None}
+        sidecar = any(rp.parent == m.parent and rp.name in {m.name + '.json', m.stem + '.json', m.name + '.csv', m.stem + '.csv'}
+                      for m in members)
+        explicit = record.get('filename') in names
+        ident = record.get('video_id') and record['video_id'] in {film.get('video_id'), *(filename_id(n) for n in names)}
+        stems = {PurePosixPath(n).stem for n in names}
+        title = record.get('title') and (record['title'] in stems or
+                                         (record['title'] == film.get('title') and film.get('title_source') != 'filename'))
+        if sidecar or explicit or ident or title:
+            found.append(film)
+    return found
+
+
+def reconcile_existing(manifest, records, used):
+    """Apply metadata arriving in a later part to films imported from earlier parts.
+
+    Returns (new unresolved findings, source members now described). Ambiguous matches are
+    reported, not applied."""
+    unresolved, described = [], set()
+    for r in records:
+        tag = json.dumps(r['source'], sort_keys=True)
+        if tag in used:
+            continue
+        films = existing_matches(r, manifest['films'])
+        if not films:
+            continue
+        used.add(tag)
+        if len(films) > 1:
+            unresolved.append(dict(r['source'], reason='ambiguous metadata match across parts; not applied',
+                                   film_ids=sorted(f['id'] for f in films)))
+            continue
+        film = films[0]
+        meta = {k: r.get(k) for k in ('video_id', 'title', 'published', 'description', 'categories')}
+        conflicts = merge_metadata(film, meta, [r], film.get('original_filename') or film['source_members'][0]['member'])
+        if conflicts:
+            unresolved.append(dict(r['source'], reason='conflicting metadata', film_id=film['id'], fields=sorted(set(conflicts))))
+        described |= {(m['archive_sha256'], m['member']) for m in film.get('source_members', [])}
+    stale = lambda u: (u.get('archive_sha256'), u.get('member')) in described and str(u.get('reason', '')).startswith('no matching')
+    manifest['unresolved_assets'] = [u for u in manifest['unresolved_assets'] if not stale(u)]
+    return unresolved, stale
+
+
 def probe(path):
     p = subprocess.run(['ffprobe', '-v', 'error', '-show_format', '-show_streams', '-of', 'json', str(path)],
                        capture_output=True, text=True, timeout=120)
@@ -290,7 +375,7 @@ def ingest(report, root, thumbnails=False):
     media = [(a, i) for a in report['archives'] for i in a['members']
              if not i['directory'] and PurePosixPath(i['name']).suffix.lower() in MEDIA]
     names = [i['name'] for _, i in media]
-    if not media:
+    if not media and not (manifest['films'] and records):
         report['errors'].append('ZIPs contain no recognized video files; check that Takeout included YouTube videos.')
         report['status'] = 'blocked'
         return ingest(report, root, thumbnails)
@@ -352,32 +437,7 @@ def ingest(report, root, thumbnails=False):
             finally:
                 if os.path.exists(temporary):
                     os.unlink(temporary)
-        # A filename is a labelled fallback, not recovered title metadata. Upgrade only the
-        # unmodified fallback; a manually edited title must survive even if its label is stale.
-        fallback = (old.get('title_source') == 'filename' and old.get('title') ==
-                    PurePosixPath(old.get('original_filename') or item['name']).stem)
-        if old.get('title_source') == 'filename' and old.get('title') and not fallback:
-            old['title_source'] = 'editorial'
-        if meta.get('title') and (not old.get('title') or fallback):
-            old['title'] = meta['title']
-            old['title_source'] = 'metadata'
-        # Other existing editorial or metadata values are never silently replaced.
-        for field, value in meta.items():
-            if not old.get(field) and value not in (None, '', []):
-                old[field] = value
-            elif value not in (None, '', []) and old.get(field) not in (None, value, []):
-                conflicts.append(field)
-        if not old.get('title'):
-            old['title'] = PurePosixPath(item['name']).stem
-            old['title_source'] = 'filename'
-        old.setdefault('published', None)
-        old.setdefault('description', None)
-        old.setdefault('video_id', None)
-        old['url'] = f'https://www.youtube.com/watch?v={old["video_id"]}' if old.get('video_id') else None
-        old.setdefault('metadata_sources', [])
-        for r in matched:
-            if r not in old['metadata_sources']:
-                old['metadata_sources'].append(r)
+        conflicts += merge_metadata(old, meta, matched, item['name'])
         if conflicts:
             unresolved.append(dict(source, reason='conflicting metadata', fields=sorted(set(conflicts))))
         if not matched:
@@ -397,6 +457,8 @@ def ingest(report, root, thumbnails=False):
                 unresolved.append(dict(source, reason='thumbnail generation failed'))
         manifest['updated_at'] = now()
         atomic_json(location, manifest)
+    later, stale = reconcile_existing(manifest, records, used_metadata)
+    unresolved = [u for u in unresolved if not stale(u)] + later
     for r in records:
         if json.dumps(r['source'], sort_keys=True) not in used_metadata:
             unresolved.append(dict(r['source'], reason='metadata not matched to media'))
