@@ -114,8 +114,10 @@ def music_check(a):
             raise BuildError(f"song manifest not found: {manifest}", 1)
         return []
     if not a.plan:
-        note = (f"musical metadata NOT checked: {manifest} exists but no --plan was given "
-                "(song_manifest.py check needs the sequence's plan)")
+        if not a.allow_title_mismatch:
+            raise BuildError(f"{manifest} exists but no --plan was given, so song titles cannot be checked: pass the "
+                             "sequence's --plan, or --allow-title-mismatch REASON on the director's word", 2)
+        note = f"musical metadata NOT checked ({a.allow_title_mismatch}): {manifest} exists but no --plan was given"
         print(f"WARN  {note}", file=sys.stderr)
         return [note]
     try:

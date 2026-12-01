@@ -58,6 +58,8 @@ def prproj(path, sequences):
 
 class Base(unittest.TestCase):
     def setUp(self):
+        ENV.apply()     # also when these classes run from another module: never the real FILM_EDITOR_HOME
+        assert Path(os.environ["FILM_EDITOR_HOME"]) == HOME
         self.tmp = Path(tempfile.mkdtemp(prefix="fe-lifecycle-")).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         p = mock.patch.object(V.os.path, "ismount", return_value=True)
@@ -162,7 +164,7 @@ class Transitions(Base):
         self.assertEqual(doc["state"], "review")
         self.assertEqual([h["to"] for h in doc["history"]], ["editing", "review"])
         self.assertEqual(L.validate(json.loads((self.prod / L.STATE_FILE).read_text())), [])
-        self.assertEqual(L.load_index()["productions"][str(self.prod)]["state"], "review")
+        self.assertEqual(L.load_index()["productions"][L.index_key(self.prod)]["state"], "review")
 
     def test_approval_needs_the_director_and_deliverables(self):
         self.set("editing")
@@ -306,7 +308,7 @@ class Cleanup(Base):
         side = json.loads((self.volume / "Productions/Synthetic Trip/lifecycle.json").read_text())
         self.assertEqual(side["state"], "archived")
         self.assertEqual(L.validate(side), [])
-        rec = L.load_index()["productions"][str(self.prod)]
+        rec = L.load_index()["productions"][L.index_key(self.prod)]
         self.assertEqual((rec["state"], rec["local_present"]), ("archived", False))
         rows = L.status(self.pol)
         self.assertEqual([(r["production"], r["state"], r.get("local_present")) for r in rows],
@@ -318,7 +320,7 @@ class Cleanup(Base):
         shutil.rmtree(self.prod)
         doc, _ = self.set("archived")
         self.assertEqual(doc["state"], "archived")
-        self.assertEqual(L.load_index()["productions"][str(self.prod)]["local_present"], False)
+        self.assertEqual(L.load_index()["productions"][L.index_key(self.prod)]["local_present"], False)
 
     def test_explicit_exception_keeps_listed_files_and_is_reported(self):
         self.ready_for_cleanup()
@@ -554,7 +556,12 @@ class ReviewRegressions(Base):
 
     def test_10_index_keys_are_resolved_paths(self):
         L.transition(self.prod / "01 - Footage" / "..", "editing", "x", self.pol)
-        self.assertEqual(list(L.load_index()["productions"]), [str(self.prod.resolve())])
+        idx = L.load_index()["productions"]
+        self.assertEqual(list(idx), [L.index_key(self.prod)])
+        self.assertEqual(idx[L.index_key(self.prod)]["path"], str(self.prod.resolve()))
+        import unicodedata
+        nfd = Path(unicodedata.normalize("NFD", str(self.prod).upper().replace(str(self.tmp).upper(), str(self.tmp))))
+        self.assertEqual(L.index_key(nfd), L.index_key(self.prod))       # case and Unicode form fold (review 3)
 
     def test_11_unreadable_vault_record_is_a_clean_refusal(self):
         self.to_approved()
@@ -573,6 +580,70 @@ class ReviewRegressions(Base):
         rep = L.verify_vault_copy(alias, L.load(self.prod), self.volume, "Productions/X")
         self.assertFalse(rep["ok"])
         self.assertIn("is a symlink", rep["problems"][0])
+
+
+
+class SecondReview(Base):
+    """Second independent review of 1.7.0."""
+
+    def setUp(self):
+        super().setUp()
+        (self.roots / "Dali 7").mkdir()
+        (self.roots / "Dali 7" / "CLAUDE.md").write_text("# protected\n")
+        (self.roots / "Dali 7" / "x.mov").write_bytes(b"d" * 4096)
+        self.pol["protected_productions"] = ["Dali 7"]
+
+    def test_1_a_production_root_or_an_ancestor_is_refused(self):
+        for path in (self.roots, self.tmp):
+            with self.assertRaisesRegex(L.Refused, "holds productions"):
+                L.gate(path, L.ARCHIVAL_STATES, "vault archive", self.pol)
+        loose = self.tmp / "Takeout batch"
+        (loose / "part1").mkdir(parents=True)
+        self.assertIsNone(L.gate(loose, L.CLEANUP_STATES, "reclaim-plan", self.pol))
+        pol = self.tmp / "policy.json"
+        pol.write_text(json.dumps({"protected_productions": ["Dali 7"], "production_roots": [str(self.roots)]}))
+        os.environ["FILM_EDITOR_STORAGE_POLICY"] = str(pol)
+        self.addCleanup(os.environ.pop, "FILM_EDITOR_STORAGE_POLICY", None)
+        with self.assertRaisesRegex(V.VaultError, "holds productions"):
+            self.vault.archive(self.roots, "All")
+        with self.assertRaisesRegex(V.VaultError, "holds productions"):
+            self.vault.reclaim_plan(self.roots, "All", self.tmp / "plan.json")
+        self.assertTrue((self.roots / "Dali 7" / "x.mov").exists())
+
+    def test_1_relocation_of_a_root_and_per_file(self):
+        import storage_relocate as SR
+        pol = dict(self.pol, relocate={**self.pol["relocate"], "min_mb": 0, "recent_minutes": 0})
+        (self.prod / "exports" / "big.mov").write_bytes(b"e" * 4096)
+        p = SR.plan([self.roots], pol, self.volume)
+        self.assertEqual(p["items"], [])
+        self.assertIn("holds productions", p["skipped"][0]["why"])
+        item = {"production": "Synthetic Trip", "project": str(self.roots / "Dali 7"), "src": str(self.prod / "exports" / "big.mov"),
+                "dest": str(self.volume / "x"), "bytes": 4096, "reuse": False}
+        self.assertIn("Synthetic Trip is Active", SR.lifecycle_refusal(item["src"], pol))
+
+    def test_2_a_refused_archived_records_nothing_on_the_vault(self):
+        from unittest import mock
+        self.to_approved()
+        self.archive()
+        self.set("local-cleanup", archive="Productions/Synthetic Trip")
+        self.clear_local()
+        real, calls = L.remaining_local, [0]
+
+        def late(prod, doc):
+            calls[0] += 1
+            return (["late.mov"], []) if calls[0] >= 2 else real(prod, doc)
+        with mock.patch.object(L, "remaining_local", late):
+            with self.assertRaisesRegex(L.Refused, "appeared during archiving"):
+                self.set("archived")
+        self.assertEqual(L.load_any(self.prod, self.vcfg, self.inspector)["state"], "local-cleanup")
+        side = json.loads((self.volume / "Productions/Synthetic Trip/lifecycle.json").read_text())
+        self.assertEqual(side["state"], "local-cleanup")
+
+    def test_4_a_missing_production_folder_is_refused_explicitly(self):
+        gone = self.roots / "Gone Film"
+        with self.assertRaisesRegex(L.Refused, "is missing, so its lifecycle cannot be checked"):
+            L.gate(gone / "exports" / "x.mov", L.ARCHIVAL_STATES, "relocation", self.pol)
+
 
 
 class Gates(Base):

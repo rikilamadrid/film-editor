@@ -698,13 +698,17 @@ class Finish(unittest.TestCase):
         qa = json.loads(Path(f"{self.out}.qa.json").read_text())
         self.assertTrue(any("override (director: medley title)" in n for n in qa["notes"]), qa["notes"])
 
-    def test_consistent_titles_pass_and_a_manifest_without_plan_warns(self):
+    def test_consistent_titles_pass_and_a_manifest_without_plan_refuses(self):
         plan = self.song_files("Song One")
         rc, out, err = self.finish("--plan", str(plan))
         self.assertEqual(rc, 0, out + err)
         self.assertIn("song titles : consistent", out)
         shutil.rmtree(self.out.parent)
+        self.log.unlink()
         rc, out, err = self.finish()
+        self.assertEqual(rc, 2, out + err)             # a manifest without a plan refuses
+        self.assertFalse(self.exported())
+        rc, out, err = self.finish("--allow-title-mismatch", "director: no plan")
         self.assertEqual(rc, 0, out + err)
         self.assertIn("musical metadata NOT checked", err)
         qa = json.loads(Path(f"{self.out}.qa.json").read_text())

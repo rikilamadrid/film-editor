@@ -248,7 +248,7 @@ def load_index():
 
 def update_index(prod, doc, local_present=True):
     idx = load_index()
-    idx["productions"][index_key(prod)] = {"production": doc["production"], "state": doc["state"],
+    idx["productions"][index_key(prod)] = {"production": doc["production"], "path": resolved(prod), "state": doc["state"],
                                           "archive": doc.get("archive"), "local_present": local_present,
                                           "updated_at": now()}
     write_atomic(index_path(), idx)
@@ -274,12 +274,17 @@ def is_protected(prod, pol):
     return any(_name_key(part) in names for c in candidates for part in c.parts)
 
 
-def index_key(prod):
-    """The index key of a production: its resolved path."""
+def resolved(prod):
     try:
         return str(Path(prod).expanduser().resolve())
     except (OSError, RuntimeError):
         return os.path.abspath(Path(prod).expanduser())
+
+
+def index_key(prod):
+    """The index key of a production: its resolved path, NFC-normalized and case-folded (APFS is usually
+    case-insensitive and stores either Unicode form). The record keeps the path itself."""
+    return unicodedata.normalize("NFC", resolved(prod)).casefold()
 
 
 # ---------------------------------------------------------------- the archival gate other commands call
@@ -313,19 +318,64 @@ def production_of(path, pol):
     return None
 
 
+def _is_production_dir(c):
+    try:
+        return (c / ".film-editor").is_dir() or (c / "CLAUDE.md").is_file() or \
+            any(x.suffix == ".prproj" and x.is_file() for x in c.iterdir())
+    except OSError:
+        return False
+
+
+def productions_within(path, pol, depth=4):
+    """Productions at or below a path that belongs to no single production: every policy production root at or
+    under it, and every folder (to `depth` levels, links not followed) that looks like a production."""
+    p = Path(os.path.abspath(Path(path).expanduser()))
+    try:
+        p = p.resolve()
+    except (OSError, RuntimeError):
+        pass
+    found = []
+    for r in pol.get("production_roots") or []:
+        try:
+            r = Path(r).expanduser().resolve()
+        except (OSError, RuntimeError):
+            continue
+        if r == p or r.is_relative_to(p):
+            found.append(r)
+    if p.is_dir():
+        base = len(p.parts)
+        for d, dirs, _ in os.walk(p, followlinks=False):
+            if len(Path(d).parts) - base >= depth:
+                dirs[:] = []
+            dirs[:] = [x for x in dirs if not x.startswith(".") and not os.path.islink(os.path.join(d, x))]
+            if Path(d) != p and _is_production_dir(Path(d)):
+                found.append(Path(d))
+                dirs[:] = []
+    return found
+
+
 def gate(path, allowed, action, pol=None):
     """Refuse an archival, cleanup or relocation command on a production that is protected or not in an allowed
-    state. A path that belongs to no production (a Takeout folder, scratch) passes. Returns the production's state
-    (or None). Closing a project in Premiere never changes the state: only lifecycle.py set does."""
+    state. A path that is a production root, or holds productions without being inside one (a folder of
+    productions, an ancestor), is refused outright: name one production at a time. A path that belongs to no
+    production and holds none (a Takeout folder, scratch) passes. Returns the production's state (or None).
+    Closing a project in Premiere never changes the state: only lifecycle.py set does."""
     pol = pol if pol is not None else S.load_policy()
     if is_protected(path, pol):
         raise Refused(f"{action} refused: {Path(index_key(path)).name} is a protected production (never touched)")
     prod = production_of(path, pol)
     if prod is None:
+        inner = productions_within(path, pol)
+        if inner:
+            names = ", ".join(sorted({x.name for x in inner})[:5])
+            raise Refused(f"{action} refused: {path} holds productions ({names}{' ...' if len(inner) > 5 else ''}); "
+                          "name one production at a time, so each is checked against its lifecycle")
         return None
     if is_protected(prod, pol):
         raise Refused(f"{action} refused: {prod.name} is a protected production (never touched)")
-    doc = load(prod) if prod.is_dir() else {"state": "archived"}
+    if not prod.is_dir():
+        raise Refused(f"{action} refused: the production folder {prod} is missing, so its lifecycle cannot be checked")
+    doc = load(prod)
     if doc["state"] not in allowed:
         need = " or ".join(LABELS[s] for s in allowed)
         raise Refused(f"{action} refused: {prod.name} is {LABELS[doc['state']]}"
@@ -700,10 +750,10 @@ def archive_record(prod, doc, vault_config=None, inspector=None):
         raise Refused("invalid lifecycle document: " + "; ".join(errs))
     vroot, _ = vault_root(vault_config, inspector)
     folder = V.safe_under(vroot, doc["archive"])
-    V.write_json(folder / "lifecycle.json", doc)         # beside manifest.json, outside data/: the envelope is unchanged
     left, kept = remaining_local(prod, doc)
-    if left:                                   # files appeared after the transition's check
+    if left:                                   # files appeared after the transition's check: nothing is recorded
         raise Refused(f"Archived refused — {len(left)} local files appeared during archiving: {', '.join(left[:8])}")
+    V.write_json(folder / "lifecycle.json", doc)         # beside manifest.json, outside data/: the envelope is unchanged
     removed = []
     if kept:
         save(prod, doc)
@@ -787,9 +837,10 @@ def status(pol, extra=(), internal=None, measure=True):
         idx = load_index()["productions"]
     except Refused as e:
         idx, rows = {}, rows + [{"production": INDEX_FILE, "state": "invalid", "warnings": [str(e)], "protected": False}]
-    local = {r["path"] for r in rows}
-    for path, rec in sorted(idx.items()):
-        if path not in local and not Path(path).exists():
+    local = {index_key(r["path"]) for r in rows if r.get("path")}
+    for key, rec in sorted(idx.items()):
+        path = rec.get("path") or key
+        if key not in local and not Path(path).exists():
             rows.append({"production": rec["production"], "path": path, "state": rec["state"], "protected": False,
                          "local_present": False, "archive": rec.get("archive"), "warnings": []})
     return rows

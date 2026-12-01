@@ -35,6 +35,11 @@ class VaultTests(unittest.TestCase):
         mount_patch = patch.object(V.os.path, 'ismount', return_value=True)
         mount_patch.start()
         self.addCleanup(mount_patch.stop)
+        # these tests exercise transfer mechanics on a source that holds a synthetic .prproj; the lifecycle
+        # gate itself is covered in test_lifecycle.py
+        gate_patch = patch.object(V, 'lifecycle_gate', return_value=None)
+        gate_patch.start()
+        self.addCleanup(gate_patch.stop)
         self.root = Path(self.tmp.name).resolve()
         self.disk = self.root / 'volume'
         self.disk.mkdir()
@@ -700,6 +705,31 @@ class RenamedVolume(unittest.TestCase):
         root, cfg = V.Vault(self.config, inspector=self.inspector).connected()
         self.assertNotIn('moved', cfg)
 
+    def test_relink_mount_ignores_an_empty_leftover_old_folder(self):
+        self.old.mkdir(parents=True)                    # macOS can leave the empty mount-point folder behind
+        with patch.object(V.os.path, 'ismount', side_effect=lambda p: Path(p) != self.old):
+            res = V.relink_mount(self.config, self.old, self.new, inspector=self.inspector)
+        self.assertFalse(res['applied'])
+        self.assertTrue(self.old.is_dir())              # left alone, never removed
+
+    def test_relink_mount_skips_links_in_protected_productions(self):
+        pol = json.loads(self.policy.read_text())
+        pol['protected_productions'] = ['Film A']
+        self.policy.write_text(json.dumps(pol))
+        with patch.dict(os.environ, {'FILM_EDITOR_STORAGE_POLICY': str(self.policy)}):
+            res = V.relink_mount(self.config, self.old, self.new, apply=True, scan=[self.base / 'Productions'],
+                                 inspector=self.inspector)
+        self.assertEqual(res['symlinks'], 0)
+        self.assertEqual(len(res['protected_skipped']), 1)
+        self.assertTrue(os.readlink(self.src / 'exports' / 'master.mov').startswith(str(self.old)))   # untouched
+
+    def test_locate_volume_is_cached_briefly(self):
+        V._LOCATE_CACHE.clear()
+        with patch.object(V, '_locate_volume', return_value='/Volumes/X') as m:
+            self.assertEqual((V.locate_volume('U-1'), V.locate_volume('u-1')), ('/Volumes/X', '/Volumes/X'))
+        self.assertEqual(m.call_count, 1)
+        V._LOCATE_CACHE.clear()
+
     def test_relink_mount_is_idempotent(self):
         kw = dict(scan=[self.base / 'Productions'], json_files=[self.policy], inspector=self.inspector)
         V.relink_mount(self.config, self.old, self.new, apply=True, **kw)
@@ -713,8 +743,10 @@ class RenamedVolume(unittest.TestCase):
             V.relink_mount(self.config, self.old, self.new,
                            inspector=lambda p: {'mount_point': str(self.new), 'volume_uuid': 'other'})
         self.old.mkdir(parents=True)
+        (self.old / 'something').write_text('x')
         with self.assertRaisesRegex(V.VaultError, 'still exists'):
             V.relink_mount(self.config, self.old, self.new, inspector=self.inspector)
+        (self.old / 'something').unlink()
         self.old.rmdir()
         (self.new / 'Archive/Relocated/Film A/data/master.mov').unlink()
         with self.assertRaisesRegex(V.VaultError, 'missing on'):
