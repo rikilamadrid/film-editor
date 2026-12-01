@@ -75,7 +75,7 @@ class Base(unittest.TestCase):
         self.vcfg = self.tmp / "config" / "vault.json"
         self.vault = V.Vault(self.vcfg, inspector=self.inspector)
         self.vault.register(self.volume)
-        self.roots = self.tmp / "Home Videos"
+        self.roots = self.tmp / "Productions"
         self.prod = self.roots / "Synthetic Trip"
         (self.prod / "01 - Footage").mkdir(parents=True)
         (self.prod / "01 - Footage" / "a.mp4").write_bytes(b"synthetic clip a" * 100)
@@ -417,7 +417,7 @@ class ProtectedAndReport(Base):
 class ReviewRegressions(Base):
     """Independent review of 1.7.0: one case per finding."""
 
-    def protected(self, name="Dali 7"):
+    def protected(self, name="Protected Synthetic"):
         self.pol["protected_productions"] = [name]
 
     def assert_refused_untouched(self, path, real):
@@ -588,10 +588,10 @@ class SecondReview(Base):
 
     def setUp(self):
         super().setUp()
-        (self.roots / "Dali 7").mkdir()
-        (self.roots / "Dali 7" / "CLAUDE.md").write_text("# protected\n")
-        (self.roots / "Dali 7" / "x.mov").write_bytes(b"d" * 4096)
-        self.pol["protected_productions"] = ["Dali 7"]
+        (self.roots / "Protected Synthetic").mkdir()
+        (self.roots / "Protected Synthetic" / "CLAUDE.md").write_text("# protected\n")
+        (self.roots / "Protected Synthetic" / "x.mov").write_bytes(b"d" * 4096)
+        self.pol["protected_productions"] = ["Protected Synthetic"]
 
     def test_1_a_production_root_or_an_ancestor_is_refused(self):
         for path in (self.roots, self.tmp):
@@ -601,14 +601,14 @@ class SecondReview(Base):
         (loose / "part1").mkdir(parents=True)
         self.assertIsNone(L.gate(loose, L.CLEANUP_STATES, "reclaim-plan", self.pol))
         pol = self.tmp / "policy.json"
-        pol.write_text(json.dumps({"protected_productions": ["Dali 7"], "production_roots": [str(self.roots)]}))
+        pol.write_text(json.dumps({"protected_productions": ["Protected Synthetic"], "production_roots": [str(self.roots)]}))
         os.environ["FILM_EDITOR_STORAGE_POLICY"] = str(pol)
         self.addCleanup(os.environ.pop, "FILM_EDITOR_STORAGE_POLICY", None)
         with self.assertRaisesRegex(V.VaultError, "holds productions"):
             self.vault.archive(self.roots, "All")
         with self.assertRaisesRegex(V.VaultError, "holds productions"):
             self.vault.reclaim_plan(self.roots, "All", self.tmp / "plan.json")
-        self.assertTrue((self.roots / "Dali 7" / "x.mov").exists())
+        self.assertTrue((self.roots / "Protected Synthetic" / "x.mov").exists())
 
     def test_1_relocation_of_a_root_and_per_file(self):
         import storage_relocate as SR
@@ -617,7 +617,7 @@ class SecondReview(Base):
         p = SR.plan([self.roots], pol, self.volume)
         self.assertEqual(p["items"], [])
         self.assertIn("holds productions", p["skipped"][0]["why"])
-        item = {"production": "Synthetic Trip", "project": str(self.roots / "Dali 7"), "src": str(self.prod / "exports" / "big.mov"),
+        item = {"production": "Synthetic Trip", "project": str(self.roots / "Protected Synthetic"), "src": str(self.prod / "exports" / "big.mov"),
                 "dest": str(self.volume / "x"), "bytes": 4096, "reuse": False}
         self.assertIn("Synthetic Trip is Active", SR.lifecycle_refusal(item["src"], pol))
 

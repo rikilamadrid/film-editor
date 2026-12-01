@@ -62,7 +62,7 @@ TRANSITIONS = {
     "local-cleanup": {"approved", "archived"},      # back to approved abandons cleanup (nothing is restored)
     "archived": {"active"},                         # restored from the vault for a new cut
 }
-WORKING = {"active", "editing", "review"}          # what a production root (Home Videos) should hold
+WORKING = {"active", "editing", "review"}          # what a production root (the production roots) should hold
 IGNORED_NAMES = {".DS_Store"}
 MEDIA_TAGS = {"filepath", "actualmediafilepath", "pathurl", "mediafilepath"}
 
