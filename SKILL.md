@@ -4,7 +4,7 @@ description: Acts as editor and assistant editor for personal films in Adobe Pre
 license: MIT
 compatibility: Designed for Claude Code and Codex on macOS. Premiere editing needs Adobe Premiere Pro with the prmcp premiere-connector MCP server and panel; analysis, music, audio and QA scripts need Python 3.11+ and ffmpeg/ffprobe; motion graphics and OCR use Swift on macOS.
 metadata:
-  version: "1.8.0"
+  version: "1.9.0"
   author: "Lamadrid Labs"
   repository: "https://github.com/rikilamadrid/film-editor"
 ---
@@ -140,6 +140,7 @@ When a director asks for a curated screening, preserve its option count. Keep re
 - `references/publication.md`: stage 13 publication package, including the default pair of a YouTube thumbnail and an Instagram cover on real frames of the finished film (grid-safe zones, measured verification), thumbnail art direction (real footage only, three concepts, the film's type, small-size readability checks, 1280×720 JPG under 2 MB with editable sources, contact sheet, independent pick), titles, the description template and the rights note. Renderers: `scripts/thumb_render.swift` and `scripts/cover_render` (to be added).
 - `references/storage.md`: the storage preflight, policy and tiers, the storage gate, vault-first placement and relocation, periodic hygiene, retention classes, post-export housekeeping, Premiere cache guidance (`scripts/storage.py`, `scripts/storage_relocate.py`). Use it at session start, before renders and imports, after export and QA, and at handoff.
 - `references/song-manifest.md`: evidence-based song identification (`scripts/song_manifest.py`: manifest with status, confidence and typed evidence; local whisper.cpp lyric matching), and the check that every on-screen song title sits over that song, run before export by `native_finish.py`. Use it for concert films and any edit with song titles on screen.
+- `references/reframing.md`: multi-person selfie and subject-aware 16:9 ↔ 9:16 reframing (`scripts/reframe.py`: hold, split, cut on beats, punch-in, letterbox; no subject out of frame longer than the limit, no pans) and the concert continuity advisory (`scripts/continuity.py`: reaction → performer → audience, long stretches without stage or crowd). Use it at stage 11 and when reviewing a concert cut.
 - `references/lifecycle.md`: the production lifecycle (Active → Editing → Review → Approved → Local cleanup → Archived), its guards, cleanup exceptions and protected productions (`scripts/lifecycle.py`). Use it when a cut is approved, when archiving or cleaning up a production, and when startup reports a finished production on local storage.
 - `references/environments.md`: accounts and harnesses, project adapters, leases, handing off to another account or harness. Use it when session start is blocked, before a switch, and when setting up a new project.
 - `assets/templates/`: copy a template into `<project root>/editing/` the first time it's needed.
