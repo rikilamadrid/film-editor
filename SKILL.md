@@ -4,7 +4,7 @@ description: Acts as editor and assistant editor for personal films in Adobe Pre
 license: MIT
 compatibility: Designed for Claude Code and Codex on macOS. Premiere editing needs Adobe Premiere Pro with the prmcp premiere-connector MCP server and panel; analysis, music, audio and QA scripts need Python 3.11+ and ffmpeg/ffprobe; motion graphics and OCR use Swift on macOS.
 metadata:
-  version: "1.6.0"
+  version: "1.7.0"
   author: "Lamadrid Labs"
   repository: "https://github.com/rikilamadrid/film-editor"
 ---
@@ -78,6 +78,13 @@ director's cut”, `restore` then `relink` the restored `.prproj` copy (offline 
 “Import the latest Takeout downloads” uses `takeout_batch.py` (`--vault-envelope` for a vault envelope). `vault.py ops`
 lists interrupted or failed operations to resume.
 
+Every production follows one lifecycle: Active → Editing → Review → Approved → Local cleanup → Archived
+(`scripts/lifecycle.py`, `references/lifecycle.md`). Record each step. Approved needs the director's name and the
+deliverable sequences; Local cleanup and Archived need the vault copy verified (deliverable media on the vault with
+matching size and SHA-256, zero local files without a vault copy); Archived needs the local cleanup done or an
+explicit recorded exception. The production root holds working productions only; the vault holds the archival copy.
+Never touch a production listed in `protected_productions`.
+
 ## Published films and the YouTube archive
 
 For Google Takeout, use `scripts/takeout_import.py inspect` before `import`, then
@@ -132,6 +139,7 @@ When a director asks for a curated screening, preserve its option count. Keep re
 - `references/delivery-qa.md`: platform specs, export presets, the QA checklist, `scripts/verify_export.py` and `scripts/audio_qa.py`. Use it for stages 11 to 13.
 - `references/publication.md`: stage 13 publication package, including the default pair of a YouTube thumbnail and an Instagram cover on real frames of the finished film (grid-safe zones, measured verification), thumbnail art direction (real footage only, three concepts, the film's type, small-size readability checks, 1280×720 JPG under 2 MB with editable sources, contact sheet, independent pick), titles, the description template and the rights note. Renderers: `scripts/thumb_render.swift` and `scripts/cover_render` (to be added).
 - `references/storage.md`: the storage preflight, policy and tiers, the storage gate, vault-first placement and relocation, periodic hygiene, retention classes, post-export housekeeping, Premiere cache guidance (`scripts/storage.py`, `scripts/storage_relocate.py`). Use it at session start, before renders and imports, after export and QA, and at handoff.
+- `references/lifecycle.md`: the production lifecycle (Active → Editing → Review → Approved → Local cleanup → Archived), its guards, cleanup exceptions and protected productions (`scripts/lifecycle.py`). Use it when a cut is approved, when archiving or cleaning up a production, and when startup reports a finished production on local storage.
 - `references/environments.md`: accounts and harnesses, project adapters, leases, handing off to another account or harness. Use it when session start is blocked, before a switch, and when setting up a new project.
 - `assets/templates/`: copy a template into `<project root>/editing/` the first time it's needed.
 

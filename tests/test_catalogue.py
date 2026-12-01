@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Offline catalogue and privacy regression tests; synthetic metadata only."""
-import os as _os, tempfile as _tempfile
-_os.environ['FILM_EDITOR_HOME'] = _tempfile.mkdtemp(prefix='film-editor-test-home-')  # never the real journal
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parent))
+from fe_testkit import ModuleEnv  # noqa: E402
+# applied while this module's tests run (setUpModule), never at import: see fe_testkit
+ENV = ModuleEnv.temp_home()  # never the real journal
+ENV.install(globals())
 import base64
 import hashlib
 import importlib.util

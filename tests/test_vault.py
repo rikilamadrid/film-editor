@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Synthetic, offline vault roundtrip and safety checks; no real disks are touched."""
-import os as _os, tempfile as _tempfile
-_os.environ['FILM_EDITOR_HOME'] = _tempfile.mkdtemp(prefix='film-editor-test-home-')  # never the real journal
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parent))
+from fe_testkit import ModuleEnv  # noqa: E402
+# applied while this module's tests run (setUpModule), never at import: see fe_testkit
+ENV = ModuleEnv.temp_home()  # never the real journal
+ENV.install(globals())
 import contextlib
 import gzip
 import importlib.util
@@ -30,6 +35,11 @@ class VaultTests(unittest.TestCase):
         mount_patch = patch.object(V.os.path, 'ismount', return_value=True)
         mount_patch.start()
         self.addCleanup(mount_patch.stop)
+        # these tests exercise transfer mechanics on a source that holds a synthetic .prproj; the lifecycle
+        # gate itself is covered in test_lifecycle.py
+        gate_patch = patch.object(V, 'lifecycle_gate', return_value=None)
+        gate_patch.start()
+        self.addCleanup(gate_patch.stop)
         self.root = Path(self.tmp.name).resolve()
         self.disk = self.root / 'volume'
         self.disk.mkdir()

@@ -18,7 +18,11 @@ from pathlib import Path
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / "scripts"))
 import native_build as nb  # noqa: E402
-os.environ.setdefault("FILM_EDITOR_STORAGE_POLICY", str(Path(__file__).resolve().parent / "fixtures" / "storage-policy-tests.json"))  # storage gate: tests are not a low-disk production
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fe_testkit import ModuleEnv  # noqa: E402
+# storage gate: tests are not a low-disk production. Applied while the tests run, never at import (fe_testkit)
+ENV = ModuleEnv(FILM_EDITOR_STORAGE_POLICY=os.environ.get("FILM_EDITOR_STORAGE_POLICY") or str(Path(__file__).resolve().parent / "fixtures" / "storage-policy-tests.json"))
+ENV.install(globals())
 
 SCRIPT = SKILL / "scripts" / "native_build.py"
 FAKE = SKILL / "tests" / "fake_premiere_mcp.py"

@@ -118,5 +118,11 @@ def main():
     return 0 if ok else 1
 
 
+# the same run under unittest discovery (python3 -m unittest discover -s tests)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fe_testkit import main_testcase  # noqa: E402
+Main = main_testcase(__name__, main)
+
+
 if __name__ == "__main__":
     sys.exit(main())

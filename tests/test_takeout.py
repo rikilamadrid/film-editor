@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """Synthetic offline Takeout ingestion tests. No personal fixtures or network."""
-import os as _os, tempfile as _tempfile
-_os.environ['FILM_EDITOR_HOME'] = _tempfile.mkdtemp(prefix='film-editor-test-home-')  # never the real journal
+import os as _os
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parent))
+from fe_testkit import ModuleEnv  # noqa: E402
+# applied while this module's tests run (setUpModule), never at import: see fe_testkit
+ENV = ModuleEnv.temp_home(FILM_EDITOR_STORAGE_POLICY=_os.environ.get("FILM_EDITOR_STORAGE_POLICY") or str(_Path(__file__).resolve().parent / "fixtures" / "storage-policy-tests.json"))  # never the real journal; tests are not a low-disk production
+ENV.install(globals())
 import contextlib
 import importlib.util
 import io
@@ -15,7 +21,6 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
-_os.environ.setdefault("FILM_EDITOR_STORAGE_POLICY", str(Path(__file__).resolve().parent / "fixtures" / "storage-policy-tests.json"))  # storage gate: tests are not a low-disk production
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('takeout_import', ROOT / 'scripts/takeout_import.py')

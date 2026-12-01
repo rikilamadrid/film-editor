@@ -1371,6 +1371,8 @@ def cmd_startup(a):
         print(f"vault       : {v['state']}" + (f" — {v['why']}" if v.get("why") else ""))
         for b in r["blockers"]:
             print(f"STORAGE: {b}")
+        for w in r.get("lifecycle") or []:      # finished productions still on local storage (lifecycle.py)
+            print(f"LIFECYCLE: {w}")
         storage_line = ("storage READY" if r["ready"] else
                         "storage RESTRICTED: renders, exports, packages, imports and extraction are refused")
     except (Exception, SystemExit) as e:          # storage never blocks editing; it gates disk-intensive jobs itself

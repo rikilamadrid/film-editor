@@ -373,7 +373,7 @@ def api_key():
     for name in C.SECRET_ENV:
         if os.environ.get(name):
             return os.environ[name]
-    cfg = C.HOME / "youtube.json"
+    cfg = C.home() / "youtube.json"
     if cfg.exists():
         if cfg.stat().st_mode & 0o077:
             print(f"WARN  {cfg} is readable by other users; `chmod 600` it (it holds an API key)", file=sys.stderr)

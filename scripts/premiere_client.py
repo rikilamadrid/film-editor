@@ -35,7 +35,6 @@ import time
 from pathlib import Path
 
 SKILL = Path(__file__).resolve().parents[1]
-DATA = Path(os.environ.get("FILM_EDITOR_HOME", Path.home() / ".film-editor"))
 SERVER_NAME = "premiere-connector"
 PREFIX = f"mcp__{SERVER_NAME}__"
 PROTOCOL = "2024-11-05"
@@ -64,7 +63,8 @@ class ClientError(Exception):
 def connector_paths():
     """(node, server) or None. Environment variables win over FILM_EDITOR_HOME/connector.json."""
     try:
-        cfg = json.loads((DATA / "connector.json").read_text())
+        data = Path(os.environ.get("FILM_EDITOR_HOME", Path.home() / ".film-editor"))   # at call time, not import
+        cfg = json.loads((data / "connector.json").read_text())
     except (OSError, ValueError):
         cfg = {}
     node = os.environ.get("FILM_EDITOR_CONNECTOR_NODE") or cfg.get("node")

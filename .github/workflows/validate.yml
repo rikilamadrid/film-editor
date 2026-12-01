@@ -54,6 +54,10 @@ jobs:
           python3 film-editor/tests/test_native_build.py
       - name: Storage policy, gate, relocation and hygiene (synthetic files)
         run: python3 film-editor/tests/test_storage_policy.py
+      - name: Production lifecycle (synthetic productions and vault)
+        run: python3 film-editor/tests/test_lifecycle.py
+      - name: Whole suite in one process (test isolation)
+        run: python3 -m unittest discover -s film-editor/tests
       - name: Shell syntax
         run: sh -n film-editor/install.sh
 
