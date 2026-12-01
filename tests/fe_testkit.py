@@ -90,3 +90,51 @@ def main_testcase(module_name, main, name="ScriptMain"):
         self.assertTrue(rc == 0 and rc is not False, f"main() returned {rc!r}")
 
     return type(name, (unittest.TestCase,), {"__module__": module_name, "test_main": test_main})
+
+
+def make_delivery_package(root, platforms=("youtube", "instagram")):
+    """A complete, valid delivery package in <root>/exports (tiny synthetic media made with ffmpeg)."""
+    import json
+    import subprocess
+    from pathlib import Path
+    root = Path(root)
+
+    def ff(*args):
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", *map(str, args)], check=True)
+
+    ex, th, pub = root / "exports", root / "exports" / "thumbnails", root / "exports" / "publication"
+    for d in (ex / "qa", th / "source", pub, root / "editing"):
+        d.mkdir(parents=True, exist_ok=True)
+    name = root.name
+    ff("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=1", "-f", "lavfi", "-i", "sine=duration=1",
+       "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", ex / f"{name} master.mp4")
+    pkg = {"schema": 1, "kind": "film-editor/delivery-package", "production": name, "platforms": list(platforms),
+           "master": f"exports/{name} master.mp4", "exports": [],
+           "metadata": {"title": "exports/publication/title.txt", "description": "exports/publication/description.md",
+                        "credits": "exports/publication/credits.md"},
+           "premiere_project": next((p.name for p in root.glob("*.prproj")), "Film.prproj"),
+           "creative_review": {"file": "editing/review-notes.md", "reviewer": "independent reviewer", "author": "editor"}}
+    if not (root / pkg["premiere_project"]).exists():
+        (root / pkg["premiere_project"]).write_bytes(b"synthetic project")
+    for plat, size, key, opts in (("youtube", "1280x720", "youtube_thumbnail", ["A", "B", "C"]),
+                                  ("instagram", "1080x1920", "reel_cover", ["Cover A", "Cover B"])):
+        if plat not in platforms:
+            continue
+        f = ex / f"{name} {plat}.mp4"
+        ff("-i", ex / f"{name} master.mp4", "-c", "copy", f)
+        (ex / "qa" / f"{plat}.qa.json").write_text(json.dumps({"results": [{"level": "PASS", "check": "loudness"}]}))
+        pkg["exports"].append({"platform": plat, "file": f"exports/{f.name}", "qa": f"exports/qa/{plat}.qa.json"})
+        w, h = map(int, size.split("x"))
+        text = [[round(w * 0.1), round(h * 0.3), round(w * 0.5), round(h * 0.15)]] if plat == "youtube" else [[100, 300, 700, 200]]
+        for o, colour in zip(opts, ("navy", "olive", "maroon")):          # distinct options
+            ff("-f", "lavfi", "-i", f"color=c={colour}:size={size}:duration=1", "-frames:v", "1", "-q:v", "3", th / f"{o}.jpg")
+            (th / f"{o}.jpg.json").write_text(json.dumps({"text_boxes": text, "subject_boxes": []}))
+        (th / "source" / f"{opts[0]}.json").write_text("{}")
+        pkg[key] = {"file": f"exports/thumbnails/{opts[0]}.jpg", "options": [f"exports/thumbnails/{o}.jpg" for o in opts],
+                    "sources": "exports/thumbnails/source"}
+    (pub / "title.txt").write_text(f"{name}\n")
+    (pub / "description.md").write_text("A synthetic film.\n")
+    (pub / "credits.md").write_text("## Music\nSynthetic tone, made for the test.\n\n## Rights\nNo third-party music.\n")
+    (root / "editing" / "review-notes.md").write_text("Recommended: A. Verdict: ready.\n")
+    (ex / "delivery.json").write_text(json.dumps(pkg, indent=1))
+    return ex / "delivery.json"

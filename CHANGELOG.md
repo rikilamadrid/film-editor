@@ -10,6 +10,29 @@ All notable changes to Film Editor, by Lamadrid Labs. The format follows [Keep a
 
 Nothing yet.
 
+## 1.10.0 — 2026-12-01
+
+A production is delivered only with its publication assets: the delivery package becomes mandatory, verified, and required for Approved.
+
+### Added
+- `delivery.py check` requires every package path (master, exports, QA, thumbnails, project, review) to resolve inside the project folder: absolute paths elsewhere, `..` and symlinks that leave it are problems. `native_finish.py` records the export's `sha256` in its QA file, and `delivery.py check` verifies it when present.
+- **`scripts/delivery.py check`** verifies the delivery package recorded in `exports/delivery.json`:
+  - the final master, and a platform export per platform, each decoding and demuxing completely, with a technical QA record that has no failure;
+  - the YouTube thumbnail (at least 1280×720, 16:9, under 2 MB) and the Instagram Reel cover (1080×1920), each with its safe-area sidecar: key text and subject inside the 3:4 profile-grid crop and clear of the Reel UI, and thumbnail text clear of the duration stamp;
+  - 2 or 3 options per asset, with the recommended one among them, and editable sources;
+  - title, description, and music credits with a rights assessment;
+  - the editable `.prproj`;
+  - an independent creative review (the reviewer is not the author).
+
+  An asset that does not apply is recorded as not applicable, never omitted. `delivery.py template` prints a package to fill in.
+- **`delivery.py candidates`**: frame candidates from the finished film, inside every picture item of its plan, ranked by sharpness (variance of the Laplacian), exposure and contrast, one per shot, soft frames marked, extracted at full size.
+- **`delivery.py compose`**: one thumbnail or cover option from an editable spec: crop around a focus, an optional grade, a title hierarchy and backing shapes rendered with `motion_render.swift`, the JPG (re-encoded under 2 MB for YouTube), a safe-area sidecar, and a preview. YouTube previews show 360×202 and 168×94; Reel previews show the grid and UI guides and both grid crops. **`delivery.py sheet`** builds the options' contact sheet.
+- `references/publication.md` §7 (the mandatory package and creative standard), with SKILL.md, workflow stage 13 and lifecycle updated.
+- `tests/test_delivery.py` and `fe_testkit.make_delivery_package` (synthetic media).
+
+### Changed
+- **`lifecycle.py set approved` requires `delivery.py check` to pass**, and records what it verified. Productions approved before 1.10.0 keep their state.
+
 ## 1.9.0 — 2026-12-01
 
 Multi-person reframing for platform versions, and a continuity advisory for concert films.

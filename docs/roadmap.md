@@ -29,6 +29,14 @@ journal, and incremental multi-part Takeout ingestion into vault envelopes. See 
 Next for it: a schema-2 library page across all collections with a local mirror, a live Premiere reopen check of
 relinked projects, and a non-hard-link publication fallback for drives without hard links.
 
+## Released in 1.10.0
+
+The mandatory delivery package (`delivery.py check`, required for Approved), frame candidates ranked by
+sharpness, cover and thumbnail composition with safe-area sidecars and previews, and contact sheets.
+
+Next for it: face-aware candidate scoring from the reframing detections, and text measurement from the renderer
+instead of declared text boxes.
+
 ## Released in 1.9.0
 
 Multi-person selfie and subject-aware 16:9 ↔ 9:16 reframing (hold, split, cut on beats, punch-in, letterbox; no
@@ -115,6 +123,15 @@ Each needs synthetic-fixture tests before merging.
 - Codex as the editing harness (adapters exist; not yet exercised end to end).
 - Planned `scripts/cover_render`: generic cover generation (candidate-frame scoring with Vision face quality, face-region sharpness and aesthetics; typography overlay in the film's type; readability check with clearance, WCAG/APCA contrast and OCR at phone and grid-tile size; grid-safe zones), generalised from a production generator. Needs synthetic-fixture tests.
 - `thumb_render.swift` for thumbnails from the publication spec (the spec exists; the renderer does not).
+
+## Follow-ups from review
+
+- Lifecycle: an Archived transition when the local folder is missing (an unplugged drive).
+- `relink_mount`: backups of the vault-side manifests and lifecycle records, and an atomic apply.
+- `_protected_checker` in `vault.py` catches a broad `Exception`; narrow it.
+- `vault.py` and `lifecycle.py` import each other lazily and so carry a second `VaultError` class; untangle.
+- Delivery: `not_applicable` accepts any string; require a reason from a short list.
+- Delivery: `creative_review` independence is self-declared, not verified.
 
 ## Future exploration
 

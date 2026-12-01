@@ -54,8 +54,20 @@ File names: `Thumbnail A — Cinematic.jpg`, `Thumbnail B — Editorial.jpg`, `T
 - **Output:** YouTube 1280×720 (16:9) JPG, sRGB, **under 2 MB** (YouTube's limit); Instagram cover 1080×1920 JPG, sRGB. Check with `sips -g pixelWidth -g pixelHeight` and the file size.
 - **Recorded source:** each spec JSON names the source frame, its film timecode and the version of the film it came from.
 - **Editable sources:** keep the files that rebuild each thumbnail in `exports/thumbnails/source/`. That means a spec JSON per concept (source image paths with timecodes or photo IDs, crop, grade, type, colours, positions) plus the render script, so a revision means editing the spec and re-rendering to a new file name.
-  - Thumbnail renderers: `scripts/thumb_render.swift` and a generic `scripts/cover_render` (frame scoring, typography overlay, readability check) (to be added; see `docs/roadmap.md`).
-  - Until they exist, use the project's own render script and keep it with the specs.
+  - **Frame candidates:** `scripts/delivery.py candidates --video <export> --plan <plan> --out exports/thumbnails/candidates`
+    ranks frames inside every picture item of the finished film by sharpness (variance of the Laplacian), exposure
+    and contrast, one per shot so the choice represents the film, and extracts them at full size. Soft frames are
+    marked. It narrows the choice; it never makes it: look at the candidates (with frame-viewing permission) and
+    choose for emotion, truth to the film and a clean composition.
+  - **Composition:** `scripts/delivery.py compose exports/thumbnails/source/<option>.json` crops the chosen frame to
+    16:9 or 9:16 around `focus`, applies an optional `grade` (an ffmpeg filter), renders the title hierarchy
+    (`text[]`: text, font, size, colour, position, and the `box` it must stay in) and backing `shapes[]` with
+    `scripts/motion_render.swift`, and writes `<option>.jpg`, `<option>.jpg.json` (the safe-area sidecar: text and
+    subject boxes in pixels, safe region, source frame and time, crop) and `<option> preview.jpg`. For YouTube the
+    preview shows the thumbnail at 360×202 and 168×94 beside full size. For a Reel cover it shows the safe-area
+    guides (yellow: 3:4 grid crop; cyan: 1:1; red: the Reel UI safe area) beside both grid crops. Names are never
+    reused: a revision is a new option.
+  - **Contact sheet:** `scripts/delivery.py sheet A.jpg B.jpg C.jpg --out "exports/thumbnails/Contact Sheet.jpg"`.
 - **Contact sheet:** put the three concepts side by side at full size and at both small sizes, as `exports/thumbnails/Contact Sheet.jpg`.
 - **Independent review:** a reviewer who did not make the thumbnails chooses the strongest. Criteria: readable at small sizes, true to the film, flattering and authentic, distinct from the other two, no clickbait. The reviewer copies the winner to `Recommended Thumbnail.jpg` and fills in "Recommended:" with a one-line reason. The director has the final word.
 
@@ -81,3 +93,29 @@ At the end of the metadata file, add a separate **Publication rights note** that
 - what to expect if it is uploaded as it is (Content ID: muted audio, blocked regions, claims).
 
 Never claim clearance an agent cannot verify.
+
+## 7. The delivery package (mandatory)
+
+A production is **delivered** only when its exports and its publication assets are complete and verified. Record
+the package in `exports/delivery.json` (`scripts/delivery.py template --project <root>` prints one to fill in) and
+run `scripts/delivery.py check --project <root>`; `lifecycle.py set approved` refuses until it passes.
+
+| Item | Verified |
+|---|---|
+| Final master | present, decodes, demuxes completely |
+| Platform-ready export per platform | present, decodes; its technical QA record (`verify_export.py` or `native_finish.py`) has no failure |
+| YouTube thumbnail (YouTube) | ≥ 1280×720, 16:9, JPG or PNG, under 2 MB; text and subject inside a 5 % margin, text clear of the duration stamp |
+| Instagram Reel cover (Instagram) | 1080×1920; key text and subject inside x 60–940, y 240–1500 (the 3:4 grid crop and clear of the Reel UI) |
+| Options | 2 or 3 per asset, the recommended one among them; editable sources (specs) kept |
+| Title, description and caption | non-empty files |
+| Music credits and rights assessment | a credits file with Music and Rights sections |
+| Editable Premiere project | the `.prproj` |
+| Independent creative review | a review record, its reviewer named and not the author |
+
+An asset that does not apply is recorded as `{"not_applicable": "why"}`, never left out. Every asset carries its
+safe-area sidecar from `compose`; a hand-made asset needs one written by hand.
+
+Creative standard for every option: the strongest frame or photo (sharp, representative, never random), a title
+graphic with clear hierarchy and contrast that reads at the small sizes, in the film's own type identity
+(`editing/titles.md`), designed for its format (a Reel cover is composed for vertical, not cropped from the
+thumbnail), and 2 or 3 genuinely different options with a recommendation and its reason.

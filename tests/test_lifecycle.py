@@ -91,6 +91,8 @@ class Base(unittest.TestCase):
 
     def set(self, to, **kw):
         kw.setdefault("by", "test agent")
+        # the delivery package has its own tests (test_delivery.py) and one real case below (DeliveryGate)
+        kw.setdefault("delivery", lambda prod: {"ok": True, "problems": [], "verified": ["stub package"], "package": "stub"})
         return L.transition(self.prod, to, pol=self.pol, vault_config=self.vcfg, inspector=self.inspector, **kw)
 
     def to_approved(self, deliverables=("Film Master",)):
@@ -705,6 +707,20 @@ class Gates(Base):
         with self.assertRaises(L.Refused):
             L.gate(self.prod, L.ARCHIVAL_STATES, "vault archive", self.pol)
         self.assertEqual((self.prod / L.STATE_FILE).read_bytes(), before)
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg needed for a real delivery package")
+class DeliveryGate(Base):
+    def test_approved_needs_a_verified_delivery_package(self):
+        from fe_testkit import make_delivery_package
+        self.set("editing")
+        self.set("review")
+        with self.assertRaisesRegex(L.Refused, "delivery package is not complete"):
+            L.transition(self.prod, "approved", "x", self.pol, approved_by="director", deliverables=["Film Master"])
+        make_delivery_package(self.prod)
+        doc, _ = L.transition(self.prod, "approved", "x", self.pol, approved_by="director", deliverables=["Film Master"])
+        self.assertEqual(doc["state"], "approved")
+        self.assertTrue(doc["history"][-1]["evidence"]["delivery"]["verified"])
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

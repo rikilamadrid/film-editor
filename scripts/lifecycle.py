@@ -690,8 +690,14 @@ def remaining_local(prod, doc):
 
 # ---------------------------------------------------------------- transitions
 
+def delivery_check(prod):
+    """The delivery package (exports/delivery.json) verified by scripts/delivery.py."""
+    import delivery as D
+    return D.check(prod)
+
+
 def transition(prod, to, by, pol, note=None, approved_by=None, deliverables=(), archive=None, vault_config=None,
-               inspector=None, hasher=None):
+               inspector=None, hasher=None, delivery=None):
     prod = Path(prod).expanduser()
     if is_protected(prod, pol):
         raise Refused(f"{Path(index_key(prod)).name} is a protected production (storage-policy protected_productions): never touched")
@@ -722,6 +728,13 @@ def transition(prod, to, by, pol, note=None, approved_by=None, deliverables=(), 
         if not doc.get("deliverables"):
             raise Refused("Approved needs the deliverable sequences: --deliverable NAME (repeatable)")
         entry["approved_by"] = approved_by.strip()
+        # delivered means exports AND publication assets complete and verified (the director's rule)
+        d = (delivery or delivery_check)(prod)
+        if not d["ok"]:
+            raise Refused("Approved refused — the delivery package is not complete (delivery.py check):\n  "
+                          + "\n  ".join(d["problems"]))
+        entry["evidence"] = {"delivery": {"package": d.get("package"), "verified": d.get("verified", []),
+                                          "verified_at": now()}}
     if to in ("local-cleanup", "archived"):
         vroot, vault = vault_root(vault_config, inspector)
         rep = verify_vault_copy(prod, doc, vroot, hasher=hasher, vault=vault)
