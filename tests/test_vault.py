@@ -35,6 +35,11 @@ class VaultTests(unittest.TestCase):
         mount_patch = patch.object(V.os.path, 'ismount', return_value=True)
         mount_patch.start()
         self.addCleanup(mount_patch.stop)
+        # these tests exercise transfer mechanics on a source that holds a synthetic .prproj; the lifecycle
+        # gate itself is covered in test_lifecycle.py
+        gate_patch = patch.object(V, 'lifecycle_gate', return_value=None)
+        gate_patch.start()
+        self.addCleanup(gate_patch.stop)
         self.root = Path(self.tmp.name).resolve()
         self.disk = self.root / 'volume'
         self.disk.mkdir()
