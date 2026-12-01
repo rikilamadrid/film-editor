@@ -29,6 +29,14 @@ journal, and incremental multi-part Takeout ingestion into vault envelopes. See 
 Next for it: a schema-2 library page across all collections with a local mirror, a live Premiere reopen check of
 relinked projects, and a non-hard-link publication fallback for drives without hard links.
 
+## Released in 1.10.0
+
+The mandatory delivery package (`delivery.py check`, required for Approved), frame candidates ranked by
+sharpness, cover and thumbnail composition with safe-area sidecars and previews, and contact sheets.
+
+Next for it: face-aware candidate scoring from the reframing detections, and text measurement from the renderer
+instead of declared text boxes.
+
 ## Released in 1.9.0
 
 Multi-person selfie and subject-aware 16:9 ↔ 9:16 reframing (hold, split, cut on beats, punch-in, letterbox; no

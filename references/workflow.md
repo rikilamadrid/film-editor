@@ -144,6 +144,9 @@ Conventions:
 - **Gate:** the director accepts the delivery, including the two cover assets (or a recorded opt-out). Publication also needs the rights note resolved.
 - **Load:** `references/delivery-qa.md`, `references/publication.md`.
 
+Gate: `scripts/delivery.py check --project <root>` reports `delivery: COMPLETE` (the package in
+`references/publication.md` §7), then the director's approval is recorded with `lifecycle.py set approved`.
+
 ## Entering mid-way
 
 Find the stage's minimum inputs and backfill them in the lightest way that works:

@@ -4,7 +4,7 @@ description: Acts as editor and assistant editor for personal films in Adobe Pre
 license: MIT
 compatibility: Designed for Claude Code and Codex on macOS. Premiere editing needs Adobe Premiere Pro with the prmcp premiere-connector MCP server and panel; analysis, music, audio and QA scripts need Python 3.11+ and ffmpeg/ffprobe; motion graphics and OCR use Swift on macOS.
 metadata:
-  version: "1.9.0"
+  version: "1.10.0"
   author: "Lamadrid Labs"
   repository: "https://github.com/rikilamadrid/film-editor"
 ---
@@ -79,8 +79,8 @@ director's cut”, `restore` then `relink` the restored `.prproj` copy (offline 
 lists interrupted or failed operations to resume.
 
 Every production follows one lifecycle: Active → Editing → Review → Approved → Local cleanup → Archived
-(`scripts/lifecycle.py`, `references/lifecycle.md`). Record each step. Approved needs the director's name and the
-deliverable sequences; Local cleanup and Archived need the vault copy verified (deliverable media on the vault with
+(`scripts/lifecycle.py`, `references/lifecycle.md`). Record each step. Approved needs the director's name, the
+deliverable sequences and a verified delivery package (`delivery.py check`); Local cleanup and Archived need the vault copy verified (deliverable media on the vault with
 matching size and SHA-256, zero local files without a vault copy); Archived needs the local cleanup done or an
 explicit recorded exception. The production root holds working productions only; the vault holds the archival copy.
 Never touch a production listed in `protected_productions`.
@@ -169,7 +169,7 @@ When a director asks for a curated screening, preserve its option count. Keep re
 - **Right subject, whole shot.** Judge who is on screen per used window, never from a poster frame, and never by asking a model to recognise someone; the director's corrections override every rule. Verify framing across the whole shot, not one frame: a reframe that loses the subject becomes a full-frame or paper composition. Present VLM-found matches (eyelines, cutaways, makes) as "VLM-supported, director to confirm".
 - **Source ranges inside the media, shots checked as rendered.** Validate every source out-point against the media duration before placing or importing (`edit_build.py --validate`), and check built cuts shot by shot with `render_match.py` as well as `verify_export.py`.
 - **Song titles are facts.** Never put a song name on screen without a song-manifest segment that supports it; an unresolved song gets no title. `native_finish.py` refuses an export whose titles disagree with the manifest unless the director overrides it.
-- **Every finished video ships with a YouTube thumbnail and an Instagram cover** built on real frames of the finished film, unless the director disables it (`references/publication.md`).
+- **A production is delivered only with its complete delivery package**: final master, platform exports with technical QA, a YouTube thumbnail (≥ 1280×720) and an Instagram Reel cover (1080×1920, grid- and UI-safe) built on real frames of the finished film, 2–3 options each with a recommendation and editable sources, title, description, music credits and rights assessment, the editable `.prproj` and an independent creative review. `scripts/delivery.py check` verifies it, and Approved requires it (`references/publication.md` §7).
 - **Vocabulary with restraint.** Use the editorial vocabulary where it serves a moment, always eased and motivated; a simple cut is often best. No transition packs, constant ramps, repeated flashes or whooshes.
 
 ## Creative profile

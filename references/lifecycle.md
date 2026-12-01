@@ -25,8 +25,10 @@ mark: Local cleanup authorises the removal, Archived records that it is done.
 
 ## The guards
 
-**Approved** needs `--approved-by` (the director, recorded) and at least one deliverable sequence name. The
-deliverables are what the vault check verifies.
+**Approved** needs `--approved-by` (the director, recorded), at least one deliverable sequence name, and a
+verified delivery package: `scripts/delivery.py check` must pass on `exports/delivery.json` (exports, thumbnail and
+cover, publication texts, credits and rights, the editable project, QA records; `references/publication.md` §7).
+The verified items are recorded as the transition's evidence. The deliverables are what the vault check verifies.
 
 **Local cleanup** and **Archived** both need the vault copy verified. On the registered, mounted, identity-checked
 Film Vault (`vault.py`'s UUID and marker check):
