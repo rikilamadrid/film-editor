@@ -100,7 +100,8 @@ class Lyrics(unittest.TestCase):
 
     def test_accents_and_case_fold(self):
         self.assertEqual(M.norm("Canción  DEL Mar!"), "cancion del mar")
-        self.assertGreater(M.lyric_score("CANCION del mar", "la canción del mar"), 0.6)
+        self.assertEqual(M.lyric_score("CANCION del mar", "la canción del mar"), M.lyric_score("cancion del mar", "la cancion del mar"))
+        self.assertGreater(M.lyric_score("CANCION del mar", "la canción del mar"), 0.45)
         self.assertEqual(M.lyric_score("", "x"), 0.0)
 
     def test_whisper_command_uses_the_configured_model(self):
@@ -173,7 +174,7 @@ class Consistency(unittest.TestCase):
         [pr] = M.check(manifest(), {"YT": p})
         self.assertEqual(pr["kind"], "mismatch")
         self.assertEqual(pr["manifest_song"], "Paper Lanterns")
-        self.assertEqual(pr["src_time"], 161.0)
+        self.assertEqual(pr["src_time"], 160.0)                          # the title's whole span is checked
 
     def test_unresolved_and_probable(self):
         late = [{"src": "concert_a.mov", "t0": 0, "t1": 60, "sourceIn": 400}]
@@ -219,6 +220,56 @@ class Consistency(unittest.TestCase):
             lines = M.export_check(mf, [p1])
             self.assertEqual(len(lines), 1)
             self.assertTrue(lines[0].startswith("YT v03: 'Night Ferry'"))
+
+
+
+class SecondReview(unittest.TestCase):
+    """Independent review of 1.8.0: one case per finding."""
+    spine = [{"src": "concert_a.mov", "t0": 0, "t1": 100, "sourceIn": 150, "role": "spine"}]
+
+    def test_1_package_spec_title_layers_are_read_and_zero_titles_is_a_problem(self):
+        with tempfile.TemporaryDirectory() as t:
+            plan, pkg = Path(t) / "yt.json", Path(t) / "titles.json"
+            plan.write_text(json.dumps({"name": "YT", "size": [1920, 1080], "audio": self.spine}))
+            pkg.write_text(json.dumps({"graphics_layers": [
+                {"file": "t1.mov", "role": "title", "song": "Night Ferry", "seq_in": 10, "seq_out": 12},
+                {"file": "t2.mov", "role": "title", "start": 2, "end": 4, "text": "Paper Lanterns"},
+                {"file": "t3.mov", "role": "song-title", "seq_in": 20, "seq_out": 22},
+                {"file": "bg.mov", "role": "background", "seq_in": 0, "seq_out": 90}]}))
+            probs = M.check(manifest(), M.load_plans([plan], {str(plan): [pkg]}))
+            kinds = sorted(p["kind"] for p in probs)
+            self.assertEqual(kinds, ["inconsistent", "mismatch", "unrecorded-title"], probs)   # both titles sit on one segment
+            self.assertEqual(M.check(manifest(), M.load_plans([plan]))[0]["kind"], "no-titles")
+            self.assertEqual(M.check(manifest(), M.load_plans([plan]), allow_no_titles=True), [])
+            r = subprocess.run([sys.executable, str(SCRIPT), "check", "--manifest", "/dev/null", "--pkg", str(pkg)],
+                               capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+
+    def test_4_clips_with_the_same_name_in_two_folders_are_not_confused(self):
+        d = manifest()
+        d["clips"].append({"src": "cam2/concert_a.mov", "segments": []})
+        d["clips"][0]["src"] = "cam1/concert_a.mov"
+        p = plan([{"song": "Paper Lanterns", "t0": 2, "t1": 4}], self.spine)
+        self.assertEqual([x["kind"] for x in M.check(d, {"A": p})], ["ambiguous-clip"])
+        p["audio"][0]["src"] = "cam1/concert_a.mov"
+        self.assertEqual(M.check(d, {"A": p}), [])
+
+    def test_5_every_segment_under_the_title_is_checked(self):
+        p = plan([{"song": "Paper Lanterns", "t0": 45, "t1": 55}], self.spine)      # source 195-205: crosses into Copper Sky
+        kinds = [x["kind"] for x in M.check(manifest(), {"A": p}, allow_probable=True)]
+        self.assertEqual(kinds, ["mismatch"])
+        two = plan([{"song": "Paper Lanterns", "t0": 8, "t1": 12}],
+                   [{"src": "concert_a.mov", "t0": 0, "t1": 10, "sourceIn": 150},
+                    {"src": "concert_a.mov", "t0": 10, "t1": 20, "sourceIn": 410}])      # second item: unresolved
+        self.assertIn("unresolved", [x["kind"] for x in M.check(manifest(), {"A": two})])
+
+    def test_6_songs_list_required_and_short_transcripts_weak(self):
+        d = manifest()
+        d["songs"] = []
+        self.assertTrue(any("songs[] is empty" in e for e in M.validate(d)))
+        self.assertLess(M.lyric_score("harbour", LYRICS["Paper Lanterns"]), 0.25)
+        self.assertGreater(M.lyric_score("we hang paper lanterns over the harbour wall", LYRICS["Paper Lanterns"]), 0.8)
+
 
 
 if __name__ == "__main__":
