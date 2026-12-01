@@ -70,4 +70,4 @@ mapped to the source time and looked up in the manifest. Reported:
 `native_finish.py` runs the check before its first export when the project has a song manifest (or one is given
 with `--song-manifest`) and the sequence's plans are passed with `--plan`. Problems refuse the export (exit 2)
 unless `--allow-title-mismatch "REASON"` is given on the director's word; the reason is written into the QA file.
-A manifest without `--plan` is a warning, also recorded in the QA file.
+A manifest without `--plan` refuses the export (titles cannot be checked); `--allow-title-mismatch REASON` records the reason in the QA file.
