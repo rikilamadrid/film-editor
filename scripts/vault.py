@@ -4,6 +4,8 @@
 Commands: register VAULT; status; archive SOURCE --destination RELATIVE;
 verify RELATIVE; restore RELATIVE --destination PATH; dependencies SOURCE --output JSON;
 relink PRPROJ_COPY --from OLD_ROOT --to NEW_ROOT --output NEW_PRPROJ (offline path rewrite of a copy);
+relink-mount --from OLD_MOUNT --to NEW_MOUNT [--apply] (after renaming the vault volume: config, policy, vault
+manifests and lifecycle records, production symlinks; dry run by default, logged to vault-relink-mount.jsonl);
 reclaim-plan SOURCE --archive RELATIVE --output PLAN.json (read-only proposal);
 reclaim-apply PLAN.json --confirm TOKEN [--permanent] (re-verified, journalled, Trash by default);
 ops [--all] (unfinished operations from the journal).
@@ -90,6 +92,51 @@ def volume_identity(path):
         if isinstance(e, VaultError):
             raise
         raise VaultError(f'cannot establish volume identity: {e}') from e
+
+
+_LOCATE_CACHE = {}
+LOCATE_TTL = 5.0
+
+
+def locate_volume(volume_uuid):
+    """Cached for a few seconds per process: `diskutil` is slow and one command asks several times."""
+    import time
+    key = str(volume_uuid or '').lower()
+    hit = _LOCATE_CACHE.get(key)
+    if hit and time.monotonic() - hit[0] < LOCATE_TTL:
+        return hit[1]
+    where = _locate_volume(volume_uuid)
+    _LOCATE_CACHE[key] = (time.monotonic(), where)
+    return where
+
+
+def _locate_volume(volume_uuid):
+    """The current mount point of a volume UUID, or None when it is not mounted. A renamed volume keeps its UUID,
+    so this finds it under its new name (macOS: diskutil info -plist UUID; Linux: findmnt)."""
+    if not volume_uuid:
+        return None
+    try:
+        if sys.platform == 'darwin':
+            p = subprocess.run(['diskutil', 'info', '-plist', str(volume_uuid)], capture_output=True, timeout=30)
+            if p.returncode:
+                return None
+            data = plistlib.loads(p.stdout)
+            if str(data.get('VolumeUUID', '')).lower() != str(volume_uuid).lower():
+                return None
+            return data.get('MountPoint') or None
+        if sys.platform.startswith('linux'):
+            p = subprocess.run(['findmnt', '--json', '--output', 'TARGET,UUID'], capture_output=True, text=True, timeout=30)
+            if p.returncode:
+                return None
+            stack = list(json.loads(p.stdout).get('filesystems', []))
+            while stack:
+                fs = stack.pop()
+                if str(fs.get('uuid') or '').lower() == str(volume_uuid).lower():
+                    return fs.get('target')
+                stack.extend(fs.get('children', []))
+    except (OSError, ValueError, plistlib.InvalidFileException, subprocess.TimeoutExpired):
+        return None
+    return None
 
 
 def safe_relative(value):
@@ -331,9 +378,12 @@ def validate_manifest(doc):
 
 
 class Vault:
-    def __init__(self, config, inspector=None):
+    def __init__(self, config, inspector=None, locator=None):
         self.config_path = Path(config).expanduser()
         self.inspector = inspector or volume_identity
+        # with an injected inspector (tests), never ask the real system where a UUID is mounted
+        self.locator = locator or (locate_volume if inspector is None else (lambda uuid: None))
+        self.moved = None
         self._active_identity = None
         self.journal = Journal(self.config_path.parent / JOURNAL)
 
@@ -383,9 +433,21 @@ class Vault:
         if config.get('schema_version') != SCHEMA:
             raise VaultError('unsupported vault configuration')
         root = Path(config['root'])
+        self.moved = None
         if not root.exists() and not root.is_symlink():
-            raise VaultError(f'Film Vault disconnected: {root} is not present. Connect the drive and rerun; '
-                             'no substitute folder is created.')
+            # resolved by volume UUID, not by name: a renamed volume is found at its new mount point
+            where = self.locator(config.get('volume_uuid'))
+            old_mount = config.get('mount_point')
+            if where and old_mount and Path(where) != Path(old_mount) and root.is_relative_to(old_mount):
+                new_root = Path(where) / root.relative_to(old_mount)
+                self.moved = {'from': str(old_mount), 'to': str(where), 'configured_root': str(root),
+                              'root': str(new_root)}
+                root = new_root
+                config = dict(config, root=str(new_root), mount_point=str(where))
+            else:
+                raise VaultError(f'Film Vault disconnected: {root} is not present and volume '
+                                 f'{config.get("volume_uuid")} is not mounted anywhere. Connect the drive and rerun; '
+                                 'no substitute folder is created.')
         if not root.is_dir() or root.is_symlink():
             raise VaultError('vault disconnected: registered directory is absent or a symlink')
         if config.get('mount_point') and not os.path.ismount(config['mount_point']):
@@ -408,6 +470,8 @@ class Vault:
         sentinel = read_json(marker)
         if sentinel.get('vault_id') != config.get('vault_id') or sentinel.get('volume_uuid') != config.get('volume_uuid'):
             raise VaultError('vault marker does not match registration')
+        if self.moved:
+            config = dict(config, moved=self.moved)
         return root, config
 
     @contextlib.contextmanager
@@ -856,6 +920,134 @@ def lifecycle_gate(path, allowed, action):
         raise VaultError(str(e)) from e
 
 
+RELINK_MOUNT_LOG = 'vault-relink-mount.jsonl'
+RELINK_MOUNT_JSON = ('manifest.json', 'lifecycle.json')    # vault-side files whose paths may name the mount
+
+
+def _under_prefix(value, prefix):
+    return isinstance(value, str) and (value == prefix or value.startswith(prefix.rstrip('/') + '/'))
+
+
+def _rewrite(value, old, new):
+    """(new value, number of strings changed): every string equal to or under `old` gets the `new` prefix."""
+    if isinstance(value, str):
+        return (new + value[len(old.rstrip('/')):], 1) if _under_prefix(value, old) else (value, 0)
+    if isinstance(value, list):
+        out, n = [], 0
+        for v in value:
+            v2, k = _rewrite(v, old, new)
+            out.append(v2)
+            n += k
+        return out, n
+    if isinstance(value, dict):
+        out, n = {}, 0
+        for k, v in value.items():
+            v2, c = _rewrite(v, old, new)
+            out[k] = v2
+            n += c
+        return out, n
+    return value, 0
+
+
+def _protected_checker():
+    try:
+        import lifecycle as L
+        pol = L.S.load_policy()
+        return lambda path: L.is_protected(path, pol)
+    except Exception:       # no policy readable: nothing is declared protected
+        return lambda path: False
+
+
+def relink_mount(config_path, old, new, apply=False, scan=(), json_files=(), inspector=None, vault_files=True):
+    """After a volume rename: rewrite the vault config, the storage policy, other given JSON files, the vault's own
+    manifests and lifecycle records, and symlinks under `scan` from the `old` mount prefix to `new`. Dry run unless
+    apply. Refuses unless `new` is the registered volume (UUID and marker) and `old` no longer exists."""
+    old, new = str(Path(old)), str(Path(new))
+    config_path = Path(config_path).expanduser()
+    config = read_json(config_path)
+    if config.get('schema_version') != SCHEMA:
+        raise VaultError('unsupported vault configuration')
+    if Path(old).exists() or Path(old).is_symlink():
+        stale = Path(old).is_dir() and not Path(old).is_symlink() and not os.path.ismount(old) and not any(Path(old).iterdir())
+        if not stale:      # an empty, unmounted leftover folder from the rename is not the volume; it is left alone
+            raise VaultError(f'{old} still exists: relink-mount is for a renamed volume whose old path is gone')
+    if _under_prefix(config.get('root'), old):
+        new_root = Path(new + config['root'][len(old.rstrip('/')):])
+    elif _under_prefix(config.get('root'), new):
+        new_root = Path(config['root'])          # the config was already relinked: only leftovers are rewritten
+    else:
+        raise VaultError(f'the registered vault root {config.get("root")} is under neither {old} nor {new}')
+    ident = (inspector or volume_identity)(new_root)
+    if str(ident.get('volume_uuid', '')).lower() != str(config.get('volume_uuid', '')).lower():
+        raise VaultError(f'{new} is not the registered volume (UUID {ident.get("volume_uuid")} != {config.get("volume_uuid")})')
+    if Path(ident['mount_point']) != Path(new) and not _under_prefix(str(new_root), ident['mount_point']):
+        raise VaultError(f'{new_root} is not on the mounted volume {ident["mount_point"]}')
+    marker = new_root / MARKER
+    if not marker.is_file() or read_json(marker).get('vault_id') != config.get('vault_id'):
+        raise VaultError(f'the vault marker at {new_root} does not match the registration')
+    changes = []
+    files = [config_path, *[Path(f).expanduser() for f in json_files]]
+    if vault_files:
+        for d, dirs, names in os.walk(new_root, followlinks=False):
+            dirs[:] = [x for x in dirs if x != 'data']           # envelope payloads are media, never rewritten
+            files.extend(Path(d) / n for n in names if n in RELINK_MOUNT_JSON)
+    for f in dict.fromkeys(files):
+        if not f.is_file() or f.is_symlink():
+            continue
+        try:
+            doc = json.loads(f.read_text())
+        except ValueError as e:
+            raise VaultError(f'{f} is not valid JSON; nothing was changed: {e}')
+        doc2, n = _rewrite(doc, old, new)
+        if n:
+            changes.append({'kind': 'json', 'path': str(f), 'strings': n, 'doc': doc2})
+    skipped = []
+    protected = _protected_checker()
+    for root in scan:
+        for d, dirs, names in os.walk(Path(root).expanduser(), followlinks=False):
+            for n in dirs + names:
+                link = Path(d) / n
+                if not link.is_symlink():
+                    continue
+                if protected(link):
+                    skipped.append(str(link))      # a protected production is never touched, links included
+                    continue
+                target = os.readlink(link)
+                if _under_prefix(target, old):
+                    to = new + target[len(old):]
+                    changes.append({'kind': 'symlink', 'path': str(link), 'from': target, 'to': to,
+                                    'target_exists': os.path.lexists(to)})
+    missing = [c for c in changes if c['kind'] == 'symlink' and not c['target_exists']]
+    report = {'from': old, 'to': new, 'applied': False, 'volume_uuid': config.get('volume_uuid'),
+              'json_files': sum(c['kind'] == 'json' for c in changes),
+              'symlinks': sum(c['kind'] == 'symlink' for c in changes), 'missing_targets': [c['path'] for c in missing], 'protected_skipped': skipped,
+              'changes': [{k: v for k, v in c.items() if k != 'doc'} for c in changes]}
+    if not apply:
+        return report
+    if missing:
+        raise VaultError(f'{len(missing)} links would point at files missing on {new}; nothing was changed: '
+                         + ', '.join(c['path'] for c in missing[:5]))
+    log = Journal(config_path.parent / RELINK_MOUNT_LOG)
+    stamp = dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    for c in changes:
+        if c['kind'] == 'json':
+            path = Path(c['path'])
+            if path.parent == config_path.parent or path in [Path(f).expanduser() for f in json_files]:
+                shutil.copy2(path, path.with_name(f'{path.name}.pre-relink-mount.{stamp}'))   # small local configs
+            write_json(path, c['doc'])
+        else:
+            link = Path(c['path'])
+            tmp = link.with_name(f'.{link.name}.relink-{uuid.uuid4().hex[:8]}')
+            os.symlink(c['to'], tmp)
+            os.replace(tmp, link)
+            if os.readlink(link) != c['to']:
+                raise VaultError(f'symlink {link} did not take its new target')
+        log.append({'at': now(), 'operation': 'relink-mount', 'from': old, 'to': new,
+                    **{k: v for k, v in c.items() if k != 'doc'}})
+    report['applied'] = True
+    return report
+
+
 def plan_token(plan, key):
     """HMAC over the whole plan (except the token) with a per-plan secret kept in FILM_EDITOR_HOME.
 
@@ -1138,7 +1330,7 @@ def main(argv=None):
     sub = p.add_subparsers(dest='command', required=True)
     default = home_dir() / 'vault.json'
     commands = ('register', 'status', 'archive', 'verify', 'restore', 'dependencies', 'relink',
-                'reclaim-plan', 'reclaim-apply', 'ops')
+                'reclaim-plan', 'reclaim-apply', 'ops', 'relink-mount')
     for cmd in commands:
         c = sub.add_parser(cmd)
         c.add_argument('--config', type=Path, default=default)
@@ -1167,6 +1359,13 @@ def main(argv=None):
             c.add_argument('--trash-dir', type=Path, help='Trash folder on the source volume (default: that volume\'s Trash)')
         if cmd == 'ops':
             c.add_argument('--all', action='store_true', help='include finished operations')
+        if cmd == 'relink-mount':
+            c.add_argument('--from', dest='old_mount', required=True, help='the old mount point, e.g. "/Volumes/Old Name"')
+            c.add_argument('--to', dest='new_mount', required=True, help='where the same volume (UUID) is mounted now')
+            c.add_argument('--scan', action='append', default=None,
+                           help='folder whose symlinks are retargeted (default: storage-policy production_roots)')
+            c.add_argument('--json', dest='json_files', action='append', default=[], help='another JSON file to rewrite')
+            c.add_argument('--apply', action='store_true', help='make the changes (default: dry run)')
     args = p.parse_args(argv)
     try:
         vault = Vault(args.config)
@@ -1198,6 +1397,17 @@ def main(argv=None):
                                         args.include_project_media, args.project_root)
         elif args.command == 'reclaim-apply':
             result = vault.reclaim_apply(args.source, args.confirm, args.permanent, args.trash_dir)
+        elif args.command == 'relink-mount':
+            scan, extra = args.scan, list(args.json_files)
+            policy = Path(os.environ.get('FILM_EDITOR_STORAGE_POLICY') or home_dir() / 'storage-policy.json').expanduser()
+            if policy.is_file():
+                extra.append(str(policy))
+                if scan is None:
+                    scan = (json.loads(policy.read_text()).get('production_roots') or [])
+            for f in ('productions.json',):
+                if (home_dir() / f).is_file():
+                    extra.append(str(home_dir() / f))
+            result = relink_mount(args.config, args.old_mount, args.new_mount, args.apply, scan or [], extra)
         elif args.command == 'ops':
             pending = vault.journal.unfinished(args.all)
             result = {'journal': str(vault.journal.path), 'unfinished': len([o for o in pending if o['state'] != 'finished']),

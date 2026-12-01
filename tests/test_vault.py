@@ -624,5 +624,136 @@ class VaultTests(unittest.TestCase):
         self.assertNotIn(dest.parent, seen)
         self.assertFalse((dest / V.STAGING).exists())
 
+class RenamedVolume(unittest.TestCase):
+    """The vault volume is renamed (same UUID, new mount point): found by UUID, then relinked on request."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        p = patch.object(V.os.path, 'ismount', return_value=True)
+        p.start()
+        self.addCleanup(p.stop)
+        self.base = Path(self.tmp.name).resolve()
+        self.old, self.new = self.base / 'Volumes' / 'Film Vault', self.base / 'Volumes' / 'Vault 87'
+        self.old.mkdir(parents=True)
+        self.uuid = '9d14829d-0000-4beb-89ed-000000000001'
+        self.mounted = {'path': self.old}
+        self.inspector = lambda path: {'mount_point': str(self.mounted['path']), 'volume_uuid': self.uuid}
+        self.locator = lambda uuid: str(self.mounted['path']) if uuid == self.uuid else None
+        self.home = self.base / 'home'
+        self.config = self.home / 'vault.json'
+        (self.old / 'Archive').mkdir()
+        V.Vault(self.config, inspector=self.inspector).register(self.old / 'Archive')
+        self.vault = V.Vault(self.config, inspector=self.inspector, locator=self.locator)
+        src = self.base / 'Productions' / 'Film A'
+        (src / 'exports').mkdir(parents=True)
+        (src / 'exports' / 'master.mov').write_bytes(b'master')
+        self.vault.archive(src / 'exports' / 'master.mov', 'Relocated/Film A')
+        moved = self.old / 'Archive' / 'Relocated/Film A/data/master.mov'
+        (src / 'exports' / 'master.mov').unlink()
+        (src / 'exports' / 'master.mov').symlink_to(moved)                 # a relocated file
+        self.policy = self.home / 'storage-policy.json'
+        self.policy.write_text(json.dumps({'paths': {'scratch': str(self.old / 'Scratch')},
+                                           'production_roots': [str(self.base / 'Productions')]}))
+        (self.old / 'Archive' / 'Relocated/Film A/lifecycle.json').write_text(
+            json.dumps({'note': str(self.old / 'Archive' / 'Relocated/Film A')}))
+        self.src = src
+        self.old.rename(self.new)                                           # the director renames the volume
+        self.mounted['path'] = self.new
+
+    def test_vault_is_found_by_uuid_under_its_new_name(self):
+        root, cfg = self.vault.connected()
+        self.assertEqual(root, self.new / 'Archive')
+        self.assertEqual(cfg['moved']['from'], str(self.old))
+        self.assertEqual(self.vault.verify('Relocated/Film A')['status'], 'verified')
+        self.assertFalse(self.old.exists())                                 # no substitute folder was created
+
+    def test_unmounted_uuid_says_so(self):
+        self.mounted['path'] = None
+        with self.assertRaisesRegex(V.VaultError, 'is not mounted anywhere'):
+            V.Vault(self.config, inspector=self.inspector, locator=lambda u: None).connected()
+
+    def test_storage_preflight_explains_the_rename(self):
+        S = importlib.util.module_from_spec(importlib.util.spec_from_file_location('storage', ROOT / 'scripts/storage.py'))
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        S.__spec__.loader.exec_module(S)
+        v = S.vault_check(self.config, self.inspector, self.locator)
+        self.assertEqual(v['state'], 'connected')
+        self.assertIn('relink-mount --from "%s" --to "%s"' % (self.old, self.new), v['why'])
+
+    def test_relink_mount_dry_run_then_apply(self):
+        dry = V.relink_mount(self.config, self.old, self.new, scan=[self.base / 'Productions'],
+                             json_files=[self.policy], inspector=self.inspector)
+        self.assertFalse(dry['applied'])
+        self.assertEqual((dry['json_files'], dry['symlinks'], dry['missing_targets']), (3, 1, []))
+        self.assertEqual(json.loads(self.config.read_text())['mount_point'], str(self.old))   # nothing changed
+        res = V.relink_mount(self.config, self.old, self.new, apply=True, scan=[self.base / 'Productions'],
+                             json_files=[self.policy], inspector=self.inspector)
+        self.assertTrue(res['applied'])
+        cfg = json.loads(self.config.read_text())
+        self.assertEqual((cfg['root'], cfg['mount_point']), (str(self.new / 'Archive'), str(self.new)))
+        self.assertEqual(json.loads(self.policy.read_text())['paths']['scratch'], str(self.new / 'Scratch'))
+        link = self.src / 'exports' / 'master.mov'
+        self.assertEqual(link.read_bytes(), b'master')
+        self.assertTrue(os.readlink(link).startswith(str(self.new)))
+        self.assertEqual(json.loads((self.new / 'Archive/Relocated/Film A/lifecycle.json').read_text())['note'],
+                         str(self.new / 'Archive/Relocated/Film A'))
+        self.assertEqual(self.vault.verify('Relocated/Film A')['status'], 'verified')    # manifest still valid
+        log = (self.home / V.RELINK_MOUNT_LOG).read_text().splitlines()
+        self.assertEqual(len(log), 4)
+        self.assertTrue(list(self.home.glob('vault.json.pre-relink-mount.*')))
+        root, cfg = V.Vault(self.config, inspector=self.inspector).connected()
+        self.assertNotIn('moved', cfg)
+
+    def test_relink_mount_ignores_an_empty_leftover_old_folder(self):
+        self.old.mkdir(parents=True)                    # macOS can leave the empty mount-point folder behind
+        with patch.object(V.os.path, 'ismount', side_effect=lambda p: Path(p) != self.old):
+            res = V.relink_mount(self.config, self.old, self.new, inspector=self.inspector)
+        self.assertFalse(res['applied'])
+        self.assertTrue(self.old.is_dir())              # left alone, never removed
+
+    def test_relink_mount_skips_links_in_protected_productions(self):
+        pol = json.loads(self.policy.read_text())
+        pol['protected_productions'] = ['Film A']
+        self.policy.write_text(json.dumps(pol))
+        with patch.dict(os.environ, {'FILM_EDITOR_STORAGE_POLICY': str(self.policy)}):
+            res = V.relink_mount(self.config, self.old, self.new, apply=True, scan=[self.base / 'Productions'],
+                                 inspector=self.inspector)
+        self.assertEqual(res['symlinks'], 0)
+        self.assertEqual(len(res['protected_skipped']), 1)
+        self.assertTrue(os.readlink(self.src / 'exports' / 'master.mov').startswith(str(self.old)))   # untouched
+
+    def test_locate_volume_is_cached_briefly(self):
+        V._LOCATE_CACHE.clear()
+        with patch.object(V, '_locate_volume', return_value='/Volumes/X') as m:
+            self.assertEqual((V.locate_volume('U-1'), V.locate_volume('u-1')), ('/Volumes/X', '/Volumes/X'))
+        self.assertEqual(m.call_count, 1)
+        V._LOCATE_CACHE.clear()
+
+    def test_relink_mount_is_idempotent(self):
+        kw = dict(scan=[self.base / 'Productions'], json_files=[self.policy], inspector=self.inspector)
+        V.relink_mount(self.config, self.old, self.new, apply=True, **kw)
+        again = V.relink_mount(self.config, self.old, self.new, **kw)
+        self.assertEqual((again['json_files'], again['symlinks'], again['changes']), (0, 0, []))
+        self.assertTrue(V.relink_mount(self.config, self.old, self.new, apply=True, **kw)['applied'])
+        self.assertEqual(len((self.home / V.RELINK_MOUNT_LOG).read_text().splitlines()), 4)   # nothing new logged
+
+    def test_relink_mount_refusals(self):
+        with self.assertRaisesRegex(V.VaultError, 'not the registered volume'):
+            V.relink_mount(self.config, self.old, self.new,
+                           inspector=lambda p: {'mount_point': str(self.new), 'volume_uuid': 'other'})
+        self.old.mkdir(parents=True)
+        (self.old / 'something').write_text('x')
+        with self.assertRaisesRegex(V.VaultError, 'still exists'):
+            V.relink_mount(self.config, self.old, self.new, inspector=self.inspector)
+        (self.old / 'something').unlink()
+        self.old.rmdir()
+        (self.new / 'Archive/Relocated/Film A/data/master.mov').unlink()
+        with self.assertRaisesRegex(V.VaultError, 'missing on'):
+            V.relink_mount(self.config, self.old, self.new, apply=True, scan=[self.base / 'Productions'],
+                           inspector=self.inspector)
+        self.assertEqual(json.loads(self.config.read_text())['mount_point'], str(self.old))   # nothing changed
+
+
 if __name__ == '__main__':
     unittest.main()

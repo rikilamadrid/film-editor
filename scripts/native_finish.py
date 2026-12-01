@@ -18,6 +18,13 @@ Exports never overwrite: each round writes a new file (<out>.r1.mp4, <out>.r2.mp
 round file stops the run. The last round becomes --out. Writes <out>.qa.json. Measured only: listening stays
 with the director.
 
+Musical metadata is checked before the first export: with --song-manifest (default
+<project>/.film-editor/song-manifest.json when it exists) and the sequence's native-builder --plan(s), every on-screen
+song title must sit over audio the manifest maps to that song, never over an unresolved or merely probable song, and
+one clip segment must not be titled differently in two plans (song_manifest.py check). Problems refuse the export
+(exit 2) unless --allow-title-mismatch "REASON" is given on the director's word; the reason goes into the QA file.
+A manifest without --plan is a warning, recorded in the QA file.
+
 Exit codes: 0 delivered within target, 1 usage, 2 refused or tool failed, 3 connector not configured, 4 timeout,
 5 server/panel failure, 6 exported but loudness or true peak outside target, 7 lease or project check failed.
 """
@@ -33,6 +40,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import premiere_client as prc  # noqa: E402
+import song_manifest  # noqa: E402
 import storage  # noqa: E402
 from native_build import BuildError, check_lease, check_open_project  # noqa: E402
 
@@ -97,6 +105,37 @@ def round_path(out, n):
     return out.with_name(f"{out.stem}.r{n}{out.suffix}")
 
 
+def music_check(a):
+    """Song-title consistency before export. Returns notes for the QA file; raises BuildError(2) on problems
+    without --allow-title-mismatch."""
+    manifest = Path(a.song_manifest) if a.song_manifest else Path(a.project) / ".film-editor" / "song-manifest.json"
+    if not manifest.is_file():
+        if a.song_manifest:
+            raise BuildError(f"song manifest not found: {manifest}", 1)
+        return []
+    if not a.plan:
+        if not a.allow_title_mismatch:
+            raise BuildError(f"{manifest} exists but no --plan was given, so song titles cannot be checked: pass the "
+                             "sequence's --plan, or --allow-title-mismatch REASON on the director's word", 2)
+        note = f"musical metadata NOT checked ({a.allow_title_mismatch}): {manifest} exists but no --plan was given"
+        print(f"WARN  {note}", file=sys.stderr)
+        return [note]
+    try:
+        problems = song_manifest.export_check(manifest, a.plan, a.allow_probable, sequence=a.sequence,
+                                              allow_no_titles=a.no_titles)
+    except song_manifest.ManifestError as e:
+        raise BuildError(f"song titles cannot be checked: {e}", 2)
+    if not problems:
+        print(f"song titles : consistent with {manifest.name} ({len(a.plan)} plans)")
+        return [f"song titles consistent with {manifest}"]
+    for pr in problems:
+        print(f"SONG TITLE: {pr}", file=sys.stderr)
+    if not a.allow_title_mismatch:
+        raise BuildError(f"{len(problems)} song-title problems: export refused (fix the titles or the manifest; "
+                         "--allow-title-mismatch REASON only on the director's word)", 2)
+    return [f"song-title problems exported by override ({a.allow_title_mismatch}): " + "; ".join(problems)]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--project", required=True)
@@ -111,6 +150,11 @@ def main(argv=None):
     ap.add_argument("--max-track-gain", type=float, default=6.0, help="no track volume above this, dB")
     ap.add_argument("--save", action="store_true", help="save_project at the end (ask the director first)")
     ap.add_argument("--timeout", type=float, default=1800.0, help="seconds per call (exports block)")
+    ap.add_argument("--song-manifest", help="song manifest (default <project>/.film-editor/song-manifest.json if present)")
+    ap.add_argument("--plan", action="append", default=[], help="native-builder plan(s) of the exported sequence and its siblings")
+    ap.add_argument("--allow-probable", action="store_true", help="probable songs may carry titles")
+    ap.add_argument("--no-titles", action="store_true", help="the exported film deliberately shows no song titles")
+    ap.add_argument("--allow-title-mismatch", metavar="REASON", help="export despite song-title problems (director's word)")
     ap.add_argument("--assume-lease", action="store_true", help=argparse.SUPPRESS)   # tests against a fake server only
     storage.add_override(ap)
     a = ap.parse_args(argv)
@@ -123,6 +167,7 @@ def main(argv=None):
         clash = [str(p) for p in [out, *(round_path(out, n) for n in range(1, a.rounds + 1))] if p.exists()]
         if clash:
             raise BuildError(f"would overwrite {', '.join(clash)}: exports are never overwritten; bump the version")
+        music_notes = music_check(a)
         storage.gate_or_exit(out.parent, "export", override=a.storage_override)
         out.parent.mkdir(parents=True, exist_ok=True)
         if not a.assume_lease:
@@ -139,7 +184,7 @@ def main(argv=None):
             if not sq.get("audioTracks"):
                 raise BuildError(f"{a.sequence!r} has no audio tracks: nothing to measure or correct", 1)
             s.call_json("set_active_sequence", sequence=sq["id"])
-            rounds, notes, applied = [], [], 0.0
+            rounds, notes, applied = [], list(music_notes), 0.0
             for n in range(1, a.rounds + 1):
                 path = round_path(out, n)
                 s.call_json("export_sequence", outputPath=str(path), preset=a.preset, sequence=sq["id"])

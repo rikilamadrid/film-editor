@@ -4,7 +4,7 @@ description: Acts as editor and assistant editor for personal films in Adobe Pre
 license: MIT
 compatibility: Designed for Claude Code and Codex on macOS. Premiere editing needs Adobe Premiere Pro with the prmcp premiere-connector MCP server and panel; analysis, music, audio and QA scripts need Python 3.11+ and ffmpeg/ffprobe; motion graphics and OCR use Swift on macOS.
 metadata:
-  version: "1.7.0"
+  version: "1.8.0"
   author: "Lamadrid Labs"
   repository: "https://github.com/rikilamadrid/film-editor"
 ---
@@ -139,6 +139,7 @@ When a director asks for a curated screening, preserve its option count. Keep re
 - `references/delivery-qa.md`: platform specs, export presets, the QA checklist, `scripts/verify_export.py` and `scripts/audio_qa.py`. Use it for stages 11 to 13.
 - `references/publication.md`: stage 13 publication package, including the default pair of a YouTube thumbnail and an Instagram cover on real frames of the finished film (grid-safe zones, measured verification), thumbnail art direction (real footage only, three concepts, the film's type, small-size readability checks, 1280×720 JPG under 2 MB with editable sources, contact sheet, independent pick), titles, the description template and the rights note. Renderers: `scripts/thumb_render.swift` and `scripts/cover_render` (to be added).
 - `references/storage.md`: the storage preflight, policy and tiers, the storage gate, vault-first placement and relocation, periodic hygiene, retention classes, post-export housekeeping, Premiere cache guidance (`scripts/storage.py`, `scripts/storage_relocate.py`). Use it at session start, before renders and imports, after export and QA, and at handoff.
+- `references/song-manifest.md`: evidence-based song identification (`scripts/song_manifest.py`: manifest with status, confidence and typed evidence; local whisper.cpp lyric matching), and the check that every on-screen song title sits over that song, run before export by `native_finish.py`. Use it for concert films and any edit with song titles on screen.
 - `references/lifecycle.md`: the production lifecycle (Active → Editing → Review → Approved → Local cleanup → Archived), its guards, cleanup exceptions and protected productions (`scripts/lifecycle.py`). Use it when a cut is approved, when archiving or cleaning up a production, and when startup reports a finished production on local storage.
 - `references/environments.md`: accounts and harnesses, project adapters, leases, handing off to another account or harness. Use it when session start is blocked, before a switch, and when setting up a new project.
 - `assets/templates/`: copy a template into `<project root>/editing/` the first time it's needed.
@@ -166,6 +167,7 @@ When a director asks for a curated screening, preserve its option count. Keep re
 - **Revisions are cumulative.** Improving one aspect never authorises removing successful elements. New feedback is additive unless the director explicitly asks to remove or replace. Keep `editing/creative-continuity.md` with a positive ledger of established strengths and the version where each was best, and before delivery compare against that best version, not just the previous one, so that no strength disappears or becomes inaudible without the director's word. Technical work never costs a creative strength (`references/workflow.md`, "Revisions are cumulative").
 - **Right subject, whole shot.** Judge who is on screen per used window, never from a poster frame, and never by asking a model to recognise someone; the director's corrections override every rule. Verify framing across the whole shot, not one frame: a reframe that loses the subject becomes a full-frame or paper composition. Present VLM-found matches (eyelines, cutaways, makes) as "VLM-supported, director to confirm".
 - **Source ranges inside the media, shots checked as rendered.** Validate every source out-point against the media duration before placing or importing (`edit_build.py --validate`), and check built cuts shot by shot with `render_match.py` as well as `verify_export.py`.
+- **Song titles are facts.** Never put a song name on screen without a song-manifest segment that supports it; an unresolved song gets no title. `native_finish.py` refuses an export whose titles disagree with the manifest unless the director overrides it.
 - **Every finished video ships with a YouTube thumbnail and an Instagram cover** built on real frames of the finished film, unless the director disables it (`references/publication.md`).
 - **Vocabulary with restraint.** Use the editorial vocabulary where it serves a moment, always eased and motivated; a simple cut is often best. No transition packs, constant ramps, repeated flashes or whooshes.
 

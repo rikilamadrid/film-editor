@@ -29,6 +29,14 @@ journal, and incremental multi-part Takeout ingestion into vault envelopes. See 
 Next for it: a schema-2 library page across all collections with a local mirror, a live Premiere reopen check of
 relinked projects, and a non-hard-link publication fallback for drives without hard links.
 
+## Released in 1.8.0
+
+Evidence-based song identification (a validated song manifest with status, confidence and typed evidence; local
+whisper.cpp lyric matching against caller-supplied lyrics) and a song-title consistency check across sequences that
+`native_finish.py` runs before export.
+
+Next for it: melody and audio-fingerprint evidence helpers, so a second evidence type can also be measured.
+
 ## Released in 1.7.0
 
 The production lifecycle (Active → Editing → Review → Approved → Local cleanup → Archived) with vault-verified guards,
