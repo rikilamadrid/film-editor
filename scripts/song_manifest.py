@@ -116,7 +116,9 @@ def validate(doc):
             if st in ("verified", "probable"):
                 if not isinstance(song, str) or not song.strip():
                     errs.append(f"{w}: a {st} segment names its song")
-                elif names and norm(song) not in names:
+                elif not names:
+                    errs.append(f"{w}: names {song!r} but songs[] is empty (list every song, with its aliases)")
+                elif norm(song) not in names:
                     errs.append(f"{w}: song {song!r} is not in songs[]")
                 if not ev:
                     errs.append(f"{w}: a {st} segment needs evidence")
@@ -183,7 +185,9 @@ def lyric_score(transcript, lyrics):
     content = [w for w in t if len(w) >= 3]
     vocab = set(l)
     overlap = sum(1 for w in content if w in vocab) / len(content) if content else 0.0
-    return round(0.6 * best + 0.4 * overlap, 3)
+    # a word or two matches almost any lyric: confidence grows with the transcript, full from 6 content words
+    support = min(1.0, len(content) / 6)
+    return round((0.6 * best + 0.4 * overlap) * support, 3)
 
 
 def rank_candidates(transcript, candidates):
@@ -245,80 +249,134 @@ def lyrics_evidence(clip, windows, candidates, **kw):
 
 # ---------------------------------------------------------------- title consistency
 
+TITLE_ROLES = ("title", "song-title", "song_title", "songtitle")
+
+
+def _span(t, keys=(("t0", "t1"), ("seq_in", "seq_out"), ("start", "end"))):
+    for a, b in keys:
+        if t.get(a) is not None and t.get(b) is not None:
+            return float(t[a]), float(t[b])
+    return None
+
+
 def _plan_titles(plan):
-    """On-screen song titles in a plan: plan.titles[], plan.graphics[] and video items that carry a `song` (or
-    role "title" with a `text`). Each as {song, t0, t1, where}."""
-    out = []
+    """On-screen song titles: plan.titles[] and plan.graphics[] entries with a `song` (or `text`), video items with a
+    `song` (or role "title" and `text`), and the graphics_layers[] of the plan's package specs (`packages`, attached
+    by load_plans) whose role is a title role or that carry a `song`. Spans may be t0/t1, seq_in/seq_out or
+    start/end. Returns (titles, problems): a title layer with no song recorded, or with no span, is a problem."""
+    out, probs = [], []
+
+    def add(t, where, title_role):
+        song = t.get("song") or (t.get("text") if title_role else None)
+        span = _span(t)
+        if not song:
+            if title_role:
+                probs.append({"kind": "unrecorded-title", "where": where,
+                              "why": f"{where} is a title with no song recorded (add \"song\": the title it shows)"})
+            return
+        if span is None:
+            probs.append({"kind": "unrecorded-title", "where": where, "why": f"{where} names {song!r} but has no time span"})
+            return
+        out.append({"song": song, "t0": span[0], "t1": span[1], "where": where})
+
     for key in ("titles", "graphics"):
         for i, t in enumerate(plan.get(key) or []):
-            song = t.get("song") or (t.get("text") if t.get("kind", "song") == "song" else None)
-            t0, t1 = t.get("t0", t.get("seq_in")), t.get("t1", t.get("seq_out"))
-            if song and t0 is not None and t1 is not None:
-                out.append({"song": song, "t0": float(t0), "t1": float(t1), "where": f"{key}[{i}]"})
+            add(t, f"{key}[{i}]", key == "titles" or str(t.get("role") or "").lower() in TITLE_ROLES or t.get("kind") == "song")
     for i, v in enumerate(plan.get("video") or []):
-        song = v.get("song") or (v.get("text") if v.get("role") == "title" else None)
-        if song:
-            out.append({"song": song, "t0": float(v["t0"]), "t1": float(v["t1"]), "where": f"video[{i}]"})
+        if v.get("song") or v.get("role") in TITLE_ROLES:
+            add(v, f"video[{i}]", v.get("role") in TITLE_ROLES)
+    for name, spec in plan.get("_packages", []):
+        for i, g in enumerate(spec.get("graphics_layers") or []):
+            if g.get("song") or str(g.get("role") or "").lower() in TITLE_ROLES:
+                add(g, f"{name} graphics_layers[{i}]", str(g.get("role") or "").lower() in TITLE_ROLES)
+    return out, probs
+
+
+def _audio_items(plan):
+    auds = sorted(plan.get("audio") or [], key=lambda a: 0 if a.get("role") in (None, "spine", "music") else 1)
+    clips = [v for v in plan.get("video") or [] if v.get("kind") in (None, "clip") and not v.get("song")
+             and v.get("role") not in TITLE_ROLES]
+    return auds, clips
+
+
+def _source_ranges(plan, t0, t1):
+    """The programme audio under [t0, t1): [(src, source in, source out, sequence in, sequence out)], audio items
+    first (spine and music first), else the picture clips' linked audio. Uncovered time is returned with src None."""
+    auds, clips = _audio_items(plan)
+    cuts = sorted({t0, t1, *[float(x) for it in auds + clips for x in (it["t0"], it["t1"]) if t0 < float(x) < t1]})
+    out = []
+    for a, b in zip(cuts, cuts[1:]):
+        mid = (a + b) / 2
+        it = next((x for x in auds if float(x["t0"]) <= mid < float(x["t1"])), None) or \
+            next((x for x in clips if float(x["t0"]) <= mid < float(x["t1"])), None)
+        if it is None:
+            out.append((None, None, None, a, b))
+            continue
+        s_in = float(it.get("sourceIn") or 0)
+        out.append((it["src"], s_in + a - float(it["t0"]), s_in + b - float(it["t0"]), a, b))
     return out
 
 
-def _source_at(plan, t):
-    """(src, source time) of the programme audio at sequence time t: the audio item under it (spine first), else
-    a picture clip under it (its linked audio)."""
-    def at(items):
-        for it in items:
-            if float(it["t0"]) <= t < float(it["t1"]):
-                return it["src"], float(it.get("sourceIn") or 0) + (t - float(it["t0"]))
-        return None
-    auds = list(plan.get("audio") or [])
-    auds.sort(key=lambda a: 0 if a.get("role") in (None, "spine", "music") else 1)
-    clips = [v for v in plan.get("video") or [] if v.get("kind") in (None, "clip") and not v.get("song")
-             and v.get("role") != "title"]
-    return at(auds) or at(clips)
+def _clip_of(doc, src):
+    """The manifest clip for a plan src: an exact match, else a unique basename match. (clip, problem)."""
+    exact = [c for c in doc["clips"] if c["src"] == src]
+    if exact:
+        return exact[0], None
+    base = [c for c in doc["clips"] if os.path.basename(c["src"]) == os.path.basename(src)]
+    if len(base) == 1 and ("/" not in src or "/" not in base[0]["src"]):
+        return base[0], None
+    if len(base) > 1:
+        return None, ("ambiguous-clip", f"{src} matches several manifest clips by name ({', '.join(c['src'] for c in base)}); "
+                                        "use the same src in the plan and the manifest")
+    return None, ("unknown-clip", f"{src} is not in the song manifest")
 
 
-def _segment(doc, src, st):
-    names = {src, os.path.basename(src)}
-    for c in doc["clips"]:
-        if c["src"] in names or os.path.basename(c["src"]) in names:
-            for i, s in enumerate(c["segments"]):
-                if s["src_in"] <= st < s["src_out"]:
-                    return c["src"], i, s
-            return c["src"], None, None
-    return None, None, None
+def _segments_in(clip, a, b):
+    """(index, segment) intersecting source [a, b), and the uncovered source time."""
+    hits, covered = [], 0.0
+    for i, sg in enumerate(clip["segments"]):
+        lo, hi = max(a, sg["src_in"]), min(b, sg["src_out"])
+        if hi > lo + 1e-6:
+            hits.append((i, sg))
+            covered += hi - lo
+    return hits, max(0.0, (b - a) - covered)
 
 
-def check(doc, plans, allow_probable=False):
-    """plans: {sequence name: plan dict}. Problems: [{kind, sequence, title, ...}]."""
-    problems, titled = [], {}
+def check(doc, plans, allow_probable=False, allow_no_titles=False):
+    """plans: {sequence name: plan dict}. Every segment of the audio under each title's whole span must be that
+    song. Problems: [{kind, sequence, title, why, ...}]. No titles at all is a problem unless allow_no_titles."""
+    problems, titled, count = [], {}, 0
     for seq, plan in plans.items():
-        for t in _plan_titles(plan):
-            mid = (t["t0"] + t["t1"]) / 2
+        titles, probs = _plan_titles(plan)
+        problems.extend(dict(p, sequence=seq, title=None) for p in probs)
+        for t in titles:
+            count += 1
             base = {"sequence": seq, "title": t["song"], "where": t["where"], "t0": t["t0"], "t1": t["t1"]}
-            src = _source_at(plan, mid)
-            if src is None:
-                problems.append(dict(base, kind="no-audio", why=f"no audio under the title at {mid:.2f} s"))
-                continue
-            clip, idx, seg = _segment(doc, *src)
-            if clip is None:
-                problems.append(dict(base, kind="unknown-clip", src=src[0],
-                                     why=f"{src[0]} is not in the song manifest"))
-                continue
-            if seg is None:
-                problems.append(dict(base, kind="no-segment", src=clip, src_time=round(src[1], 3),
-                                     why=f"{clip} @ {src[1]:.2f} s is in no manifest segment"))
-                continue
-            info = dict(base, src=clip, segment=idx, src_time=round(src[1], 3), status=seg["status"],
-                        manifest_song=seg.get("song"))
-            if seg["status"] == "unresolved":
-                problems.append(dict(info, kind="unresolved", why=f"{clip} segment {idx} is unresolved"))
-            elif song_key(doc, seg["song"]) != song_key(doc, t["song"]):
-                problems.append(dict(info, kind="mismatch",
-                                     why=f"titled {t['song']!r} but the audio is {seg['song']!r} ({seg['status']})"))
-            elif seg["status"] == "probable" and not allow_probable:
-                problems.append(dict(info, kind="probable",
-                                     why=f"{seg['song']!r} is only probable (confidence {seg['confidence']})"))
-            titled.setdefault((clip, idx), []).append((seq, t["song"]))
+            for src, a, b, qa, qb in _source_ranges(plan, t["t0"], t["t1"]):
+                if src is None:
+                    problems.append(dict(base, kind="no-audio", why=f"no audio under the title at {qa:.2f}-{qb:.2f} s"))
+                    continue
+                clip, why = _clip_of(doc, src)
+                if clip is None:
+                    problems.append(dict(base, kind=why[0], src=src, why=why[1]))
+                    continue
+                hits, gap = _segments_in(clip, a, b)
+                if gap > 0.05:
+                    problems.append(dict(base, kind="no-segment", src=clip["src"], src_time=round(a, 3),
+                                         why=f"{clip['src']} {a:.2f}-{b:.2f} s is not fully in manifest segments ({gap:.2f} s uncovered)"))
+                for idx, seg in hits:
+                    info = dict(base, src=clip["src"], segment=idx, src_time=round(max(a, seg["src_in"]), 3),
+                                status=seg["status"], manifest_song=seg.get("song"))
+                    if seg["status"] == "unresolved":
+                        problems.append(dict(info, kind="unresolved", why=f"{clip['src']} segment {idx} is unresolved"))
+                    elif song_key(doc, seg["song"]) != song_key(doc, t["song"]):
+                        problems.append(dict(info, kind="mismatch",
+                                             why=f"titled {t['song']!r} but the audio at {max(a, seg['src_in']):.2f} s is "
+                                                 f"{seg['song']!r} ({seg['status']})"))
+                    elif seg["status"] == "probable" and not allow_probable:
+                        problems.append(dict(info, kind="probable",
+                                             why=f"{seg['song']!r} is only probable (confidence {seg['confidence']})"))
+                    titled.setdefault((clip["src"], idx), []).append((seq, t["song"]))
     for (clip, idx), uses in titled.items():
         keys = {song_key(doc, s) for _, s in uses}
         if len(keys) > 1:
@@ -326,27 +384,73 @@ def check(doc, plans, allow_probable=False):
                              "titles": [{"sequence": q, "title": s} for q, s in uses],
                              "why": f"{clip} segment {idx} is titled differently: "
                                     + "; ".join(f"{q}: {s!r}" for q, s in uses)})
+    if count == 0 and not allow_no_titles and not problems:
+        problems.append({"kind": "no-titles", "sequence": ", ".join(plans) or "-", "title": None, "where": "-",
+                         "why": "no song titles found in the plans or their package specs; if the film shows none, say "
+                                "so explicitly (--no-titles)"})
     return problems
 
 
-def load_plans(paths):
+def load_plans(paths, packages=None):
+    """{sequence name: plan}. packages: {plan path: [package spec paths]} (native_build.py --pkg), plus any the plan
+    lists under "packages" (paths relative to the plan)."""
     plans = {}
     for p in paths:
         try:
             plan = json.loads(Path(p).read_text())
         except (OSError, ValueError) as e:
             raise ManifestError(f"{p}: cannot read the plan ({e})")
-        plans[plan.get("name") or Path(p).stem] = plan
+        specs = [Path(p).parent / x for x in plan.get("packages") or []] + [Path(x) for x in (packages or {}).get(str(p), [])]
+        plan["_packages"] = []
+        for sp in specs:
+            try:
+                plan["_packages"].append((Path(sp).name, json.loads(Path(sp).read_text())))
+            except (OSError, ValueError) as e:
+                raise ManifestError(f"{sp}: cannot read the package spec ({e})")
+        name = plan.get("name") or Path(p).stem
+        if name in plans:
+            raise ManifestError(f"two plans are named {name!r}")
+        plans[name] = plan
     return plans
 
 
-def export_check(manifest, plan_paths, allow_probable=False):
-    """For finishing and export: [] when every song title is consistent, else readable problem lines."""
-    return [p["why"] if p["kind"] == "inconsistent" else f"{p['sequence']}: {p['title']!r} ({p['where']}): {p['why']}"
-            for p in check(load(manifest), load_plans(plan_paths), allow_probable)]
+def export_check(manifest, plan_paths, allow_probable=False, packages=None, sequence=None, allow_no_titles=False):
+    """For finishing and export: [] when every song title is consistent, else readable problem lines. With
+    `sequence`, one of the plans must be that sequence's (its "name", else its file name without .json)."""
+    plans = load_plans(plan_paths, packages)
+    lines = []
+    if sequence is not None and sequence not in plans:
+        lines.append(f"no plan for the exported sequence {sequence!r} (plans: {', '.join(plans)}): pass the plan it was "
+                     "built from (its \"name\" must be the sequence name)")
+    for p in check(load(manifest), plans, allow_probable, allow_no_titles):
+        lines.append(p["why"] if p["kind"] in ("inconsistent", "no-titles") else
+                     f"{p['sequence']}: {p['title']!r} ({p['where']}): {p['why']}")
+    return lines
 
 
 # ---------------------------------------------------------------- CLI
+
+class Ordered(argparse.Action):
+    """--plan and --pkg in command-line order, so each --pkg belongs to the --plan before it."""
+    def __call__(self, parser, namespace, values, option_string=None):
+        items = list(getattr(namespace, self.dest, None) or [])
+        items.append((option_string.lstrip("-"), values))
+        setattr(namespace, self.dest, items)
+
+
+def split_items(items):
+    plans, pkgs = [], {}
+    for kind, path in items or []:
+        if kind == "plan":
+            plans.append(path)
+        elif not plans:
+            raise ManifestError("--pkg must follow the --plan it belongs to")
+        else:
+            pkgs.setdefault(plans[-1], []).append(path)
+    if not plans:
+        raise ManifestError("give at least one --plan")
+    return plans, pkgs
+
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -363,8 +467,10 @@ def main(argv=None):
     s.add_argument("--json", action="store_true")
     s = sub.add_parser("check", help="on-screen song titles against the manifest")
     s.add_argument("--manifest", required=True)
-    s.add_argument("--plan", action="append", required=True)
+    s.add_argument("--plan", action=Ordered, dest="items", required=True, help="a native-builder plan (repeatable)")
+    s.add_argument("--pkg", action=Ordered, dest="items", help="a package spec of the --plan before it (repeatable)")
     s.add_argument("--allow-probable", action="store_true")
+    s.add_argument("--no-titles", action="store_true", help="the plans deliberately show no song titles")
     s.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     try:
@@ -386,7 +492,8 @@ def main(argv=None):
                         print(f"    {c['score']:.2f}  {c['song']}")
             return 0
         if a.cmd == "check":
-            probs = check(load(a.manifest), load_plans(a.plan), a.allow_probable)
+            plans, pkgs = split_items(a.items)
+            probs = check(load(a.manifest), load_plans(plans, pkgs), a.allow_probable, a.no_titles)
             if a.json:
                 print(json.dumps(probs, indent=1, ensure_ascii=False))
             else:

@@ -156,7 +156,10 @@ def plan(projects, pol, vault_root, now_ts=None):
             rel = os.path.relpath(fp, root)
             if not selected(rel, pol) or never(fp, pol) or st.st_size < min_bytes or dup:
                 continue
-            why = None
+            why = lifecycle_refusal(fp, pol)        # per file: a project folder may hold another production
+            if why:
+                skipped.append({"production": prod, "src": str(fp), "why": why})
+                continue
             if S.norm(fp) in refs:
                 why = "referenced by a .prproj"
             elif now_ts - st.st_mtime < recent:
@@ -269,7 +272,7 @@ def relocate_one(it, pol, refs, busy, hasher=None, verify=None, now_ts=None, vau
         return "skipped", "size changed since the plan"
     if it["production"] in pol["protected_productions"]:
         return "skipped", "protected production"
-    why = lifecycle_refusal(it["project"], pol)
+    why = lifecycle_refusal(it["src"], pol)          # the production the file itself belongs to
     if why:
         return "skipped", why
     if S.norm(src) in refs:

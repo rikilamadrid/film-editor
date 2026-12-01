@@ -94,7 +94,23 @@ def volume_identity(path):
         raise VaultError(f'cannot establish volume identity: {e}') from e
 
 
+_LOCATE_CACHE = {}
+LOCATE_TTL = 5.0
+
+
 def locate_volume(volume_uuid):
+    """Cached for a few seconds per process: `diskutil` is slow and one command asks several times."""
+    import time
+    key = str(volume_uuid or '').lower()
+    hit = _LOCATE_CACHE.get(key)
+    if hit and time.monotonic() - hit[0] < LOCATE_TTL:
+        return hit[1]
+    where = _locate_volume(volume_uuid)
+    _LOCATE_CACHE[key] = (time.monotonic(), where)
+    return where
+
+
+def _locate_volume(volume_uuid):
     """The current mount point of a volume UUID, or None when it is not mounted. A renamed volume keeps its UUID,
     so this finds it under its new name (macOS: diskutil info -plist UUID; Linux: findmnt)."""
     if not volume_uuid:
@@ -933,6 +949,15 @@ def _rewrite(value, old, new):
     return value, 0
 
 
+def _protected_checker():
+    try:
+        import lifecycle as L
+        pol = L.S.load_policy()
+        return lambda path: L.is_protected(path, pol)
+    except Exception:       # no policy readable: nothing is declared protected
+        return lambda path: False
+
+
 def relink_mount(config_path, old, new, apply=False, scan=(), json_files=(), inspector=None, vault_files=True):
     """After a volume rename: rewrite the vault config, the storage policy, other given JSON files, the vault's own
     manifests and lifecycle records, and symlinks under `scan` from the `old` mount prefix to `new`. Dry run unless
@@ -942,8 +967,10 @@ def relink_mount(config_path, old, new, apply=False, scan=(), json_files=(), ins
     config = read_json(config_path)
     if config.get('schema_version') != SCHEMA:
         raise VaultError('unsupported vault configuration')
-    if Path(old).exists():
-        raise VaultError(f'{old} still exists: relink-mount is for a renamed volume whose old path is gone')
+    if Path(old).exists() or Path(old).is_symlink():
+        stale = Path(old).is_dir() and not Path(old).is_symlink() and not os.path.ismount(old) and not any(Path(old).iterdir())
+        if not stale:      # an empty, unmounted leftover folder from the rename is not the volume; it is left alone
+            raise VaultError(f'{old} still exists: relink-mount is for a renamed volume whose old path is gone')
     if _under_prefix(config.get('root'), old):
         new_root = Path(new + config['root'][len(old.rstrip('/')):])
     elif _under_prefix(config.get('root'), new):
@@ -974,11 +1001,16 @@ def relink_mount(config_path, old, new, apply=False, scan=(), json_files=(), ins
         doc2, n = _rewrite(doc, old, new)
         if n:
             changes.append({'kind': 'json', 'path': str(f), 'strings': n, 'doc': doc2})
+    skipped = []
+    protected = _protected_checker()
     for root in scan:
         for d, dirs, names in os.walk(Path(root).expanduser(), followlinks=False):
             for n in dirs + names:
                 link = Path(d) / n
                 if not link.is_symlink():
+                    continue
+                if protected(link):
+                    skipped.append(str(link))      # a protected production is never touched, links included
                     continue
                 target = os.readlink(link)
                 if _under_prefix(target, old):
@@ -988,7 +1020,7 @@ def relink_mount(config_path, old, new, apply=False, scan=(), json_files=(), ins
     missing = [c for c in changes if c['kind'] == 'symlink' and not c['target_exists']]
     report = {'from': old, 'to': new, 'applied': False, 'volume_uuid': config.get('volume_uuid'),
               'json_files': sum(c['kind'] == 'json' for c in changes),
-              'symlinks': sum(c['kind'] == 'symlink' for c in changes), 'missing_targets': [c['path'] for c in missing],
+              'symlinks': sum(c['kind'] == 'symlink' for c in changes), 'missing_targets': [c['path'] for c in missing], 'protected_skipped': skipped,
               'changes': [{k: v for k, v in c.items() if k != 'doc'} for c in changes]}
     if not apply:
         return report
