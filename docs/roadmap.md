@@ -29,6 +29,14 @@ journal, and incremental multi-part Takeout ingestion into vault envelopes. See 
 Next for it: a schema-2 library page across all collections with a local mirror, a live Premiere reopen check of
 relinked projects, and a non-hard-link publication fallback for drives without hard links.
 
+## Released in 1.9.0
+
+Multi-person selfie and subject-aware 16:9 ↔ 9:16 reframing (hold, split, cut on beats, punch-in, letterbox; no
+subject out of frame beyond a limit, no pans) in the native-builder plan format, and a concert continuity advisory.
+
+Next for it: shot labels (performer, audience, reaction) proposed from the detections, and the reframe plan merged
+into a deliverable's plan automatically.
+
 ## Released in 1.8.0
 
 Evidence-based song identification (a validated song manifest with status, confidence and typed evidence; local

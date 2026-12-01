@@ -10,6 +10,15 @@ All notable changes to Film Editor, by Lamadrid Labs. The format follows [Keep a
 
 Nothing yet.
 
+## 1.9.0 — 2026-12-01
+
+Multi-person reframing for platform versions, and a continuity advisory for concert films.
+
+### Added
+- **`scripts/reframe.py`**: plans a 16:9 ↔ 9:16 reframing from per-frame subject boxes (Apple Vision face and human rectangles from `scripts/vision_dense.swift`, the helper `frame_track.py --detect` already runs), with anonymous frame-to-frame subject ids and passers-by ignored. Treatments: `hold` (one static crop for everyone, cut on beats when they move), `split` (two stacked crops for two subjects too far apart), `cut` (round robin between subjects on beats), `punch_in` (a tighter crop from a downbeat inside a long single-subject hold, as a cut) and `letterbox`. Output in the native-builder plan format: one picture item per segment with static position, scale and crop, matching the builder's cover-fit, plus an optional continuous audio spine. `reframe.py check` verifies that no tracked subject is out of frame longer than `--max-exclusion` (4 s), that every exclusion starts at a cut, and that nothing pans.
+- **`scripts/continuity.py`**: an editorial continuity advisory. It reports stretches without performer or audience, personal reactions that run long or come back to back, how often reactions return to the stage or crowd, full reaction → performer → audience movements, and unlabelled picture time. Labels come from the plan (`content`) or a per-source-range labels file. Advice only (`--strict` exits 2).
+- `references/reframing.md`; `tests/test_reframe.py` (synthetic boxes and plans, including a load of the planned items through `native_build.load_plan` and `layout`).
+
 ## 1.8.0 — 2026-12-01
 
 Song identification with recorded evidence, a check that every on-screen song title matches the audio under it before export, and a Film Vault found by volume UUID after a rename.
