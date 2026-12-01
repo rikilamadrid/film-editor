@@ -111,7 +111,8 @@ def observe(project, sources, expected, clock=None, bare=None):
         if a.get('integrity') == 'verified' and m and (batch is None or m[1] == batch):
             recorded.add(int(m[2]))
             batch = batch or m[1]
-        elif a.get('integrity') == 'verified' and a.get('kind') == 'bare-media' and a.get('part'):
+        elif (a.get('integrity') == 'verified' and a.get('kind') == 'bare-media' and a.get('part')
+              and a.get('batch') == batch):            # a bare part of another export never completes this one
             recorded.add(int(a['part']))
     imported = sorted(visible_imported | {n for n in recorded if n not in set(numbers)})
     state = {'schema_version': 1, 'expected_parts': expected, 'batch': batch,

@@ -11,7 +11,7 @@ production start (`session.py startup` runs it as its step 4 and prints the resu
   `du`: APFS clones and shared extents (for example browser code-sign clones) make `du` totals far larger than what
   is really allocated;
 - **the Film Vault**: registered, mounted, and its volume UUID and marker matching `FILM_EDITOR_HOME/vault.json`
-  (the same identity check as `vault.py`); a swapped or reformatted drive is refused;
+  (the same identity check as `vault.py`); a swapped or reformatted drive is a blocker, an unplugged one a note;
 - **an estimate of what the production still needs**: allocated source media × the policy's multipliers
   (`intermediates`, `graphics`, `exports`), plus a delivery estimate with `--minutes`; compared with what the vault
   (or the internal volume above critical) can take;
@@ -72,25 +72,34 @@ on an external volume, when it would leave less than `external_min_free_gb`. The
 entry point accepts `--storage-override`, used only when the director explicitly says to run anyway; the run then
 says it was overridden.
 
-**Vault-first placement.** With a Film Vault registered, Takeout downloads and archive extraction (`extract`,
-`download`) onto the internal volume are refused: stage them on the vault (`takeout_batch.py --vault-envelope`).
-Originals, finished productions, graphics packages, intermediate renders, proxies, transcodes and experiments
-belong on the vault too; relocation moves them there.
+**Vault-first placement.** With a Film Vault registered, Takeout downloads and archive extraction, and YouTube
+acquisitions (`extract`, `download`) onto the internal volume are refused, also while the vault is unplugged
+(connect it): stage them on the vault (`takeout_batch.py --vault-envelope`, or a production folder on the vault).
+Finished productions, graphics packages, intermediate renders, proxies, transcodes and experiments belong on the
+vault too; relocation moves them there. Originals (source folders, Takeout ZIPs and their byte-identical media)
+are read-only and never moved by default: they move only when the director lists their folder in both
+`relocate.select` and `relocate.originals_allowed`, which keeps their manifest paths valid through the link while
+the vault is mounted.
 
 ## Relocation to the vault (plan, then apply)
 
 `storage.py relocate-plan --project <root> [--project <root> ...] [--out FILE]` is read-only: it lists the files in
-the policy's `relocate.select` folders (exports, experiments, art and approved graphics packages, renders, Takeout,
-proxies and transcodes) at or above `relocate.min_mb`, each with its vault destination
-(`vault_destinations`, else `Productions/<production>`). It skips protected productions, anything a `.prproj`
-references (gzip XML), files modified in the last 15 minutes, `relocate.never` paths and a destination that already
-holds a different file.
+the policy's `relocate.select` folders (exports, experiments, art and approved graphics packages, renders, proxies
+and transcodes) at or above `relocate.min_mb`, each with its vault destination (`vault_destinations`, else
+`Productions/<production>`). It skips protected productions, anything a `.prproj` references in this production
+or any production under `production_roots` (gzip XML), files modified in the last 15 minutes, `relocate.never`
+paths, a destination that already holds a different file, and reports `.relocating` leftovers of an interrupted run.
 
-`storage.py relocate-apply --plan FILE --yes [--limit N]` re-checks every file (symlink, size, references,
-open files via `lsof`, age, protection; if open files cannot be checked, nothing moves), then for each one:
-copy to `<dest>.partial`, fsync, rename; SHA-256 of both sides (a mismatch removes the fresh copy and stops, the
-original untouched); rename the original to `.relocating`, create the symlink, verify it resolves to the vault copy
-at the same size (otherwise roll back and stop); only then unlink the original. Every step is logged to
+`storage.py relocate-apply --plan FILE --yes [--limit N]` does not trust the plan: each destination must lie in the
+connected vault and equal the policy's, each source must lie in its production and still be selected, and the
+symlink, size, references, open files (`lsof`; if they cannot be checked, nothing moves), age and protection are
+checked again. It first recovers interrupted runs (an aside file whose link is in place and whose vault copy
+matches is removed; one whose original path is empty is renamed back; anything else is left for the director).
+Then for each file: copy to `<dest>.partial`, fsync (`F_FULLFSYNC` on macOS, so the drive's own cache is flushed),
+rename; a failed copy (full or unplugged vault) removes the partial and stops; SHA-256 of both sides, the vault
+copy read past the page cache where the OS allows (a mismatch removes the fresh copy and stops, the original
+untouched); rename the original to `.relocating`, create the symlink, verify it resolves to the vault copy at the
+same size (otherwise roll back and stop); only then unlink the original. Every step is logged to
 `FILM_EDITOR_HOME/storage-relocations.jsonl`. The vault must be the one the plan was made for, connected, with room
 to spare. Present the plan to the director before applying; a relocated file stays usable through its link, but
 only while the vault is mounted.
@@ -104,7 +113,7 @@ only while the vault is mounted.
   intermediates, renders and caches that are unreferenced and untouched for N days; applied with `apply` as usual.
 - `storage.py hygiene [--older-than-days N]`: stale browser code-sign clones (left by unclean exits during browser
   automation; mostly copy-on-write, so they cost little but inflate `du`) and agent scratch folders not modified for
-  N days. Report only; `--remove --yes` removes those that are not open in any process, and clones only while the
+  N days. Report only; `--remove --yes` removes those with no file open inside them (`lsof +D`), and clones only while the
   browser is not running. Clones are a measurement hazard more than a space problem: removing over a hundred stale
   ones in production recovered under 0.1 GB, while `du` had counted them in the hundreds of GB. Every removal
   reports free space from `statvfs` before and after: that difference, not `du`, is what was recovered.

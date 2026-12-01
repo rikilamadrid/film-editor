@@ -181,7 +181,7 @@ class PrprojParsing(unittest.TestCase):
     def test_gzip_xml_references_with_entities(self):
         tmp = Path(tempfile.mkdtemp(prefix="fe-pr-"))
         try:
-            a, b = "/Users/someone/Film/exports/Tom & Jerry's cut.mov", "/Volumes/Vault/data/clip.mp4"
+            a, b = "/Volumes/Media/Film/exports/Tom & Jerry's cut.mov", "/Volumes/Vault/data/clip.mp4"
             prproj(tmp / "Film.prproj", [a, b])
             refs = S.referenced_paths(tmp)
             self.assertIn(S.norm(a), refs)
@@ -528,6 +528,12 @@ class TakeoutParts(unittest.TestCase):
             self.assertIn(2, st["imported_parts"])
             again, _ = TI.import_bare(self.project, self.bare, 2, st["batch"])       # idempotent
             m = json.loads((self.project / ".film-editor/archive/manifest.json").read_text())
+            m["archives"][-1]["batch"] = "takeout-another-export"                   # a bare part of another export
+            (self.project / ".film-editor/archive/manifest.json").write_text(json.dumps(m))
+            self.bare.unlink()
+            st = TB.observe(self.project, [self.inbox], 2, clock=3000)
+            self.assertNotIn(2, st["imported_parts"])
+            m = json.loads((self.project / ".film-editor/archive/manifest.json").read_text())
             self.assertEqual(len(m["films"]), 1)
 
     def test_tidy_removes_only_proven_leftovers_not_open(self):
@@ -550,6 +556,104 @@ class TakeoutParts(unittest.TestCase):
         self.assertTrue((self.inbox / "takeout-20261130T000000Z-002 (1).zip").exists())
         TB.tidy(self.inbox, apply=True, open_files=lambda p: None)
         self.assertTrue(part.exists())                                          # unknown open state: kept
+
+
+class ReviewRegressions(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="fe-rr-")).resolve()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    @unittest.skipUnless(shutil.which("lsof"), "lsof not installed")
+    def test_a_file_open_inside_a_folder_is_seen_by_the_real_lsof(self):
+        d = self.tmp / "scratch"
+        f = write(d / "deep" / "held.txt", b"x")
+        with open(f, "rb"):
+            busy = S.open_paths([d])
+            self.assertIsNotNone(busy)
+            self.assertTrue(S.open_inside(busy, d), busy)
+        self.assertFalse(S.open_inside(S.open_paths([d]) or set(), d))
+
+    def make(self):
+        prod = self.tmp / "Prods" / "Film B"
+        (prod / "CLAUDE.md").parent.mkdir(parents=True)
+        (prod / "CLAUDE.md").write_text("# t\n")
+        vault = self.tmp / "Vault"
+        vault.mkdir()
+        pol = S.load_policy()
+        pol["relocate"]["min_mb"] = 0
+        return prod, vault, pol
+
+    def test_originals_never_move_by_default(self):
+        prod, vault, pol = self.make()
+        write(prod / "Takeout" / "takeout-x-001.zip", b"z" * 100)
+        write(prod / "00 - Source" / "takeout" / "abc.mp4", b"m" * 100)
+        pol["relocate"]["select"] = pol["relocate"]["select"] + ["Takeout/", "00 - Source/takeout/"]
+        self.assertEqual(R.plan([prod], pol, vault)["items"], [])              # selected but not allowed
+        pol["relocate"]["originals_allowed"] = ["Takeout/"]
+        self.assertEqual([Path(i["src"]).name for i in R.plan([prod], pol, vault)["items"]], ["takeout-x-001.zip"])
+
+    def test_an_edited_plan_cannot_write_outside_the_vault_or_move_unselected_files(self):
+        prod, vault, pol = self.make()
+        f = write(prod / "exports" / "a.mov", b"a" * 100)
+        p = R.plan([prod], pol, vault)
+        p["items"][0]["dest"] = str(self.tmp / "elsewhere" / "a.mov")
+        r = R.apply(p, pol, {"state": "connected", "root": str(vault), "free_gb": 1e6}, True, open_files=lambda x: set())
+        self.assertEqual(r["relocated"], 0)
+        self.assertFalse((self.tmp / "elsewhere").exists())
+        g = write(prod / "notes" / "b.mov", b"b" * 100)
+        p["items"][0].update(src=str(g), dest=str(vault / "Productions" / "Film B" / "notes" / "b.mov"))
+        self.assertEqual(R.apply(p, pol, {"state": "connected", "root": str(vault), "free_gb": 1e6}, True,
+                                 open_files=lambda x: set())["relocated"], 0)
+        self.assertFalse(f.is_symlink() or g.is_symlink())
+
+    def test_a_failed_copy_refuses_and_leaves_no_partial(self):
+        prod, vault, pol = self.make()
+        f = write(prod / "exports" / "a.mov", b"a" * 100)
+        p = R.plan([prod], pol, vault)
+        with mock.patch.object(R.shutil, "copyfileobj", side_effect=OSError(28, "No space left on device")):
+            with self.assertRaises(R.Refused):
+                R.apply(p, pol, {"state": "connected", "root": str(vault), "free_gb": 1e6}, True, open_files=lambda x: set())
+        self.assertFalse(list(vault.rglob("*.partial")))
+        self.assertTrue(f.is_file() and not f.is_symlink())
+
+    def test_an_interrupted_relocation_is_recovered(self):
+        prod, vault, pol = self.make()
+        aside = write(prod / "exports" / "a.mov.relocating", b"a" * 100)
+        p = R.plan([prod], pol, vault)
+        self.assertTrue(any("interrupted" in s["why"] for s in p["skipped"]))
+        self.assertEqual(R.recover(aside), "renamed back")
+        self.assertTrue((prod / "exports" / "a.mov").is_file())
+        dest = write(vault / "a.mov", b"a" * 100)
+        os.rename(prod / "exports" / "a.mov", aside)
+        os.symlink(dest, prod / "exports" / "a.mov")
+        self.assertEqual(R.recover(aside), "finished")
+        self.assertFalse(aside.exists())
+
+    def test_a_file_another_production_references_does_not_move(self):
+        prod, vault, pol = self.make()
+        f = write(prod / "exports" / "shared.mov", b"s" * 100)
+        other = self.tmp / "Prods" / "Film C"
+        prproj(other / "Film C.prproj", [str(f)])
+        pol["production_roots"] = [str(self.tmp / "Prods")]
+        self.assertEqual(R.plan([prod], pol, vault)["items"], [])
+
+    def test_status_keeps_the_refused_tier_exit_code_with_need_gb(self):
+        a = mock.Mock(project=str(self.tmp), need_gb=1.0)
+        with mock.patch.object(S, "disk", fake_disk(30)):
+            with mock.patch("sys.stdout"):
+                self.assertEqual(S.cmd_status(a), 2)
+
+    def test_an_unplugged_vault_is_a_note_a_swapped_one_a_blocker(self):
+        with mock.patch.object(S, "vault_check", lambda *a, **k: {"state": "disconnected", "why": "Film Vault disconnected"}), \
+                mock.patch.object(S, "disk", fake_disk(100)):
+            (self.tmp / "CLAUDE.md").write_text("# t\n")
+            r = S.preflight(self.tmp, S.load_policy(), home=self.tmp)
+            self.assertTrue(r["ready"])
+        with mock.patch.object(S, "vault_check", lambda *a, **k: {"state": "refused", "why": "swapped"}), \
+                mock.patch.object(S, "disk", fake_disk(100)):
+            self.assertFalse(S.preflight(self.tmp, S.load_policy(), home=self.tmp)["ready"])
 
 
 if __name__ == "__main__":

@@ -64,8 +64,10 @@ DEFAULT_POLICY = {
     "relocate": {
         "min_mb": 20, "recent_minutes": 15,
         "select": ["exports/", "editing/experiments/", ".film-editor/experiments/", ".film-editor/renders/",
-                   ".film-editor/art/", "editing/handoff/approved/", "Takeout/", "00 - Source/takeout/", "proxies/",
-                   "transcodes/"],
+                   ".film-editor/art/", "editing/handoff/approved/", "proxies/", "transcodes/"],
+        # originals (sources, Takeout ZIPs and their byte-identical media) never move unless the director adds
+        # their folder to `select` AND to `originals_allowed`; see references/storage.md
+        "originals_allowed": [],
         "never": ["/.film-editor/staging/", "/Adobe Premiere Pro Auto-Save/", "/Adobe Premiere Pro Video Previews/",
                   "/Adobe Premiere Pro Audio Previews/"],
     },
@@ -246,7 +248,7 @@ def cmd_status(a):
         after = d["free_gb"] - a.need_gb
         ok = after >= t["critical"]
         print(f"render gate : need {a.need_gb:.1f} GB → {after:.1f} GB left → {'OK' if ok else 'REFUSE (would end below critical)'}")
-        rc = 0 if ok else 2
+        rc = max(rc, 0 if ok else 2)
     return rc
 
 
@@ -760,7 +762,10 @@ def vault_check(config_path=None, inspector=None):
     try:
         root, c = V.Vault(cfg, inspector=inspector).connected()
     except V.VaultError as e:
-        return {"state": "refused", "config": str(cfg), "why": str(e)}
+        msg = str(e).lower()
+        swapped = any(k in msg for k in ("swapped", "identity", "marker", "reformatted", "device changed"))
+        state = "disconnected" if ("disconnected" in msg or "not present" in msg) and not swapped else "refused"
+        return {"state": state, "config": str(cfg), "why": str(e)}
     d = disk(root)
     return {"state": "connected", "root": str(root), "volume_uuid": c.get("volume_uuid"),
             "free_gb": round(d["free_gb"], 1), "total_gb": round(d["total_gb"], 1)}
@@ -838,10 +843,12 @@ def paths_check(root, pol, home=None):
     return findings
 
 
-def productions(roots):
+def productions(roots, production_roots=()):
     """Production folders: every given root, plus the subfolders of the policy's production_roots."""
     out = []
-    for r in roots:
+    expanded = [Path(x).expanduser() / n for x in production_roots if Path(x).expanduser().is_dir()
+                for n in sorted(os.listdir(Path(x).expanduser())) if not n.startswith(".")]
+    for r in list(roots) + expanded:
         r = Path(r).expanduser()
         if r.is_dir() and r not in out:
             out.append(r.resolve())
@@ -898,7 +905,7 @@ def preflight(root, pol, extra_productions=(), minutes=None, res="1920x1080", va
     v = vault_check(vault_config, inspector)
     est = production_estimate(root, pol, minutes, res)
     vroot = Path(v["root"]) if v["state"] == "connected" else None
-    roots = productions([root, *extra_productions])
+    roots = productions([root, *extra_productions], pol.get("production_roots") or [])
     dups = find_duplicates(roots, dup_min_mb * 1024 * 1024, vroot)
     paths = paths_check(root, pol, home)
     offline = missing_references(root)
@@ -913,8 +920,10 @@ def preflight(root, pol, extra_productions=(), minutes=None, res="1920x1080", va
                         "packages, imports and archive extraction are refused until space is recovered")
     elif tier == "warning":
         notes.append(f"internal volume WARNING ({internal['free_gb']:.1f} GB free): plan relocation to the vault")
-    if v["state"] == "refused":
+    if v["state"] == "refused":            # mounted but not the registered volume: swapped or reformatted
         blockers.append(f"Film Vault: {v['why']}")
+    elif v["state"] == "disconnected":
+        notes.append(f"Film Vault not connected ({v['why']}): connect it before relocation, extraction or downloads")
     elif v["state"] == "not-registered":
         notes.append("no Film Vault registered (vault.py register): vault-first placement is unavailable")
     target_free = v["free_gb"] if vroot else (internal["free_gb"] - t["critical"])
@@ -1031,8 +1040,7 @@ def inventory(roots, min_bytes):
 
 def cmd_inventory(a):
     pol = load_policy()
-    roots = productions(a.project or [Path(x) / n for x in pol["production_roots"] for n in os.listdir(x)
-                                      if (Path(x) / n).is_dir()])
+    roots = productions(a.project or [], [] if a.project else pol["production_roots"])
     inv = inventory(roots, a.min_mb * 1024 * 1024)
     if a.json:
         print(json.dumps(inv, indent=1))
@@ -1066,12 +1074,27 @@ CHROME_CLONE_GLOB = "/private/var/folders/*/*/X/com.google.Chrome.code_sign_clon
 
 
 def open_paths(paths):
-    """Paths among `paths` some process holds open (lsof). None when lsof cannot be run (fail closed)."""
+    """Open paths among `paths`, as lsof names them. A folder is searched recursively (`lsof +D`: asking lsof about
+    a folder alone reports only the folder itself, not the files open inside it). Each path is also returned in
+    its realpath form. None when lsof cannot be run (fail closed)."""
+    files = [str(p) for p in paths if not Path(p).is_dir()]
+    dirs = [str(p) for p in paths if Path(p).is_dir()]
+    out = set()
     try:
-        r = subprocess.run(["lsof", "-Fn", "--", *map(str, paths)], capture_output=True, text=True, timeout=120)
+        cmds = ([["lsof", "-Fn", "--", *files]] if files else []) + [["lsof", "-Fn", "+D", d] for d in dirs]
+        for cmd in cmds:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            if r.returncode not in (0, 1):            # 1: nothing open
+                return None
+            out |= {l[1:] for l in r.stdout.splitlines() if l.startswith("n")}
     except (OSError, subprocess.SubprocessError):
         return None
-    return {l[1:] for l in r.stdout.splitlines() if l.startswith("n")}
+    return out | {os.path.realpath(x) for x in out}
+
+
+def open_inside(busy, folder):
+    f, r = str(folder), os.path.realpath(folder)
+    return any(b in (f, r) or b.startswith(f + os.sep) or b.startswith(r + os.sep) for b in busy)
 
 
 def process_running(name):
@@ -1132,25 +1155,34 @@ def archive_dirs(dirs, dest_root, recent_hours=12, open_files=None, hasher=None,
         if busy is None:
             results.append({"dir": str(d), "state": "refused", "why": "open files cannot be checked"})
             continue
-        if any(b == str(d) or b.startswith(str(d) + os.sep) for b in busy):
+        if open_inside(busy, d):
             results.append({"dir": str(d), "state": "skipped", "why": "open files"})
             continue
         if any(now - os.lstat(f).st_mtime < recent_hours * 3600 for f in files):
             results.append({"dir": str(d), "state": "skipped", "why": f"writes in the last {recent_hours:g} h"})
             continue
+        special = [Path(dp, f) for dp, dn, fn in os.walk(d) for f in fn
+                   if not Path(dp, f).is_symlink() and not Path(dp, f).is_file()]
+        if special:
+            results.append({"dir": str(d), "state": "skipped", "why": f"{len(special)} special files (sockets, fifos)"})
+            continue
         dst = Path(dest_root) / os.path.relpath(d, base or d.parent)
+        if os.path.lexists(dst):
+            results.append({"dir": str(d), "state": "skipped", "why": f"{dst} already exists on the vault"})
+            continue
         n = b = 0
-        for f in files:
-            t = dst / os.path.relpath(f, d)
-            if t.exists():
-                raise StorageRefused(f"{t} exists on the vault; nothing overwritten")
-            t.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(f, t)
-            if hasher(f) != hasher(t):
-                t.unlink()
-                raise StorageRefused(f"SHA-256 mismatch archiving {f}: stopped, {d} untouched")
-            n += 1
-            b += f.stat().st_size
+        try:
+            for f in files:
+                t = dst / os.path.relpath(f, d)
+                t.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, t)
+                if hasher(f) != hasher(t):
+                    raise StorageRefused(f"SHA-256 mismatch archiving {f}: stopped, {d} untouched")
+                n += 1
+                b += f.stat().st_size
+        except (StorageRefused, OSError) as e:
+            shutil.rmtree(dst, ignore_errors=True)            # this run's partial copy; the local folder is intact
+            raise e if isinstance(e, StorageRefused) else StorageRefused(f"copy of {d} failed ({e}): stopped, untouched")
         for l in links:
             t = dst / os.path.relpath(l, d)
             t.parent.mkdir(parents=True, exist_ok=True)
@@ -1173,6 +1205,9 @@ def cmd_archive_dirs(a):
     if v["state"] != "connected":
         print(f"vault       : {v['state']}" + (f" — {v.get('why')}" if v.get("why") else ""))
         return 2
+    if Path(a.dest).is_absolute() or ".." in Path(a.dest).parts:
+        print("refused: --dest is a folder relative to the vault root")
+        return 2
     dest = Path(v["root"]) / a.dest
     before = disk(internal_volume())["free_gb"]
     try:
@@ -1189,13 +1224,13 @@ def cmd_archive_dirs(a):
 def cmd_hygiene(a):
     pol = load_policy()
     cands = hygiene_candidates(a.older_than_days if a.older_than_days is not None else pol["hygiene_age_days"])
-    busy = open_paths([c["path"] for c in cands]) if cands else set()
+    busy = open_paths([c["path"] for c in cands]) if cands and a.remove else set()   # +D per folder: only to remove
     removed = 0
     before = disk(internal_volume())["free_gb"]
     for c in cands:
         if busy is None:
             c["blocked"] = c.get("blocked") or "open files cannot be checked (lsof unavailable)"
-        elif any(b == c["path"] or b.startswith(c["path"] + os.sep) for b in busy):
+        elif open_inside(busy, c["path"]):
             c["blocked"] = "a process holds files open inside it"
         size = ("   shared (copy-on-write)          " if c["apparent_gb"] is None else
                 f"{c['apparent_gb']:8.2f} GB apparent {c['allocated_gb']:8.2f} GB allocated")

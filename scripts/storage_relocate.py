@@ -23,6 +23,7 @@ Every action is logged to FILM_EDITOR_HOME/storage-relocations.jsonl. The vault 
 registered UUID and marker at plan and at apply. Exit codes: 0 ok, 2 refused or SHA mismatch, 3 rolled back.
 """
 import datetime as dt
+import hashlib
 import json
 import os
 import shutil
@@ -66,9 +67,53 @@ def destination(vault_root, production, rel, pol):
     return dest
 
 
+ORIGINAL_RE = S.SOURCE_DIR_RE
+
+
+def is_original(rel):
+    top = rel.replace(os.sep, "/").split("/")[0]
+    return bool(ORIGINAL_RE.match(top)) or top.lower() == "takeout"
+
+
 def selected(rel, pol):
+    """In a `relocate.select` folder. Originals (source folders, Takeout) only when the director has also listed
+    the folder in `relocate.originals_allowed`."""
     r = rel.replace(os.sep, "/")
-    return any(r.startswith(pre) for pre in pol["relocate"]["select"])
+    if not any(r.startswith(pre) for pre in pol["relocate"]["select"]):
+        return False
+    if is_original(r):
+        return any(r.startswith(pre) for pre in pol["relocate"].get("originals_allowed") or [])
+    return True
+
+
+def all_references(projects, pol):
+    """Every path any .prproj references, across the given productions and every production under the policy's
+    production_roots: a file used by another production's project never moves."""
+    refs = set()
+    for r in S.productions(projects, pol.get("production_roots") or []):
+        refs |= S.referenced_paths(r)
+    return refs
+
+
+def orphans(root):
+    """`<src>.relocating` files a crash left between the rename aside and the final unlink."""
+    return [fp for fp, st, dup in S.walk_files([Path(root)]) if fp.name.endswith(".relocating")]
+
+
+def recover(aside, hasher=None):
+    """Finish or undo an interrupted relocation: if the link is in place and the vault copy matches the aside file,
+    remove the aside; if the original path is empty, rename the aside back. Anything else is left for the director."""
+    hasher = hasher or S.sha256_file
+    src = aside.with_name(aside.name[:-len(".relocating")])
+    if not os.path.lexists(src):
+        os.rename(aside, src)
+        log(op="recovered-rename-back", src=str(src))
+        return "renamed back"
+    if src.is_symlink() and Path(os.path.realpath(src)).is_file() and hasher(aside) == hasher(os.path.realpath(src)):
+        os.unlink(aside)
+        log(op="recovered-finished", src=str(src), dest=os.path.realpath(src))
+        return "finished"
+    return "left for the director: the path and the aside file differ"
 
 
 def never(path, pol):
@@ -83,13 +128,16 @@ def plan(projects, pol, vault_root, now_ts=None):
     min_bytes = float(rcfg["min_mb"]) * 1024 * 1024
     recent = float(rcfg["recent_minutes"]) * 60
     items, skipped = [], []
+    refs = all_references(projects, pol)
     for root in projects:
         root = Path(root).resolve()
         prod = root.name
         if prod in pol["protected_productions"]:
             skipped.append({"production": prod, "why": "protected production"})
             continue
-        refs = S.referenced_paths(root)
+        for o in orphans(root):
+            skipped.append({"production": prod, "src": str(o), "why": "interrupted relocation (.relocating): "
+                            "relocate-apply recovers it first"})
         for fp, st, dup in S.walk_files([root]):
             rel = os.path.relpath(fp, root)
             if not selected(rel, pol) or never(fp, pol) or st.st_size < min_bytes or dup:
@@ -116,22 +164,58 @@ def plan(projects, pol, vault_root, now_ts=None):
             "total_gb": round(sum(i["bytes"] for i in items) / S.GB, 3)}
 
 
+def full_fsync(fd):
+    """fsync, and on macOS F_FULLFSYNC, which also flushes the drive's own cache (plain fsync does not there)."""
+    os.fsync(fd)
+    if sys.platform == "darwin":
+        import fcntl
+        try:
+            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+        except OSError:
+            pass
+
+
+def sha_uncached(path, bs=8 << 20):
+    """SHA-256 read with the page cache bypassed where the OS allows it (macOS F_NOCACHE), so the vault copy is
+    hashed from the drive rather than from what was just written to memory."""
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        if sys.platform == "darwin":
+            import fcntl
+            try:
+                fcntl.fcntl(fh.fileno(), fcntl.F_NOCACHE, 1)
+            except OSError:
+                pass
+        for b in iter(lambda: fh.read(bs), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
 def copy_verified(src, dest):
-    """src -> dest.partial with fsync, then rename. Never overwrites an existing dest."""
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    """src -> dest.partial with a full fsync, then rename. Never overwrites an existing dest; a failed copy (full
+    vault, unplugged drive) removes the partial and refuses."""
     part = dest.with_name(dest.name + ".partial")
-    with open(src, "rb") as a, open(part, "wb") as b:
-        shutil.copyfileobj(a, b, COPY_CHUNK)
-        b.flush()
-        os.fsync(b.fileno())
-    shutil.copystat(src, part)
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with open(src, "rb") as a, open(part, "wb") as b:
+            shutil.copyfileobj(a, b, COPY_CHUNK)
+            b.flush()
+            full_fsync(b.fileno())
+        shutil.copystat(src, part)
+    except OSError as e:
+        try:
+            part.unlink()
+        except OSError:
+            pass
+        log(op="COPY-FAILED", src=str(src), dest=str(dest), error=str(e))
+        raise Refused(f"copying {src} to the vault failed ({e}): stopped, the original is untouched")
     if dest.exists():
         part.unlink()
         raise Refused(f"{dest} appeared during the copy; nothing overwritten")
     os.rename(part, dest)
     fd = os.open(dest.parent, os.O_RDONLY)
     try:
-        os.fsync(fd)
+        full_fsync(fd)
     finally:
         os.close(fd)
 
@@ -142,12 +226,28 @@ def link_ok(src, dest, size):
             and os.stat(src).st_size == size)
 
 
-def relocate_one(it, pol, refs, busy, hasher=None, verify=None, now_ts=None):
-    """Move one plan item. Returns ('relocated'|'skipped', detail). Raises Refused on a stop (mismatch, rollback)."""
+def relocate_one(it, pol, refs, busy, hasher=None, verify=None, now_ts=None, vault_root=None):
+    """Move one plan item. Returns ('relocated'|'skipped', detail). Raises Refused on a stop (mismatch, rollback).
+    The plan is not trusted: the destination must lie in the vault, the source in its production, and the policy's
+    selection still apply."""
     hasher = hasher or S.sha256_file
+    dest_hasher = hasher if hasher is not S.sha256_file else sha_uncached
     verify = verify or link_ok
     src, dest, size = Path(it["src"]), Path(it["dest"]), it["bytes"]
     recent = float(pol["relocate"]["recent_minutes"]) * 60
+    project = Path(it["project"]).resolve()
+    if vault_root is not None and not Path(os.path.abspath(dest)).is_relative_to(Path(vault_root).resolve()):
+        return "skipped", "destination outside the vault"
+    if not Path(os.path.abspath(src)).is_relative_to(project) or project.name != it["production"]:
+        return "skipped", "source outside its production"
+    rel = os.path.relpath(src, project)
+    if not selected(rel, pol) or never(src, pol):
+        return "skipped", "no longer selected by the policy"
+    if vault_root is not None and Path(os.path.abspath(dest)) != destination(vault_root, it["production"], rel, pol):
+        return "skipped", "destination differs from the policy's"
+    aside = src.with_name(src.name + ".relocating")
+    if os.path.lexists(aside):
+        return "skipped", "an earlier .relocating file is in the way (recover it first)"
     if src.is_symlink() or not src.is_file():
         return "skipped", "missing or already a symlink"
     st = src.stat()
@@ -168,14 +268,13 @@ def relocate_one(it, pol, refs, busy, hasher=None, verify=None, now_ts=None):
     else:
         copy_verified(src, dest)
         fresh = True
-    hs, hd = hasher(src), hasher(dest)
+    hs, hd = hasher(src), dest_hasher(dest)
     if hs != hd:
         if fresh:
             dest.unlink()
         log(op="MISMATCH", src=str(src), dest=str(dest), sha_src=hs, sha_dest=hd, removed_fresh_copy=fresh)
         raise Refused(f"SHA-256 mismatch for {src}: stopped; the original is untouched"
                       + ("; the fresh vault copy was removed" if fresh else ""), 2)
-    aside = src.with_name(src.name + ".relocating")
     os.rename(src, aside)
     try:
         os.symlink(dest, src)
@@ -209,14 +308,16 @@ def apply(planned, pol, vault, yes, limit=0, open_files=None, hasher=None, verif
     busy = (open_files or S.open_paths)([i["src"] for i in planned["items"]]) if planned["items"] else set()
     if busy is None:
         raise Refused("open files cannot be checked (lsof unavailable): nothing moved")
-    refs = {}
+    projects = sorted({i["project"] for i in planned["items"]})
+    for proj in projects:
+        for o in orphans(proj):
+            print(f"recover {recover(o, hasher)}: {o}")
+    refs = all_references(projects, pol)
     done = skipped = freed = 0
     for it in planned["items"]:
         if limit and done >= limit:
             break
-        if it["project"] not in refs:
-            refs[it["project"]] = S.referenced_paths(Path(it["project"]))
-        state, detail = relocate_one(it, pol, refs[it["project"]], busy, hasher, verify)
+        state, detail = relocate_one(it, pol, refs, busy, hasher, verify, vault_root=vault["root"])
         if state == "relocated":
             done += 1
             freed += it["bytes"]
