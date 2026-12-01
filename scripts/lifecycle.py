@@ -315,7 +315,38 @@ def production_of(path, pol):
         if (c / ".film-editor").is_dir() or (c / "CLAUDE.md").is_file() or \
                 (c.is_dir() and any(x.suffix == ".prproj" for x in c.iterdir() if x.is_file())):
             return c
+    # no marker at or above the path: a project kept in a sub-folder (Prod/Premiere/a.prproj) still makes the
+    # nearest ancestor holding one, within SHALLOW levels, the production. The path's own subtree is left to
+    # productions_within (a folder of productions is refused there). Fail closed if it cannot be read.
+    for c in p.parents:
+        if c == Path.home() or c == Path(c.anchor):
+            break
+        try:
+            if c.is_dir() and _marker_below(c, SHALLOW):
+                return c
+        except OSError as e:
+            raise Refused(f"cannot check whether {c} holds a production ({e}); refusing") from e
     return None
+
+
+SHALLOW = 1
+
+
+def _marker_below(c, depth):
+    """A Premiere project (.prproj) in a folder up to `depth` levels below c (hidden folders and links not followed)."""
+    for x in c.iterdir():
+        if x.is_symlink() or not x.is_dir() or x.name.startswith("."):
+            continue
+        if _has_project(x) or (depth > 1 and _marker_below(x, depth - 1)):
+            return True
+    return False
+
+
+def _has_project(c):
+    try:
+        return any(x.suffix == ".prproj" and x.is_file() for x in c.iterdir())
+    except PermissionError:      # a sibling folder this user cannot read is not this path's production
+        return False
 
 
 def _is_production_dir(c):

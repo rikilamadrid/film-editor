@@ -608,6 +608,16 @@ class SecondReview(Base):
             self.vault.reclaim_plan(self.roots, "All", self.tmp / "plan.json")
         self.assertTrue((self.roots / "Protected Synthetic" / "x.mov").exists())
 
+    def test_1_path_inside_a_production_without_a_marker_is_gated(self):
+        prod = self.tmp / "Unmarked" / "Prod"
+        (prod / "footage").mkdir(parents=True)
+        (prod / "footage" / "c.mov").write_bytes(b"x")
+        (prod / "Premiere").mkdir()
+        (prod / "Premiere" / "a.prproj").write_bytes(b"p")
+        for path in (prod, prod / "footage", prod / "footage" / "c.mov"):
+            with self.assertRaisesRegex(L.Refused, "Active|holds productions"):
+                L.gate(path, L.CLEANUP_STATES, "reclaim-plan", self.pol)
+
     def test_1_relocation_of_a_root_and_per_file(self):
         import storage_relocate as SR
         pol = dict(self.pol, relocate={**self.pol["relocate"], "min_mb": 0, "recent_minutes": 0})
