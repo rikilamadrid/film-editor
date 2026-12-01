@@ -1,30 +1,127 @@
 # Storage and asset lifecycle
 
-film-editor manages its own disk footprint. Housekeeping is part of production, not an emergency for the director. There is no daemon: `scripts/storage.py` runs only at the points below, from any harness (Claude Code or Codex) under any account.
+film-editor manages its own disk footprint, and keeps bulky material on the Film Vault rather than the internal SSD. Housekeeping is part of production, not an emergency for the director. There is no daemon: `scripts/storage.py` runs only at the points below, from any harness (Claude Code or Codex) under any account.
+
+## Production start (mandatory)
+
+`python3 scripts/storage.py preflight --project <root> [--production <other root> ...] [--minutes M]` at every
+production start (`session.py startup` runs it as its step 4 and prints the result). Read-only. It reports:
+
+- **free space, internal and external, from `statvfs`** (what the filesystem can allocate). Never judge space with
+  `du`: APFS clones and shared extents (for example browser code-sign clones) make `du` totals far larger than what
+  is really allocated;
+- **the Film Vault**: registered, mounted, and its volume UUID and marker matching `FILM_EDITOR_HOME/vault.json`
+  (the same identity check as `vault.py`); a swapped or reformatted drive is refused;
+- **an estimate of what the production still needs**: allocated source media × the policy's multipliers
+  (`intermediates`, `graphics`, `exports`), plus a delivery estimate with `--minutes`; compared with what the vault
+  (or the internal volume above critical) can take;
+- **large duplicates** across the productions given, and against the vault: grouped by size first, then SHA-256
+  only within same-size groups; hard links and clones of one inode count once; nothing is removed;
+- **scratch, cache and staging paths**: whether `paths.media_cache`, `paths.scratch` and `paths.staging` are set in
+  the policy, whether Premiere's media cache sits in an internal default folder, and whether the scratch-disk and
+  preview locations recorded in the project's `.prproj` match. Read-only: `set_scratch_disks` is denied to
+  agents, so the report says what the director should change (File > Project Settings > Scratch Disks;
+  Settings > Media Cache).
+
+- **offline references** per main project: referenced media not on disk, counted apart from backups and
+  auto-saves. A project can legitimately reference files that were cleaned on purpose, so this is a note, never
+  an error; a relocated file whose vault is not mounted is named as such.
+
+`storage: READY`, or `RESTRICTED` with the reason (exit 2). Restricted does not stop editing; it stops
+disk-intensive jobs (below).
+
+## Policy and tiers
+
+`FILM_EDITOR_HOME/storage-policy.json` (or the file named by `FILM_EDITOR_STORAGE_POLICY`); every key is optional
+and merged over the defaults:
+
+```json
+{
+  "tiers_gb": {"healthy": 80, "warning": 60, "restricted": 40, "critical": 25},
+  "refuse_at": ["restricted", "critical"],
+  "external_min_free_gb": 25,
+  "estimate_multipliers": {"intermediates": 1.0, "graphics": 0.5, "exports": 0.3},
+  "production_roots": ["/path/to/the folder holding the productions"],
+  "protected_productions": ["A production relocation never touches"],
+  "vault_destinations": {"My Film": "Travel/My Film/data"},
+  "vault_default_destination": "Productions/{production}",
+  "relocate": {"min_mb": 20, "recent_minutes": 15, "select": ["exports/", "editing/experiments/", "..."], "never": ["..."]},
+  "paths": {"media_cache": "/Volumes/Vault/Cache", "scratch": "/Volumes/Vault/Scratch", "staging": "/Volumes/Vault/Staging"},
+  "intermediate_max_age_days": 14,
+  "hygiene_age_days": 1
+}
+```
+
+| Tier (internal volume) | Free | Action |
+|---|---|---|
+| Healthy | ≥ 80 GB | none |
+| OK | 60–80 GB | normal work, routine post-export housekeeping |
+| Warning | < 60 GB | lean renders; plan relocation to the vault |
+| Restricted | < 40 GB | **disk-intensive jobs refused**; relocate and clean up now |
+| Critical | < 25 GB | **disk-intensive jobs refused**; relocate and clean up now, and tell the director |
+
+## The storage gate
+
+Disk-intensive jobs call the gate before writing anything: exports (`native_finish.py`), renders
+(`remaster.py preview|build|mezzanine`), imports (`native_build.py` with packages or stills, `yt_acquire.py import`),
+downloads (`yt_acquire.py fetch`) and archive extraction (`takeout_import.py import`, `takeout_batch.py import
+--project`). A graphics-package generator, or any other script, calls
+`storage.py gate --job package|render|export|import|extract|download --target <where it writes> [--need-gb N]`.
+On the internal volume the job is refused at `refuse_at` tiers, or when `--need-gb` would leave less than critical;
+on an external volume, when it would leave less than `external_min_free_gb`. The refusal says how to recover. Every
+entry point accepts `--storage-override`, used only when the director explicitly says to run anyway; the run then
+says it was overridden.
+
+**Vault-first placement.** With a Film Vault registered, Takeout downloads and archive extraction (`extract`,
+`download`) onto the internal volume are refused: stage them on the vault (`takeout_batch.py --vault-envelope`).
+Originals, finished productions, graphics packages, intermediate renders, proxies, transcodes and experiments
+belong on the vault too; relocation moves them there.
+
+## Relocation to the vault (plan, then apply)
+
+`storage.py relocate-plan --project <root> [--project <root> ...] [--out FILE]` is read-only: it lists the files in
+the policy's `relocate.select` folders (exports, experiments, art and approved graphics packages, renders, Takeout,
+proxies and transcodes) at or above `relocate.min_mb`, each with its vault destination
+(`vault_destinations`, else `Productions/<production>`). It skips protected productions, anything a `.prproj`
+references (gzip XML), files modified in the last 15 minutes, `relocate.never` paths and a destination that already
+holds a different file.
+
+`storage.py relocate-apply --plan FILE --yes [--limit N]` re-checks every file (symlink, size, references,
+open files via `lsof`, age, protection; if open files cannot be checked, nothing moves), then for each one:
+copy to `<dest>.partial`, fsync, rename; SHA-256 of both sides (a mismatch removes the fresh copy and stops, the
+original untouched); rename the original to `.relocating`, create the symlink, verify it resolves to the vault copy
+at the same size (otherwise roll back and stop); only then unlink the original. Every step is logged to
+`FILM_EDITOR_HOME/storage-relocations.jsonl`. The vault must be the one the plan was made for, connected, with room
+to spare. Present the plan to the director before applying; a relocated file stays usable through its link, but
+only while the vault is mounted.
+
+## Periodic hygiene
+
+- `storage.py inventory [--project <root> ...]` (default: every production under `production_roots`): allocated
+  bytes per production and per kind (source, Takeout, exports, experiments, graphics packages, proxies and
+  transcodes, intermediate renders, Premiere files), the largest files, and how many are already relocated links.
+- `storage.py plan --project <root> --older-than-days N`: the housekeeping plan below restricted to reproducible
+  intermediates, renders and caches that are unreferenced and untouched for N days; applied with `apply` as usual.
+- `storage.py hygiene [--older-than-days N]`: stale browser code-sign clones (left by unclean exits during browser
+  automation; mostly copy-on-write, so they cost little but inflate `du`) and agent scratch folders not modified for
+  N days. Report only; `--remove --yes` removes those that are not open in any process, and clones only while the
+  browser is not running. Clones are a measurement hazard more than a space problem: removing over a hundred stale
+  ones in production recovered under 0.1 GB, while `du` had counted them in the hundreds of GB. Every removal
+  reports free space from `statvfs` before and after: that difference, not `du`, is what was recovered.
+- `storage.py archive-dirs --dest <vault folder> DIR ... --yes`: archives agent scratch folders worth keeping to the
+  vault, copying every file with a per-file SHA-256 check and removing the local folder only when all verified; it
+  refuses a folder with an open file or a write in the last 12 hours.
 
 ## When to check
 
 | Moment | Command |
 |---|---|
-| Session start | `storage.py status --project <root>` (also shown by `session.py status`) |
-| Before importing a large package or batch | `storage.py estimate ...`, or `status --need-gb N` |
-| Before any render or export | `storage.py estimate --project <root> --minutes M --res WxH [--prores hq]`. It refuses if the result would end below the critical tier. |
-| After export and QA | post-export housekeeping (below) |
+| Production start | `storage.py preflight --project <root>` (also step 4 of `session.py startup`) |
+| Before importing a large package or batch | `storage.py gate --job import --target <root> --need-gb N` (the importers gate themselves) |
+| Before any render or export | `storage.py estimate --project <root> --minutes M --res WxH [--prores hq]`; the exporters gate themselves |
+| After export and QA | post-export housekeeping (below), then `relocate-plan` |
+| Weekly, or when the tier drops | `inventory`, `relocate-plan`, `plan --older-than-days 14`, `hygiene` |
 | At handoff | `storage.py status`; record the tier in `editing/state.md` |
-
-## Tiers
-
-The base values are free space on the project volume. They scale linearly on disks smaller than 500 GB; a 460 GB disk gives healthy ≥92 · warning <69 · housekeeping <46 · critical <23.
-
-| Tier | Free | Action |
-|---|---|---|
-| Healthy | ≥100 GB | none |
-| OK | 75–100 GB | normal work, with routine post-export housekeeping |
-| Warning | <75 GB | keep renders lean: proxies and no duplicate full-resolution copies; plan housekeeping after the next export |
-| Housekeeping | <50 GB | run `plan` now and apply its safe entries after verifying exports |
-| Critical | <25 GB | **start no large renders, exports or imports.** Plan and apply, then tell the director if it's still critical. |
-
-Tiers are operating targets. They never justify deleting valuable assets.
 
 ## Retention classes
 

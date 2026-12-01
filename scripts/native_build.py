@@ -43,6 +43,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import premiere_client as prc  # noqa: E402
 import premiere_levels as levels  # noqa: E402
+import storage  # noqa: E402
 
 PICTURE_TIERS = ["background", "picture", "panel", "photo"]     # bottom to top; graphics go above all of them
 AUDIO_TIERS = ["spine", "secondary", "ambience"]
@@ -628,6 +629,7 @@ def main(argv=None):
     ap.add_argument("--report", help="where to write the build report (default: next to the plan)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--assume-lease", action="store_true", help=argparse.SUPPRESS)   # tests against a fake server only
+    storage.add_override(ap)
     a = ap.parse_args(argv)
     try:
         if a.limiter_ceiling is not None:
@@ -645,6 +647,8 @@ def main(argv=None):
             raise BuildError("a live build needs --project and --expect-project")
         if not a.assume_lease:
             check_lease(a.project)
+        if a.pkg or any(v.get("still") for v in vids):     # imports graphics packages and writes stills
+            storage.gate_or_exit(a.project, "import", override=a.storage_override)
         vids = extract_stills(vids, a.plan, a.media_root, a.stills_bin)
         log = Path(a.plan).resolve().parent / f"build_{a.name.replace(' ', '_')}.calls.jsonl"
         with prc.open_client(a.project, a.timeout, log=log) as client:

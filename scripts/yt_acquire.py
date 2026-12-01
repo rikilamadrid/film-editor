@@ -45,6 +45,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import yt_common as C  # noqa: E402
+import storage  # noqa: E402
 
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mts", ".m2ts", ".mxf", ".avi", ".mkv", ".mpg", ".3gp", ".webm", ".dv", ".wmv"}
 PROJECT_EXT = {".prproj", ".fcpxml", ".fcpbundle", ".drp", ".aep", ".veg", ".kdenlive", ".mlt", ".imovielibrary",
@@ -802,7 +803,12 @@ def main(argv=None):
     for name in ("status", "verify"):
         s = sub.add_parser(name)
         s.add_argument("video_id"); s.add_argument("--project", required=True)
+    storage.add_override(f)
+    storage.add_override(i)
     a = ap.parse_args(argv)
+    if a.cmd in ("fetch", "import") and a.project and not getattr(a, "dry_run", False):
+        storage.gate_or_exit(Path(a.project).expanduser(), "download" if a.cmd == "fetch" else "import",
+                             override=a.storage_override)
     sd = getattr(a, "source_dir", None)
     if sd is not None and (Path(sd).is_absolute() or ".." in Path(sd).parts or len(Path(sd).parts) != 1):
         ap.error("--source-dir must be a single folder name inside the project, e.g. '00 - Source'")

@@ -18,6 +18,7 @@ from pathlib import Path
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / "scripts"))
 import native_build as nb  # noqa: E402
+os.environ.setdefault("FILM_EDITOR_STORAGE_POLICY", str(Path(__file__).resolve().parent / "fixtures" / "storage-policy-tests.json"))  # storage gate: tests are not a low-disk production
 
 SCRIPT = SKILL / "scripts" / "native_build.py"
 FAKE = SKILL / "tests" / "fake_premiere_mcp.py"
