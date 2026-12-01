@@ -121,7 +121,8 @@ def music_check(a):
         print(f"WARN  {note}", file=sys.stderr)
         return [note]
     try:
-        problems = song_manifest.export_check(manifest, a.plan, a.allow_probable)
+        problems = song_manifest.export_check(manifest, a.plan, a.allow_probable, sequence=a.sequence,
+                                              allow_no_titles=a.no_titles)
     except song_manifest.ManifestError as e:
         raise BuildError(f"song titles cannot be checked: {e}", 2)
     if not problems:
@@ -152,6 +153,7 @@ def main(argv=None):
     ap.add_argument("--song-manifest", help="song manifest (default <project>/.film-editor/song-manifest.json if present)")
     ap.add_argument("--plan", action="append", default=[], help="native-builder plan(s) of the exported sequence and its siblings")
     ap.add_argument("--allow-probable", action="store_true", help="probable songs may carry titles")
+    ap.add_argument("--no-titles", action="store_true", help="the exported film deliberately shows no song titles")
     ap.add_argument("--allow-title-mismatch", metavar="REASON", help="export despite song-title problems (director's word)")
     ap.add_argument("--assume-lease", action="store_true", help=argparse.SUPPRESS)   # tests against a fake server only
     storage.add_override(ap)

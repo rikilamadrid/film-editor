@@ -714,6 +714,27 @@ class Finish(unittest.TestCase):
         qa = json.loads(Path(f"{self.out}.qa.json").read_text())
         self.assertTrue(any("NOT checked" in n for n in qa["notes"]))
 
+    def test_a_sibling_plan_cannot_satisfy_the_check_for_the_exported_sequence(self):
+        plan = self.song_files("Song One")
+        data = json.loads(plan.read_text())
+        data["name"] = "Other cut"
+        plan.write_text(json.dumps(data))
+        rc, out, err = self.finish("--plan", str(plan))
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("no plan for the exported sequence", err)
+        self.assertFalse(self.exported())
+
+    def test_no_titles_flag_lets_a_film_without_titles_export(self):
+        plan = self.song_files("Song One")
+        data = json.loads(plan.read_text())
+        data["titles"] = []
+        plan.write_text(json.dumps(data))
+        rc, out, err = self.finish("--plan", str(plan))
+        self.assertEqual(rc, 2, out + err)
+        self.log.unlink(missing_ok=True)
+        rc, out, err = self.finish("--plan", str(plan), "--no-titles")
+        self.assertEqual(rc, 0, out + err)
+
     def test_true_peak_ceiling_limits_the_offset_and_reports_it(self):
         rc, out, err = self.finish("--tp", "-15")
         self.assertEqual(rc, 6, out + err)
