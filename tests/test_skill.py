@@ -73,8 +73,12 @@ def spec_frontmatter_fields_and_limits():
     assert set(f) <= allowed, f"fields outside the specification: {set(f) - allowed}"
     name = unicodedata.normalize("NFKC", f["name"])
     assert 1 <= len(name) <= 64 and re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name), f"bad name {name!r}"
-    expected_dir = os.environ.get("FILM_EDITOR_EXPECT_DIR", ROOT.name)
-    assert name == expected_dir, f"name {name!r} must match the folder name {expected_dir!r}"
+    # the installed folder must carry the skill's name (install.sh and CI check out into film-editor/); a checkout
+    # under another folder name (a worktree) still checks the name itself
+    assert name == "film-editor", f"name {name!r} must be 'film-editor'"
+    expected_dir = os.environ.get("FILM_EDITOR_EXPECT_DIR")
+    if expected_dir or ROOT.name == "film-editor":
+        assert name == (expected_dir or ROOT.name), f"name {name!r} must match the folder name {expected_dir or ROOT.name!r}"
     assert 1 <= len(f["description"]) <= 1024, f"description is {len(f['description'])} chars"
     assert len(f.get("compatibility", "x")) <= 500
     assert isinstance(f.get("metadata", {}), dict)

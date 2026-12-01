@@ -121,6 +121,16 @@ def never(path, pol):
     return any(n in p for n in pol["relocate"]["never"]) or p.endswith((".partial", ".relocating"))
 
 
+def lifecycle_refusal(project, pol):
+    """Why relocation must not touch this production (protected, or not Approved: lifecycle.gate), else None."""
+    import lifecycle as L
+    try:
+        L.gate(project, L.ARCHIVAL_STATES, "relocation", pol)
+    except L.Refused as e:
+        return str(e)
+    return None
+
+
 def plan(projects, pol, vault_root, now_ts=None):
     """Read-only. Returns the plan dict: items to move and skipped files with the reason."""
     now_ts = now_ts or time.time()
@@ -134,6 +144,10 @@ def plan(projects, pol, vault_root, now_ts=None):
         prod = root.name
         if prod in pol["protected_productions"]:
             skipped.append({"production": prod, "why": "protected production"})
+            continue
+        why = lifecycle_refusal(root, pol)
+        if why:
+            skipped.append({"production": prod, "why": why})
             continue
         for o in orphans(root):
             skipped.append({"production": prod, "src": str(o), "why": "interrupted relocation (.relocating): "
@@ -255,6 +269,9 @@ def relocate_one(it, pol, refs, busy, hasher=None, verify=None, now_ts=None, vau
         return "skipped", "size changed since the plan"
     if it["production"] in pol["protected_productions"]:
         return "skipped", "protected production"
+    why = lifecycle_refusal(it["project"], pol)
+    if why:
+        return "skipped", why
     if S.norm(src) in refs:
         return "skipped", "referenced by a .prproj"
     if str(src) in busy or os.path.realpath(src) in busy:

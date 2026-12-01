@@ -409,5 +409,221 @@ class ProtectedAndReport(Base):
         self.assertEqual([(x["production"], x["state"]) for x in rows], [("Synthetic Trip", "editing")])
 
 
+
+class ReviewRegressions(Base):
+    """Independent review of 1.7.0: one case per finding."""
+
+    def protected(self, name="Dali 7"):
+        self.pol["protected_productions"] = [name]
+
+    def assert_refused_untouched(self, path, real):
+        with self.assertRaisesRegex(L.Refused, "protected"):
+            L.transition(path, "editing", "x", self.pol)
+        with self.assertRaisesRegex(L.Refused, "protected"):
+            L.record_exception(path, self.pol, "r", "d", ["x"])
+        self.assertFalse((real / L.STATE_FILE).exists())
+
+    def test_1_protected_routes(self):
+        import unicodedata
+        nfc = unicodedata.normalize("NFC", "Dalí 7")
+        d = self.roots / unicodedata.normalize("NFD", nfc)
+        (d / "sub").mkdir(parents=True)
+        self.protected(nfc)
+        self.assert_refused_untouched(d, d)                               # NFD folder, NFC policy
+        self.assert_refused_untouched(d / "sub" / "..", d)                # '..'
+        self.assert_refused_untouched(d / "sub", d)                       # a path inside it
+        alias = self.tmp / "alias"
+        alias.symlink_to(d)
+        self.assert_refused_untouched(alias, d)                           # symlink alias
+        cwd = os.getcwd()
+        os.chdir(d)
+        self.addCleanup(os.chdir, cwd)
+        self.assert_refused_untouched(Path("."), d)                       # '.'
+        e = self.roots / "dali 8"
+        e.mkdir()
+        self.protected("DALI 8")
+        self.assert_refused_untouched(self.roots / "Dali 8", e)           # case variant
+        self.assertTrue(L.is_protected(e, self.pol))
+        self.assertFalse(L.is_protected(self.prod, self.pol))
+
+    def test_2_deliverable_without_decodable_media_refuses(self):
+        prproj(self.prod / "Synthetic Trip.prproj", {"Film Master": ["01 - Footage/a.mp4"]})      # relative only
+        self.to_approved()
+        self.archive()
+        with self.assertRaisesRegex(L.Refused, "no usable absolute path"):
+            self.set("local-cleanup", archive="Productions/Synthetic Trip")
+        prproj(self.prod / "Synthetic Trip.prproj", {"Film Master": []})
+        shutil.rmtree(self.volume / "Productions")
+        self.archive()
+        with self.assertRaisesRegex(L.Refused, "references no media"):
+            self.set("local-cleanup", archive="Productions/Synthetic Trip")
+
+    def test_3_every_path_of_a_media_object_must_resolve(self):
+        outside = self.tmp / "elsewhere.wav"
+        outside.write_bytes(b"x")
+        p = self.prod / "Synthetic Trip.prproj"
+        prproj(p, {"Film Master": [self.prod / "01 - Footage" / "a.mp4"]})
+        raw = gzip.decompress(p.read_bytes()).decode().replace(
+            f"<ActualMediaFilePath>{self.prod}/01 - Footage/a.mp4</ActualMediaFilePath>",
+            f"<ActualMediaFilePath>{outside}</ActualMediaFilePath>")
+        p.write_bytes(gzip.compress(raw.encode()))
+        self.to_approved()
+        self.archive()
+        with self.assertRaisesRegex(L.Refused, "elsewhere.wav: outside the production and the vault"):
+            self.set("local-cleanup", archive="Productions/Synthetic Trip")
+
+    def test_4_duplicate_sequence_names_are_all_checked(self):
+        import re
+        outside = self.tmp / "elsewhere.wav"
+        outside.write_bytes(b"x")
+        p = self.prod / "Synthetic Trip.prproj"
+        prproj(p, {"Film Master": [self.prod / "01 - Footage" / "a.mp4"]})
+        prproj(self.tmp / "two.prproj", {"Film Master": [outside]})
+        body = gzip.decompress((self.tmp / "two.prproj").read_bytes()).decode()
+        body = body.split('<PremiereData Version="3">')[1].replace("</PremiereData>", "")
+        body = re.sub(r'(Object(?:U)?(?:ID|Ref|URef)?="(?:seq-|track-|media-)?)(\d+)"', lambda m: f'{m.group(1)}9{m.group(2)}"', body)
+        p.write_bytes(gzip.compress(gzip.decompress(p.read_bytes()).decode().replace("</PremiereData>", body + "</PremiereData>").encode()))
+        self.assertEqual(len(L.sequence_media(p, {"Film Master"})["Film Master"]), 2)
+        self.to_approved()
+        self.archive()
+        with self.assertRaisesRegex(L.Refused, "elsewhere.wav"):
+            self.set("local-cleanup", archive="Productions/Synthetic Trip")
+
+    def relocate_deliverable(self):
+        a = self.prod / "01 - Footage" / "a.mp4"
+        self.vault.archive(a, "Relocated")
+        moved = self.volume / "Relocated" / "data" / "a.mp4"
+        a.unlink()
+        a.symlink_to(moved)
+        self.vault.archive(self.prod, "Productions/Synthetic Trip", exclude=["01 - Footage/a.mp4"])
+        return moved
+
+    def test_5_relocated_deliverable_media_passes_and_survives_cleanup(self):
+        self.to_approved()
+        moved = self.relocate_deliverable()
+        doc, _ = self.set("local-cleanup", archive="Productions/Synthetic Trip")
+        self.assertEqual(doc["history"][-1]["evidence"]["local_relocated"], 1)
+        self.assertEqual(doc["relocated"], {"01 - Footage/a.mp4": str(moved)})
+        self.clear_local()                                       # the link goes with the cleanup
+        self.assertEqual(self.set("archived")[0]["state"], "archived")
+
+    def test_6_relocation_link_target_must_match_its_manifest(self):
+        self.to_approved()
+        moved = self.relocate_deliverable()
+        moved.chmod(0o644)
+        moved.write_bytes(b"tampered after relocation" * 10)
+        with self.assertRaises(L.Refused) as e:
+            self.set("local-cleanup", archive="Productions/Synthetic Trip")
+        self.assertIn("link without a verified vault target", str(e.exception))
+        stray = self.volume / "stray.bin"
+        stray.write_bytes(b"not in any envelope")
+        (self.prod / "exports" / "stray.bin").symlink_to(stray)
+        rep = L.verify_vault_copy(self.prod, L.load(self.prod), self.volume, "Productions/Synthetic Trip", vault=self.vault)
+        self.assertIn("exports/stray.bin (link without a verified vault target)", rep["unique_local"])
+
+    def test_7_history_must_start_at_active(self):
+        doc = L.fresh("X")
+        doc["state"] = "archived"
+        self.assertIn("a production with no history is Active", L.validate(doc))
+        doc["history"] = [{"at": "t", "by": "b", "from": None, "to": "archived"}]
+        self.assertTrue(L.validate(doc))
+        doc["history"] = [{"at": "t", "by": "b", "from": "approved", "to": "local-cleanup"}]
+        doc["state"] = "local-cleanup"
+        self.assertTrue(any("starts from approved" in e for e in L.validate(doc)))
+
+    def test_8_files_appearing_during_archiving_refuse(self):
+        self.to_approved()
+        self.archive()
+        doc, _ = self.set("local-cleanup", archive="Productions/Synthetic Trip")
+        self.clear_local()
+        doc["state"] = "archived"
+        doc["history"].append({"at": "t", "from": "local-cleanup", "to": "archived", "by": "x"})
+        (self.prod / "late.txt").write_text("appeared after the check")
+        with self.assertRaisesRegex(L.Refused, "appeared during archiving"):
+            L.archive_record(self.prod, doc, self.vcfg, self.inspector)
+        self.assertTrue((self.prod / L.STATE_FILE).exists())
+
+    def test_9_show_reads_the_vault_record_when_the_folder_is_gone(self):
+        self.to_approved()
+        self.archive()
+        self.set("local-cleanup", archive="Productions/Synthetic Trip")
+        shutil.rmtree(self.prod)
+        self.assertEqual(L.load_any(self.prod, self.vcfg, self.inspector)["state"], "local-cleanup")
+
+    def test_10_index_keys_are_resolved_paths(self):
+        L.transition(self.prod / "01 - Footage" / "..", "editing", "x", self.pol)
+        self.assertEqual(list(L.load_index()["productions"]), [str(self.prod.resolve())])
+
+    def test_11_unreadable_vault_record_is_a_clean_refusal(self):
+        self.to_approved()
+        self.archive()
+        self.set("local-cleanup", archive="Productions/Synthetic Trip")
+        (self.volume / "Productions/Synthetic Trip/lifecycle.json").write_text("{broken")
+        shutil.rmtree(self.prod)
+        with self.assertRaisesRegex(L.Refused, "cannot read the vault lifecycle record"):
+            L.load_any(self.prod, self.vcfg, self.inspector)
+
+    def test_12_symlinked_production_root_refuses(self):
+        alias = self.roots / "Alias Trip"
+        alias.symlink_to(self.prod)
+        with self.assertRaisesRegex(L.Refused, "is a symlink"):
+            L.transition(alias, "editing", "x", self.pol)
+        rep = L.verify_vault_copy(alias, L.load(self.prod), self.volume, "Productions/X")
+        self.assertFalse(rep["ok"])
+        self.assertIn("is a symlink", rep["problems"][0])
+
+
+class Gates(Base):
+    """Archival, cleanup and relocation commands act only on Approved (or later) productions, never protected ones."""
+
+    def test_vault_archive_refused_before_approval(self):
+        for state in ("active", "editing", "review"):
+            if state != "active":
+                self.set(state)
+            with self.assertRaisesRegex(V.VaultError, f"vault archive refused: Synthetic Trip is {L.LABELS[state]}"):
+                self.archive()
+            self.assertFalse((self.volume / "Productions").exists())
+            with self.assertRaisesRegex(L.Refused, "is not allowed"):
+                self.set("local-cleanup", archive="Productions/Synthetic Trip")
+        self.set("approved", approved_by="director", deliverables=["Film Master"])
+        self.assertEqual(self.archive()["status"], "archived")
+
+    def test_reclaim_needs_local_cleanup(self):
+        self.to_approved()
+        self.archive()
+        out = self.tmp / "reclaim.json"
+        with self.assertRaisesRegex(V.VaultError, "reclaim-plan refused: Synthetic Trip is Approved; it must be Local cleanup"):
+            self.vault.reclaim_plan(self.prod, "Productions/Synthetic Trip", out)
+        self.assertFalse(out.exists())
+        self.set("local-cleanup", archive="Productions/Synthetic Trip")
+        self.vault.reclaim_plan(self.prod, "Productions/Synthetic Trip", out)
+        self.assertTrue(out.exists())
+        plan = json.loads(out.read_text())
+        self.set("approved", note="cleanup abandoned")
+        with self.assertRaisesRegex(V.VaultError, "reclaim-apply refused"):
+            self.vault.reclaim_apply(out, plan["token"], trash_dir=self.tmp / "Trash")
+        self.assertTrue((self.prod / "01 - Footage" / "a.mp4").exists())
+
+    def test_protected_production_refused_in_any_state(self):
+        self.to_approved()
+        pol = self.tmp / "policy.json"
+        pol.write_text(json.dumps({"protected_productions": ["synthetic trip"]}))
+        os.environ["FILM_EDITOR_STORAGE_POLICY"] = str(pol)
+        self.addCleanup(os.environ.pop, "FILM_EDITOR_STORAGE_POLICY", None)
+        with self.assertRaisesRegex(V.VaultError, "protected production"):
+            self.archive()
+        with self.assertRaisesRegex(L.Refused, "protected"):
+            L.gate(self.prod / "exports" / "film.mp4", L.ARCHIVAL_STATES, "relocation")
+
+    def test_paths_outside_productions_pass_and_the_gate_never_changes_state(self):
+        loose = self.tmp / "Takeout batch"
+        loose.mkdir()
+        self.assertIsNone(L.gate(loose, L.CLEANUP_STATES, "reclaim-plan", self.pol))
+        self.set("editing")
+        before = (self.prod / L.STATE_FILE).read_bytes()
+        with self.assertRaises(L.Refused):
+            L.gate(self.prod, L.ARCHIVAL_STATES, "vault archive", self.pol)
+        self.assertEqual((self.prod / L.STATE_FILE).read_bytes(), before)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

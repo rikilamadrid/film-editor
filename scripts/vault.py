@@ -638,6 +638,7 @@ class Vault:
             return op['result']
 
     def _archive(self, source, relative, exclude=()):
+        lifecycle_gate(source, 'ARCHIVAL_STATES', 'vault archive')
         with self.locked() as root:
             given = Path(source).expanduser().resolve(strict=True)
             if given.is_relative_to(root) or root.is_relative_to(given):
@@ -892,6 +893,17 @@ def relink(project, old_root, new_root, output, vault_root=None):
             'relative': list(relative.values()), 'missing_after_rewrite': [r['new'] for r in missing]}
 
 
+def lifecycle_gate(path, allowed, action):
+    """film-editor production lifecycle: archival, cleanup and relocation only for productions in an allowed state,
+    never for protected ones (lifecycle.gate). Paths outside every production pass."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import lifecycle as L
+    try:
+        L.gate(path, getattr(L, allowed), action)
+    except L.Refused as e:
+        raise VaultError(str(e)) from e
+
+
 RELINK_MOUNT_LOG = 'vault-relink-mount.jsonl'
 RELINK_MOUNT_JSON = ('manifest.json', 'lifecycle.json')    # vault-side files whose paths may name the mount
 
@@ -1050,6 +1062,7 @@ PROJECT_SIDE = re.compile(r'(^|/)(Adobe Premiere Pro Auto-Save|Auto-Save)(/|$)|\
 
 
 def _reclaim_plan(vault, source, relative, output, only=(), include_project_media=False, project_roots=()):
+    lifecycle_gate(source, 'CLEANUP_STATES', 'reclaim-plan')
     source = Path(source).expanduser()
     if source.is_symlink():
         raise VaultError('reclaim source must not be a symlink')
@@ -1173,6 +1186,7 @@ def _reclaim_apply(vault, plan_path, confirm, permanent, trash_dir, op):
         raise VaultError('plan was edited after it was generated; generate a new plan')
     if confirm != plan['token']:
         raise VaultError('confirmation token does not match this plan; nothing removed')
+    lifecycle_gate(plan['source'], 'CLEANUP_STATES', 'reclaim-apply')
     source = Path(plan['source'])
     if source.is_symlink() or not source.is_dir():
         raise VaultError('plan source is missing or a symlink')

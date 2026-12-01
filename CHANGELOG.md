@@ -29,6 +29,7 @@ A permanent production lifecycle, and a test suite that passes in one process.
 
 ### Added
 - **Production lifecycle** (`scripts/lifecycle.py`, `references/lifecycle.md`): Active → Editing → Review → Approved → Local cleanup → Archived, recorded per production in `.film-editor/lifecycle.json` (schema-validated; an invalid file is refused, never reset) with who, when and the evidence of every move. Only listed transitions are allowed. Approved needs the director's name and the deliverable sequences. Local cleanup and Archived need the vault copy verified on the identity-checked Film Vault: the envelope re-hashed against its manifest, a `.prproj` holding each deliverable sequence, every media file those sequences reference (object-graph walk, nested sequences included) resolving on the vault with matching size and SHA-256, and a full local ↔ vault comparison with zero local files lacking an identical vault copy. Archived also needs the local cleanup completed or an explicit exception (`lifecycle.py exception --reason --approved-by --keep`). The Archived record goes beside the vault envelope and into `FILM_EDITOR_HOME/productions.json`; then only the local state file and empty folders are removed. The tool deletes no media (removal stays `vault.py reclaim-plan` / `reclaim-apply`). Productions in `protected_productions` are refused by every command and not read by `status`.
+- **Lifecycle gate on archival, relocation and cleanup**: `vault.py archive` of a production and `storage.py relocate-plan` / `relocate-apply` need Approved or later; `vault.py reclaim-plan` / `reclaim-apply` need Local cleanup; protected productions are refused in every state. Paths outside every production are not gated. Closing a project in Premiere never changes the state.
 - `lifecycle.py status` across the storage policy's `production_roots` plus the index (productions whose local folder is gone).
 - `storage.py preflight` (and so step 4 of `session.py startup`) adds a `lifecycle:` note for every Approved, Local cleanup or Archived-by-exception production still occupying a production root or internal storage, with its size. A note, never a blocker.
 - `tests/test_lifecycle.py` on synthetic productions and a synthetic vault volume.
@@ -40,6 +41,7 @@ A permanent production lifecycle, and a test suite that passes in one process.
 
 ### Changed
 - CI also runs the whole suite in one process (`unittest discover`).
+- **Relocation to the vault now needs an Approved production** (the director's rule: only completed, verified, approved productions are archived, relocated or cleaned up). Relocating an Active, Editing or Review production's exports or renders, which 1.6.0 allowed, is now refused with the reason; the production is skipped in the plan and again at apply.
 
 ## 1.6.0 — 2026-12-01
 

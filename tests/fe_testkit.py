@@ -70,11 +70,15 @@ def cases_testcase(module_name, cases, skip_exc, name="ScriptCases"):
                 fn()
             except skip_exc as why:
                 self.skipTest(str(why))
-        test.__name__ = f"test_{fn.__name__}"
         test.__doc__ = fn.__doc__
         return test
 
-    body = {f"test_{fn.__name__}": make(fn) for fn in cases}
+    # numbered so unittest's alphabetical method order is the suite's own definition order, as main() runs it
+    body = {}
+    for i, fn in enumerate(cases):
+        t = make(fn)
+        t.__name__ = f"test_{i:03d}_{fn.__name__}"
+        body[t.__name__] = t
     body["__module__"] = module_name
     return type(name, (unittest.TestCase,), body)
 
