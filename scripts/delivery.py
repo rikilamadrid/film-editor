@@ -389,6 +389,16 @@ def check(root, package=None):
             problems.append(f"{what}: not given")
             return None
         p = (root / rel) if not Path(rel).is_absolute() else Path(rel)
+        try:
+            real = p.resolve()
+            real_root = root.resolve()
+        except (OSError, RuntimeError):
+            problems.append(f"{what}: {rel} cannot be resolved")
+            return None
+        if real != real_root and not real.is_relative_to(real_root):    # absolute, `..` or a symlink leaving the project
+            problems.append(f"{what}: {rel} resolves outside the project folder")
+            return None
+        p = real
         if not p.exists():
             problems.append(f"{what}: {rel} does not exist")
             return None
@@ -440,7 +450,12 @@ def check(root, package=None):
                 elif not qa.get("results") and "loudness_ok" not in qa:
                     problems.append(f"{plat} technical QA {e.get('qa')} records no checks")
                 else:
-                    verified.append(f"{plat} technical QA: no failure")
+                    recorded = qa.get("sha256")
+                    if recorded and recorded != sha(root / e["file"]):
+                        problems.append(f"{plat} technical QA {e.get('qa')} was measured on a different file "
+                                        f"(SHA-256 of {e.get('file')} differs): export again")
+                        continue
+                    verified.append(f"{plat} technical QA: no failure" + (", SHA-256 matches" if recorded else ""))
 
     def asset(key, kind, needed):
         a = pkg.get(key)

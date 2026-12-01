@@ -122,6 +122,32 @@ class PackageCheck(Base):
         (self.root / "exports/qa/instagram.qa.json").write_text(json.dumps({"results": [{"level": "FAIL", "check": "true peak"}]}))
         self.assertIn("instagram technical QA fails: true peak", self.problems()[0])
 
+    def test_paths_must_resolve_under_the_project_root(self):
+        outside = self.tmp / "outside.mp4"
+        outside.write_bytes((self.root / "exports/Synthetic Trip youtube.mp4").read_bytes())
+        (self.root / "link.mp4").symlink_to(outside)
+        for rel in (str(outside), "../outside.mp4", "link.mp4"):
+            pkg = self.pkg()
+            pkg["master"] = rel
+            self.write(pkg)
+            text, r = self.problems()
+            self.assertFalse(r["ok"], rel)
+            self.assertIn("resolves outside the project folder", text)
+
+    def test_qa_sha256_is_verified_when_recorded(self):
+        pkg = self.pkg()
+        e = pkg["exports"][0]
+        qa_path = self.root / e["qa"]
+        qa = json.loads(qa_path.read_text())
+        qa["sha256"] = D.sha(self.root / e["file"])
+        qa_path.write_text(json.dumps(qa))
+        text, r = self.problems()
+        self.assertTrue(r["ok"], text)
+        self.assertTrue(any("SHA-256 matches" in v for v in r["verified"]))
+        qa["sha256"] = "0" * 64
+        qa_path.write_text(json.dumps(qa))
+        self.assertIn("different file", self.problems()[0])
+
     def test_not_applicable_and_platforms(self):
         p = self.pkg()
         p["reel_cover"] = {"not_applicable": "no Instagram version of this film"}

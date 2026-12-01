@@ -105,6 +105,15 @@ def round_path(out, n):
     return out.with_name(f"{out.stem}.r{n}{out.suffix}")
 
 
+def file_sha256(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def music_check(a):
     """Song-title consistency before export. Returns notes for the QA file; raises BuildError(2) on problems
     without --allow-title-mismatch."""
@@ -218,7 +227,7 @@ def main(argv=None):
         qa = dict(sequence=a.sequence, file=str(out), preset=a.preset, target_lufs=a.target, tp_max=a.tp,
                   gain_applied_db=round(applied, 2), rounds=rounds, final=final, notes=notes,
                   loudness_ok=abs(final["I"] - a.target) <= a.tol, true_peak_ok=final["TP"] <= a.tp,
-                  probe=probe(out), finished_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
+                  probe=probe(out), sha256=file_sha256(out), finished_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
                   note="Measured only. Nobody has listened: the heard verdict is the director's.")
         Path(f"{out}.qa.json").write_text(json.dumps(qa, indent=1) + "\n")
         print(json.dumps({k: qa[k] for k in ("final", "gain_applied_db", "loudness_ok", "true_peak_ok", "notes")}))

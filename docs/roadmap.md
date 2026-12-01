@@ -124,6 +124,15 @@ Each needs synthetic-fixture tests before merging.
 - Planned `scripts/cover_render`: generic cover generation (candidate-frame scoring with Vision face quality, face-region sharpness and aesthetics; typography overlay in the film's type; readability check with clearance, WCAG/APCA contrast and OCR at phone and grid-tile size; grid-safe zones), generalised from a production generator. Needs synthetic-fixture tests.
 - `thumb_render.swift` for thumbnails from the publication spec (the spec exists; the renderer does not).
 
+## Follow-ups from review
+
+- Lifecycle: an Archived transition when the local folder is missing (an unplugged drive).
+- `relink_mount`: backups of the vault-side manifests and lifecycle records, and an atomic apply.
+- `_protected_checker` in `vault.py` catches a broad `Exception`; narrow it.
+- `vault.py` and `lifecycle.py` import each other lazily and so carry a second `VaultError` class; untangle.
+- Delivery: `not_applicable` accepts any string; require a reason from a short list.
+- Delivery: `creative_review` independence is self-declared, not verified.
+
 ## Future exploration
 
 - Other editing applications through their own connectors (e.g. DaVinci Resolve, Final Cut Pro via FCPXML).

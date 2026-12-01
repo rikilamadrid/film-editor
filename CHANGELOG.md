@@ -15,6 +15,7 @@ Nothing yet.
 A production is delivered only with its publication assets: the delivery package becomes mandatory, verified, and required for Approved.
 
 ### Added
+- `delivery.py check` requires every package path (master, exports, QA, thumbnails, project, review) to resolve inside the project folder: absolute paths elsewhere, `..` and symlinks that leave it are problems. `native_finish.py` records the export's `sha256` in its QA file, and `delivery.py check` verifies it when present.
 - **`scripts/delivery.py check`** verifies the delivery package recorded in `exports/delivery.json`:
   - the final master, and a platform export per platform, each decoding and demuxing completely, with a technical QA record that has no failure;
   - the YouTube thumbnail (at least 1280×720, 16:9, under 2 MB) and the Instagram Reel cover (1080×1920), each with its safe-area sidecar: key text and subject inside the 3:4 profile-grid crop and clear of the Reel UI, and thumbnail text clear of the duration stamp;
