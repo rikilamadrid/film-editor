@@ -82,7 +82,7 @@ Only a completed, verified, **Approved** production may be archived, relocated o
 Active, Editing and Review productions (and any production with no lifecycle recorded, which is Active) are
 refused, and so is every protected production, whatever its state. A path belongs to a production when it lies in
 a child of a policy `production_roots` folder, or under the nearest folder (below the home folder) holding a
-`.film-editor/` folder, a `CLAUDE.md` or a `.prproj`. A production root itself, or any folder that holds productions without being inside one,
+`.film-editor/` folder, a `CLAUDE.md` or a `.prproj`. When there is no such marker at or above the path, the nearest ancestor with a Premiere project in one of its direct sub-folders (`Prod/Premiere/a.prproj`, `Prod/footage/c.mov`) is the production, so a path inside it cannot slip past the gate; if an ancestor cannot be read, the command is refused. A production root itself, or any folder that holds productions without being inside one,
 is refused outright: name one production at a time. Relocation checks each file's own production. Paths that
 belong to no production and hold none (a Takeout download, a scratch folder) are not gated; a production folder
 that is missing is refused, since its state cannot be read. Closing a project in Premiere, ending a session or exporting never changes the
