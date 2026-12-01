@@ -36,12 +36,17 @@ Film Vault (`vault.py`'s UUID and marker check):
 2. it holds a Premiere project (`.prproj`), and each deliverable sequence is found in it;
 3. every media file those sequences reference (walking the project's object graph from the sequence, so nested
    sequences and subclips count) resolves on the vault with the manifest's size and SHA-256. A reference to the
-   original local location resolves to its archived copy in the envelope; a reference to the vault (a relinked
-   copy, or media relocated into another envelope) is checked against that envelope's manifest. Media outside both
-   the production and the vault refuses: it would not be archived;
+   original local location resolves to its archived copy in the envelope, or, when that file was relocated
+   (`storage.py relocate-apply` left a link), to the link's vault target; a reference to the vault (a relinked
+   copy, or media relocated into another envelope) is checked against that envelope's manifest. **Every** path a
+   media object records (FilePath and ActualMediaFilePath) must verify; a media object without a usable absolute
+   path, or a deliverable sequence with no media at all, refuses. Every sequence carrying a deliverable's name is
+   checked. Media outside both the production and the vault refuses: it would not be archived;
 4. a full local ↔ vault comparison finds **zero local files without an identical vault copy** (same path or same
-   content anywhere in the envelope; links left by `storage.py relocate-apply` count when their target is on the
-   vault). Only the lifecycle state file and `.DS_Store` are ignored.
+   content anywhere in the envelope; links left by `storage.py relocate-apply` count only when their target is a
+   vault file recorded in an archive manifest with the same size and SHA-256). Relocation targets are recorded at
+   Local cleanup, so Archived can re-verify them after the links are gone. Only the lifecycle state file and
+   `.DS_Store` are ignored.
 
 **Archived** additionally needs the local cleanup completed: no local files remain but the state file, or every
 remaining file is covered by an explicit exception:
@@ -61,10 +66,31 @@ index `FILM_EDITOR_HOME/productions.json`; then only the local state file and em
 production root no longer lists the production. If cleanup removed the whole folder, the transition reads the
 record kept beside the vault envelope.
 
+## Other commands obey the lifecycle
+
+Only a completed, verified, **Approved** production may be archived, relocated or cleaned up:
+
+| Command | Allowed states |
+|---|---|
+| `vault.py archive` of a production | Approved, Local cleanup, Archived |
+| `storage.py relocate-plan` / `relocate-apply` (checked again per file at apply) | Approved, Local cleanup, Archived |
+| `vault.py reclaim-plan` / `reclaim-apply` (local copies removed) | Local cleanup |
+| `lifecycle.py exception` | Approved, Local cleanup |
+
+Active, Editing and Review productions (and any production with no lifecycle recorded, which is Active) are
+refused, and so is every protected production, whatever its state. A path belongs to a production when it lies in
+a child of a policy `production_roots` folder, or under the nearest folder (below the home folder) holding a
+`.film-editor/` folder, a `CLAUDE.md` or a `.prproj`. Paths that belong to no production (a Takeout download, a
+scratch folder) are not gated. Closing a project in Premiere, ending a session or exporting never changes the
+state: only `lifecycle.py set` does.
+
 ## Protected productions
 
 A production named in the storage policy's `protected_productions` is never touched: `set`, `exception`, `verify`
-and `show` refuse it, and `status` lists it as protected without reading inside it.
+and `show` refuse it, as do the archival, relocation and cleanup commands above, and `status` lists it as protected
+without reading inside it. The match is on every component of the path as given and as resolved (so `..`, `.`,
+symlink aliases and paths inside the production count), NFC-normalized and case-folded. A production root that is
+itself a symlink is refused.
 
 ## Commands
 

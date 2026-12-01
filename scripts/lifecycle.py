@@ -38,6 +38,7 @@ import os
 import re
 import sys
 import tempfile
+import unicodedata
 import urllib.parse
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -98,6 +99,10 @@ def validate(doc):
             V.safe_relative(doc["archive"])
         except V.VaultError as e:
             errs.append(f"archive: {e}")
+    rel = doc.get("relocated", {})
+    if not isinstance(rel, dict) or not all(isinstance(k, str) and isinstance(v, str) and v.startswith("/")
+                                            for k, v in rel.items()):
+        errs.append("relocated must map relative paths to absolute vault paths")
     ex = doc.get("cleanup_exception")
     if ex is not None:
         if not isinstance(ex, dict) or not all(isinstance(ex.get(k), str) and ex.get(k).strip()
@@ -109,20 +114,22 @@ def validate(doc):
     if not isinstance(hist, list):
         errs.append("history must be a list")
     else:
-        prev = None
+        prev = "active"                     # every production starts Active; the chain starts there
         for i, h in enumerate(hist):
             if not isinstance(h, dict) or h.get("to") not in STATES or not h.get("at") or not h.get("by"):
                 errs.append(f"history[{i}] needs at, by and a valid to")
                 continue
-            if h.get("from") is not None and h["from"] not in STATES:
+            if h.get("from") not in STATES:
                 errs.append(f"history[{i}].from is not a state")
-            elif h.get("from") is not None and h["to"] not in TRANSITIONS[h["from"]]:
+            elif h["to"] not in TRANSITIONS[h["from"]]:
                 errs.append(f"history[{i}] {h['from']} -> {h['to']} is not an allowed transition")
-            if prev is not None and h.get("from") != prev:
+            if h.get("from") != prev:
                 errs.append(f"history[{i}] starts from {h.get('from')} but the previous entry ended at {prev}")
             prev = h["to"]
         if hist and isinstance(hist[-1], dict) and doc.get("state") in STATES and hist[-1].get("to") != doc["state"]:
             errs.append("state differs from the last history entry")
+        if not hist and doc.get("state") not in (None, "active"):
+            errs.append("a production with no history is Active")
     return errs
 
 
@@ -174,10 +181,13 @@ def write_atomic(path, doc):
 def vault_record(archive, vault_config=None, inspector=None):
     """The lifecycle record kept beside a vault archive envelope (outside data/), or None."""
     vroot, _ = vault_root(vault_config, inspector)
-    p = V.safe_under(vroot, archive) / "lifecycle.json"
-    if not p.is_file():
-        return None
-    doc = V.read_json(p)
+    try:
+        p = V.safe_under(vroot, archive) / "lifecycle.json"
+        if not p.is_file():
+            return None
+        doc = V.read_json(p)
+    except (V.VaultError, OSError, ValueError) as e:
+        raise Refused(f"cannot read the vault lifecycle record for {archive}: {e}")
     errs = validate(doc)
     if errs:
         raise Refused(f"{p} is invalid: " + "; ".join(errs))
@@ -187,7 +197,7 @@ def vault_record(archive, vault_config=None, inspector=None):
 def load_any(prod, vault_config=None, inspector=None):
     """The local record; when local cleanup removed it (or the whole folder), the copy beside the vault archive
     that the index names."""
-    rec = load_index()["productions"].get(str(Path(prod)))
+    rec = load_index()["productions"].get(index_key(prod))
     if state_path(prod).is_file():
         local = load(prod)
         if rec and rec.get("archive") and rec.get("state") in ("local-cleanup", "archived"):
@@ -238,14 +248,90 @@ def load_index():
 
 def update_index(prod, doc, local_present=True):
     idx = load_index()
-    idx["productions"][str(Path(prod))] = {"production": doc["production"], "state": doc["state"],
+    idx["productions"][index_key(prod)] = {"production": doc["production"], "state": doc["state"],
                                           "archive": doc.get("archive"), "local_present": local_present,
                                           "updated_at": now()}
     write_atomic(index_path(), idx)
 
 
+def _name_key(name):
+    return unicodedata.normalize("NFC", str(name)).casefold()
+
+
 def is_protected(prod, pol):
-    return Path(prod).name in set(pol.get("protected_productions") or [])
+    """True when the path is, or is inside, a production named in protected_productions. Compared on the path as
+    given and as resolved (`..`, `.`, symlink aliases), NFC-normalized and case-folded (APFS is usually
+    case-insensitive and stores either Unicode form)."""
+    names = {_name_key(n) for n in pol.get("protected_productions") or []}
+    if not names:
+        return False
+    p = Path(prod).expanduser()
+    candidates = [Path(os.path.abspath(p))]
+    try:
+        candidates.append(p.resolve())
+    except (OSError, RuntimeError):
+        pass
+    return any(_name_key(part) in names for c in candidates for part in c.parts)
+
+
+def index_key(prod):
+    """The index key of a production: its resolved path."""
+    try:
+        return str(Path(prod).expanduser().resolve())
+    except (OSError, RuntimeError):
+        return os.path.abspath(Path(prod).expanduser())
+
+
+# ---------------------------------------------------------------- the archival gate other commands call
+
+ARCHIVAL_STATES = ("approved", "local-cleanup", "archived")      # vault archive copy, relocation to the vault
+CLEANUP_STATES = ("local-cleanup",)                              # removal of local copies (vault.py reclaim)
+
+
+def production_of(path, pol):
+    """The production folder a path belongs to: the child of a policy production root that holds it, else the
+    nearest folder at or above it (below the home folder) with a .film-editor/ folder, a CLAUDE.md or a .prproj.
+    None when the path is no production's."""
+    p = Path(path).expanduser()
+    try:
+        p = p.resolve()
+    except (OSError, RuntimeError):
+        p = Path(os.path.abspath(p))
+    for r in pol.get("production_roots") or []:
+        try:
+            r = Path(r).expanduser().resolve()
+        except (OSError, RuntimeError):
+            continue
+        if p != r and p.is_relative_to(r):
+            return r / p.relative_to(r).parts[0]
+    for c in [p, *p.parents]:
+        if c == Path.home() or c == Path(c.anchor):
+            break
+        if (c / ".film-editor").is_dir() or (c / "CLAUDE.md").is_file() or \
+                (c.is_dir() and any(x.suffix == ".prproj" for x in c.iterdir() if x.is_file())):
+            return c
+    return None
+
+
+def gate(path, allowed, action, pol=None):
+    """Refuse an archival, cleanup or relocation command on a production that is protected or not in an allowed
+    state. A path that belongs to no production (a Takeout folder, scratch) passes. Returns the production's state
+    (or None). Closing a project in Premiere never changes the state: only lifecycle.py set does."""
+    pol = pol if pol is not None else S.load_policy()
+    if is_protected(path, pol):
+        raise Refused(f"{action} refused: {Path(index_key(path)).name} is a protected production (never touched)")
+    prod = production_of(path, pol)
+    if prod is None:
+        return None
+    if is_protected(prod, pol):
+        raise Refused(f"{action} refused: {prod.name} is a protected production (never touched)")
+    doc = load(prod) if prod.is_dir() else {"state": "archived"}
+    if doc["state"] not in allowed:
+        need = " or ".join(LABELS[s] for s in allowed)
+        raise Refused(f"{action} refused: {prod.name} is {LABELS[doc['state']]}"
+                      + (" (no lifecycle recorded: Active)" if doc.get("unrecorded") else "")
+                      + f"; it must be {need} (lifecycle.py set approved, with the director's approval)")
+    return doc["state"]
 
 
 # ---------------------------------------------------------------- Premiere project: deliverable sequence media
@@ -274,9 +360,12 @@ def _decode(raw):
 
 
 def sequence_media(prproj, names):
-    """{sequence name: [[path, ...] per Media object]} for the named sequences. Walks the project's object graph
+    """{sequence name: [{"paths": [absolute path, ...], "undecodable": [raw, ...]} per Media object]} for the named
+    sequences. Every sequence carrying a name counts (duplicates are all checked). Walks the project's object graph
     (ObjectRef / ObjectURef to ObjectID / ObjectUID) from each Sequence, so nested sequences, subclips and
-    multicam sources count. Over-inclusion only makes the guard stricter. Missing names are omitted."""
+    multicam sources count. Over-inclusion only makes the guard stricter. A Media object with no path field at all
+    (generated media) is left out; one whose path fields do not decode to absolute paths is reported as
+    undecodable. Missing names are omitted."""
     root = _read_prproj(prproj)
     by_id = {}
     for el in root.iter():
@@ -286,7 +375,7 @@ def sequence_media(prproj, names):
     out = {}
     for seq in (el for el in root.iter() if _local(el.tag) == "Sequence"):
         name = next((c.text.strip() for c in seq if _local(c.tag) == "Name" and c.text), None)
-        if name not in names or name in out:
+        if name not in names:
             continue
         seen, stack, media = set(), [seq], []
         while stack:
@@ -295,16 +384,17 @@ def sequence_media(prproj, names):
                 continue
             seen.add(id(el))
             if _local(el.tag) == "Media":
-                paths = [p for c in el.iter() if _local(c.tag).lower() in MEDIA_TAGS and c.text
-                         for p in [_decode(c.text)] if p]
-                if paths:
-                    media.append(list(dict.fromkeys(paths)))
+                raws = [c.text.strip() for c in el.iter() if _local(c.tag).lower() in MEDIA_TAGS and c.text and c.text.strip()]
+                if raws:
+                    decoded = [(r, _decode(r)) for r in raws]
+                    media.append({"paths": list(dict.fromkeys(d for _, d in decoded if d)),
+                                  "undecodable": [r for r, d in decoded if not d]})
             for d in el.iter():
                 for attr in ("ObjectRef", "ObjectURef"):
                     target = by_id.get(d.get(attr)) if d.get(attr) else None
                     if target is not None and id(target) not in seen:
                         stack.append(target)
-        out[name] = media
+        out.setdefault(name, []).extend(media)
     return out
 
 
@@ -344,6 +434,10 @@ def verify_vault_copy(prod, doc, vroot, archive=None, hasher=None, vault=None):
     problems = []
     rep = {"archive": archive, "deliverables": list(doc.get("deliverables") or []), "problems": problems,
            "media_checked": 0, "local_files": 0, "local_matched": 0, "local_relocated": 0, "unique_local": []}
+    if prod.is_symlink():
+        problems.append(f"{prod} is a symlink: name the production folder itself")
+        rep["ok"] = False
+        return rep
     if not archive:
         problems.append("no vault archive recorded: pass --archive VAULT_RELATIVE (the vault.py archive destination)")
         rep["ok"] = False
@@ -390,35 +484,67 @@ def verify_vault_copy(prod, doc, vroot, archive=None, hasher=None, vault=None):
             problems.append(f"deliverable sequence {name!r} not found in the vault project copy")
     cache = {}
 
-    def vault_match(path):
-        """None when the referenced file resolves on the vault with a recorded, matching size and SHA-256."""
-        p = Path(os.path.normpath(path))
-        if p.is_relative_to(source_root) and not p.is_relative_to(vroot):
-            p = data / p.relative_to(source_root)         # a reference to the original location: its archived copy
+    def on_vault(p, shown):
+        """None when vault file p is a regular file recorded in an archive manifest with matching size and SHA-256."""
+        p = Path(os.path.normpath(p))
         if not p.is_relative_to(vroot):
-            return f"{path}: outside the production and the vault"
+            return f"{shown}: outside the production and the vault"
         if p.is_symlink() or not p.is_file():
-            return f"{path}: not on the vault ({p})"
+            return f"{shown}: not on the vault ({p})"
         env, mdoc = (folder, manifest) if p.is_relative_to(data) else _envelope_of(p, vroot)
         if env is None:
-            return f"{path}: on the vault but in no archive manifest, so no recorded checksum"
+            return f"{shown}: on the vault but in no archive manifest, so no recorded checksum"
         rel = str(p.relative_to(env / "data"))
-        e = {x["path"]: x for x in mdoc["entries"]}.get(rel) if env != folder else entries.get(rel)
+        e = entries.get(rel) if env == folder else {x["path"]: x for x in mdoc["entries"]}.get(rel)
         if e is None:
-            return f"{path}: not recorded in the manifest of {env.relative_to(vroot)}"
+            return f"{shown}: not recorded in the manifest of {env.relative_to(vroot)}"
         if p.stat().st_size != e["size"]:
-            return f"{path}: size {p.stat().st_size} differs from the manifest ({e['size']})"
+            return f"{shown}: size {p.stat().st_size} differs from the manifest ({e['size']})"
         if str(p) not in cache:
             cache[str(p)] = hasher(p)
         if cache[str(p)] != e["sha256"]:
-            return f"{path}: SHA-256 differs from the manifest"
+            return f"{shown}: SHA-256 differs from the manifest"
         return None
 
-    for name, media in found.items():
-        for paths in media:
+    # relocation links (storage_relocate.py): recorded at Local cleanup, plus any still present locally
+    relocated = dict(doc.get("relocated") or {})
+    for fp in walk(prod):
+        if fp.is_symlink():
+            try:
+                target = fp.resolve(strict=True)
+            except (OSError, RuntimeError):
+                continue
+            if target.is_relative_to(vroot):
+                relocated[str(fp.relative_to(prod))] = str(target)
+    rep["relocated"] = relocated
+
+    def reference(path):
+        """None when a project reference resolves on the vault, verified."""
+        p = Path(os.path.normpath(path))
+        if p.is_relative_to(vroot):
+            return on_vault(p, path)
+        if p.is_relative_to(source_root):
+            rel = str(p.relative_to(source_root))
+            if rel in relocated:                      # the local file was relocated into another envelope
+                return on_vault(relocated[rel], path)
+            if p.is_symlink():
+                return f"{path}: a local link that does not lead to a verified vault file"
+            return on_vault(data / rel, path)         # a reference to the original location: its archived copy
+        return f"{path}: outside the production and the vault"
+
+    for name in rep["deliverables"]:
+        media = found.get(name)
+        if media is None:
+            continue
+        if not media:
+            problems.append(f"{name}: the deliverable sequence references no media with a file path; nothing could be verified")
+        for m in media:
             rep["media_checked"] += 1
-            why = [vault_match(x) for x in paths]
-            if all(why):
+            if m["undecodable"] or not m["paths"]:
+                problems.append(f"{name}: a media object has no usable absolute path ({(m['undecodable'] or ['?'])[0]})")
+                continue
+            why = [w for w in (reference(x) for x in m["paths"]) if w]
+            if why:                                   # every path of the media object (ActualMediaFilePath too)
                 problems.append(f"{name}: {why[0]}")
 
     # 2. full local <-> vault comparison: zero local files without an identical vault copy
@@ -428,15 +554,10 @@ def verify_vault_copy(prod, doc, vroot, archive=None, hasher=None, vault=None):
             continue
         rep["local_files"] += 1
         if fp.is_symlink():
-            try:
-                target = fp.resolve(strict=True)
-            except (OSError, RuntimeError):
-                rep["unique_local"].append(f"{rel} (dangling link)")
-                continue
-            if target.is_relative_to(vroot):
-                rep["local_relocated"] += 1        # storage_relocate.py moved it to the vault and left a link
+            if rel in relocated and on_vault(relocated[rel], rel) is None:
+                rep["local_relocated"] += 1           # moved to the vault, link left behind, target verified
             else:
-                rep["unique_local"].append(f"{rel} (link outside the vault)")
+                rep["unique_local"].append(f"{rel} (link without a verified vault target)")
             continue
         st = fp.stat()
         e = entries.get(rel)
@@ -492,7 +613,9 @@ def transition(prod, to, by, pol, note=None, approved_by=None, deliverables=(), 
                inspector=None, hasher=None):
     prod = Path(prod).expanduser()
     if is_protected(prod, pol):
-        raise Refused(f"{prod.name} is a protected production (storage-policy protected_productions): never touched")
+        raise Refused(f"{Path(index_key(prod)).name} is a protected production (storage-policy protected_productions): never touched")
+    if prod.is_symlink():
+        raise Refused(f"{prod} is a symlink: name the production folder itself")
     if to not in STATES:
         raise Refused(f"unknown state {to!r}; states: {', '.join(STATES)}")
     if not by or not by.strip():
@@ -512,7 +635,7 @@ def transition(prod, to, by, pol, note=None, approved_by=None, deliverables=(), 
     if archive:
         V.safe_relative(archive)
         doc["archive"] = archive
-    if to == "approved":
+    if to == "approved" and cur == "review":     # back from Local cleanup keeps the recorded approval
         if not approved_by or not approved_by.strip():
             raise Refused("Approved needs --approved-by (the director's approval, recorded)")
         if not doc.get("deliverables"):
@@ -526,6 +649,8 @@ def transition(prod, to, by, pol, note=None, approved_by=None, deliverables=(), 
         entry["evidence"] = {k: rep[k] for k in ("archive", "media_checked", "local_files", "local_matched",
                                                  "local_relocated")}
         entry["evidence"]["verified_at"] = now()
+        if rep.get("relocated"):
+            doc["relocated"] = rep["relocated"]      # survives the cleanup that removes the local links
     if to == "archived":
         left, kept = remaining_local(prod, doc)
         if left:
@@ -564,6 +689,8 @@ def archive_record(prod, doc, vault_config=None, inspector=None):
     folder = V.safe_under(vroot, doc["archive"])
     V.write_json(folder / "lifecycle.json", doc)         # beside manifest.json, outside data/: the envelope is unchanged
     left, kept = remaining_local(prod, doc)
+    if left:                                   # files appeared after the transition's check
+        raise Refused(f"Archived refused — {len(left)} local files appeared during archiving: {', '.join(left[:8])}")
     removed = []
     if kept:
         save(prod, doc)
@@ -593,7 +720,9 @@ def archive_record(prod, doc, vault_config=None, inspector=None):
 def record_exception(prod, pol, reason, approved_by, keep):
     prod = Path(prod).expanduser()
     if is_protected(prod, pol):
-        raise Refused(f"{prod.name} is a protected production: never touched")
+        raise Refused(f"{Path(index_key(prod)).name} is a protected production: never touched")
+    if prod.is_symlink():
+        raise Refused(f"{prod} is a symlink: name the production folder itself")
     if not (reason or "").strip() or not (approved_by or "").strip() or not keep:
         raise Refused("an exception needs --reason, --approved-by and at least one --keep PATH")
     doc = load(prod)
@@ -721,9 +850,9 @@ def main(argv=None):
             return 0 if not errs else 2
         prod = Path(a.project).expanduser()
         if is_protected(prod, pol):
-            raise Refused(f"{prod.name} is a protected production (storage-policy protected_productions): never touched")
+            raise Refused(f"{Path(index_key(prod)).name} is a protected production (storage-policy protected_productions): never touched")
         if a.cmd == "show":
-            doc = load(prod)
+            doc = load_any(prod)
             if a.json:
                 print(json.dumps(doc, indent=1))
             else:
@@ -761,6 +890,9 @@ def main(argv=None):
     except Refused as e:
         print(f"REFUSED: {e}")
         return 2
+    except (V.VaultError, OSError, ValueError) as e:
+        print(f"lifecycle: {e}", file=sys.stderr)
+        return 1
     return 1
 
 

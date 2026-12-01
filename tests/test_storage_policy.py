@@ -26,6 +26,7 @@ ModuleEnv(FILM_EDITOR_HOME=HOME, FILM_EDITOR_STORAGE_POLICY=None).install(global
 import storage as S  # noqa: E402
 import storage_relocate as R  # noqa: E402
 import vault as V  # noqa: E402
+import lifecycle as L  # noqa: E402
 
 GB = S.GB
 OLD = time.time() - 3600
@@ -33,6 +34,17 @@ OLD = time.time() - 3600
 
 def fake_disk(free_gb, device=1):
     return lambda path: {"total_gb": 460.0, "free_gb": free_gb, "used_gb": 460.0 - free_gb, "device": device}
+
+
+def approve(prod):
+    """Relocation acts only on Approved productions (lifecycle.gate): record that state for a fixture."""
+    doc = L.fresh(Path(prod).name)
+    for a, b in (("active", "editing"), ("editing", "review"), ("review", "approved")):
+        doc["history"].append({"at": "2026-12-01T00:00:00+00:00", "from": a, "to": b, "by": "test"})
+    doc.update(state="approved", deliverables=["Film v01"])
+    (Path(prod) / ".film-editor").mkdir(parents=True, exist_ok=True)
+    L.write_atomic(Path(prod) / L.STATE_FILE, doc)
+    return prod
 
 
 def write(path, data=b"x", age=OLD):
@@ -220,6 +232,7 @@ class Relocation(unittest.TestCase):
         self.vault.mkdir(parents=True)
         (self.prod / "CLAUDE.md").parent.mkdir(parents=True)
         (self.prod / "CLAUDE.md").write_text("# t\n")
+        approve(self.prod)
         self.pol = S.load_policy()
         self.pol["relocate"]["min_mb"] = 0
         self.big = write(self.prod / "exports" / "film v01.mp4", b"A" * 4096)
@@ -238,6 +251,31 @@ class Relocation(unittest.TestCase):
     def apply(self, planned, **kw):
         kw.setdefault("open_files", lambda paths: set())
         return R.apply(planned, self.pol, self.vaultinfo, True, **kw)
+
+    def test_relocation_refuses_productions_not_approved(self):
+        for state in ("active", "editing", "review"):
+            doc = L.fresh("Film A")
+            chain = ["active", "editing", "review"][:["active", "editing", "review"].index(state) + 1]
+            doc["history"] = [{"at": "t", "from": a, "to": b, "by": "test"} for a, b in zip(chain, chain[1:])]
+            doc["state"] = state
+            L.write_atomic(self.prod / L.STATE_FILE, doc)
+            p = self.plan()
+            self.assertEqual(p["items"], [], state)
+            self.assertIn(f"relocation refused: Film A is {L.LABELS[state]}", p["skipped"][0]["why"])
+        (self.prod / L.STATE_FILE).unlink()
+        self.assertIn("no lifecycle recorded", self.plan()["skipped"][0]["why"])
+        approve(self.prod)
+        planned = self.plan()
+        self.assertEqual(len(planned["items"]), 2)
+        doc = L.load(self.prod)                                  # reopened between plan and apply
+        doc["history"].append({"at": "t", "from": "approved", "to": "editing", "by": "test", "note": "recut"})
+        doc["state"] = "editing"
+        L.write_atomic(self.prod / L.STATE_FILE, doc)
+        r = self.apply(planned)
+        self.assertEqual((r["relocated"], r["skipped"]), (0, 2))
+        log = [json.loads(x) for x in (HOME / "storage-relocations.jsonl").read_text().splitlines()]
+        self.assertTrue(all("Film A is Editing" in x["reason"] for x in log if x.get("op") == "skip"), log)
+        self.assertTrue(self.big.is_file() and not self.big.is_symlink())
 
     def test_plan_selects_only_policy_folders_and_maps_to_the_vault(self):
         p = self.plan()
@@ -581,6 +619,7 @@ class ReviewRegressions(unittest.TestCase):
         prod = self.tmp / "Prods" / "Film B"
         (prod / "CLAUDE.md").parent.mkdir(parents=True)
         (prod / "CLAUDE.md").write_text("# t\n")
+        approve(prod)
         vault = self.tmp / "Vault"
         vault.mkdir()
         pol = S.load_policy()
