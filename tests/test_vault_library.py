@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import takeout_batch as B
 import vault_catalogue as C
 import vault as V
+_os.environ.setdefault("FILM_EDITOR_STORAGE_POLICY", str(Path(__file__).resolve().parent / "fixtures" / "storage-policy-tests.json"))  # storage gate: tests are not a low-disk production
 
 
 def make_clip(path, seconds=1, colour='testsrc2'):

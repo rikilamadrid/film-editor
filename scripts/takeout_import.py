@@ -24,6 +24,9 @@ import sys
 import tempfile
 import zipfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import storage  # noqa: E402
+
 MEDIA = {'.mp4', '.mov', '.m4v', '.mkv', '.webm', '.avi', '.mpg', '.mpeg', '.3gp', '.mts', '.m2ts', '.wmv', '.flv'}
 MAX_METADATA = 32 * 1024 * 1024
 VIDEO_ID = re.compile(r'^[A-Za-z0-9_-]{11}$')
@@ -372,6 +375,58 @@ def empty_manifest():
     return {'schema_version': 1, 'films': [], 'archives': [], 'unresolved_assets': [], 'duplicates': [], 'stats': {}}
 
 
+def import_bare(root, path, part, batch):
+    """A Takeout part that arrived as one bare media file (a part holding a single oversize file is not zipped).
+    Byte-preserving import into 00 - Source/takeout/<sha256><ext>, recorded as a verified archive entry for its part
+    number so completeness counts it; its metadata reconciles from the other parts by filename."""
+    root = Path(root).resolve()
+    path = Path(path)
+    location = safe_output(root, '.film-editor/archive/manifest.json')
+    manifest = json.loads(location.read_text()) if location.exists() else empty_manifest()
+    st = path.stat()
+    sha = digest(path)
+    if path.stat().st_size != st.st_size or path.stat().st_mtime_ns != st.st_mtime_ns:
+        raise ValueError(f'{path.name} changed while it was hashed; wait for the download to settle')
+    suffix = path.suffix.lower()
+    film = next((f for f in manifest['films'] if f['sha256'] == sha), None)
+    target = safe_output(root, f'00 - Source/takeout/{sha}{suffix}')
+    if film is None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            if digest(target) != sha:
+                raise ValueError(f'existing original differs; refusing overwrite: {target.name}')
+        else:
+            fd, temporary = tempfile.mkstemp(prefix='.import-', dir=target.parent)
+            try:
+                with os.fdopen(fd, 'wb') as out, path.open('rb') as src:
+                    shutil.copyfileobj(src, out, 1024 * 1024)
+                    out.flush()
+                    os.fsync(out.fileno())
+                if digest(temporary) != sha:
+                    raise ValueError(f'copy of {path.name} does not match its SHA-256; nothing imported')
+                os.link(temporary, target)
+                target.chmod(0o444)
+            finally:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
+        film = {'id': f'takeout-{sha[:16]}', 'sha256': sha, 'bytes': st.st_size, 'local_path': str(target.relative_to(root)),
+                'source_members': [{'archive_sha256': None, 'archive_name': None, 'bare_part': part, 'member': path.name,
+                                    'bytes': st.st_size}],
+                'production_status': 'archived', 'categories': [], 'editions': [], 'thumbnail_path': None,
+                'imported_at': now(), 'source_kind': 'takeout', 'original_filename': path.name}
+        try:
+            film.update(probe(target))
+        except (ValueError, OSError, subprocess.TimeoutExpired) as e:
+            film['probe_error'] = str(e)
+        manifest['films'].append(film)
+    entry = {'name': path.name, 'path': str(path), 'bytes': st.st_size, 'mtime_ns': st.st_mtime_ns, 'sha256': sha,
+             'integrity': 'verified', 'kind': 'bare-media', 'part': part, 'batch': batch, 'members': []}
+    manifest['archives'] = [a for a in manifest['archives'] if a.get('sha256') != sha] + [entry]
+    manifest['updated_at'] = now()
+    atomic_json(location, manifest)
+    return film, entry
+
+
 def ingest(report, root, thumbnails=False):
     root = Path(root).resolve()
     location = safe_output(root, '.film-editor/archive/manifest.json')
@@ -504,10 +559,13 @@ def main(argv=None):
     parser.add_argument('takeout', type=Path)
     parser.add_argument('--project', required=True, type=Path)
     parser.add_argument('--thumbnails', action='store_true')
+    storage.add_override(parser)
     args = parser.parse_args(argv)
     root = args.project.expanduser().resolve()
     if not root.is_dir():
         parser.error('project root must already be a directory')
+    if args.command == 'import':        # extraction: vault-first placement and the tier gate
+        storage.gate_or_exit(root, 'extract', override=args.storage_override)
     lock = None
     try:
         out = safe_output(root, '.film-editor/archive')

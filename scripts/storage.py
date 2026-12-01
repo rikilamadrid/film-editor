@@ -5,11 +5,19 @@ Standard library plus ffprobe/ffmpeg. Harness-neutral (Claude Code, Codex). No d
 it runs only when called, as part of normal film-editor steps (session start, before
 imports and renders, after export + QA, at handoff). See references/storage.md.
 
+  storage.py preflight --project ROOT [--production ROOT ...] [--minutes M] [--json]   mandatory at production start
+  storage.py gate     --job export|render|package|import|extract|download --target PATH [--need-gb N] [--override]
+  storage.py inventory --project ROOT [--project ROOT ...] [--min-mb N] [--json]
+  storage.py duplicates --project ROOT [--project ROOT ...] [--vault] [--min-mb N] [--json]
+  storage.py hygiene  [--older-than-days N] [--remove --yes]   stale browser code-sign clones, agent scratch folders
+  storage.py archive-dirs --dest VAULT_FOLDER DIR [DIR ...] --yes   stale agent scratch to the vault, verified
+  storage.py relocate-plan  --project ROOT [--project ROOT ...] [--out FILE]   vault-first placement (storage_relocate.py)
+  storage.py relocate-apply --plan FILE --yes [--limit N]
   storage.py status   --project ROOT [--need-gb N]
   storage.py estimate --project ROOT --minutes M --res 1920x1080|1080x1920 [--prores [hq|422|4444]] [--copies N]
   storage.py audit    --project ROOT [--extra PATH ...] [--json]
   storage.py verify-export MASTER EXPORT
-  storage.py plan     --project ROOT [--extra PATH ...] [--out FILE] [--json] [--no-decode]
+  storage.py plan     --project ROOT [--extra PATH ...] [--out FILE] [--json] [--no-decode] [--older-than-days N]
   storage.py apply    --plan FILE --yes
 
 Safety rules (enforced, not advisory):
@@ -22,7 +30,12 @@ Safety rules (enforced, not advisory):
   in the last 60 minutes (may be in use), harness task transcripts.
 - Symlinks are never followed or deleted.
 
-Exit codes: 0 ok, 2 critical tier or plan/apply refused, 1 usage/internal error.
+Policy: FILM_EDITOR_STORAGE_POLICY, else FILM_EDITOR_HOME/storage-policy.json, else the defaults in DEFAULT_POLICY
+(tiers healthy >= 80 GB, warning < 60, restricted < 40, critical < 25 GB free on the internal volume; disk-intensive
+jobs are refused at restricted and critical unless --override is given). Free space is read with statvfs (what the
+filesystem can allocate), never summed with du.
+
+Exit codes: 0 ok, 2 refused (tier, gate, vault identity, plan/apply), 1 usage/internal error.
 """
 import argparse
 import datetime as dt
@@ -39,8 +52,30 @@ import unicodedata
 from pathlib import Path
 
 GB = 1024 ** 3
-BASE_TIERS = {"healthy": 100, "warning": 75, "housekeeping": 50, "critical": 25}  # GB of free space
-REFERENCE_DISK_GB = 500  # tiers scale down linearly on disks smaller than this
+DEFAULT_POLICY = {
+    "tiers_gb": {"healthy": 80, "warning": 60, "restricted": 40, "critical": 25},   # free GB on the internal volume
+    "refuse_at": ["restricted", "critical"],          # tiers at which disk-intensive jobs are refused
+    "external_min_free_gb": 25,                       # an external target must keep this much after the job
+    "estimate_multipliers": {"intermediates": 1.0, "graphics": 0.5, "exports": 0.3},   # x source media bytes
+    "production_roots": [],                           # folders whose subfolders are productions (duplicates, hygiene)
+    "protected_productions": [],                      # production folder names relocation never touches
+    "vault_destinations": {},                         # production folder name -> vault-relative destination
+    "vault_default_destination": "Productions/{production}",
+    "relocate": {
+        "min_mb": 20, "recent_minutes": 15,
+        "select": ["exports/", "editing/experiments/", ".film-editor/experiments/", ".film-editor/renders/",
+                   ".film-editor/art/", "editing/handoff/approved/", "proxies/", "transcodes/"],
+        # originals (sources, Takeout ZIPs and their byte-identical media) never move unless the director adds
+        # their folder to `select` AND to `originals_allowed`; see references/storage.md
+        "originals_allowed": [],
+        "never": ["/.film-editor/staging/", "/Adobe Premiere Pro Auto-Save/", "/Adobe Premiere Pro Video Previews/",
+                  "/Adobe Premiere Pro Audio Previews/"],
+    },
+    "paths": {"media_cache": None, "scratch": None, "staging": None},   # where policy wants them (prefixes)
+    "intermediate_max_age_days": 14,
+    "hygiene_age_days": 1,
+}
+DISK_JOBS = {"export", "render", "package", "import", "extract", "download"}
 IN_USE_SECONDS = 3600
 QA_CACHE_BUDGET_GB = 0.2  # keep at most ~200 MB of frames/sheets per project
 SUPERSEDED_KEEP = 2       # keep at most this many superseded exports per film (newest)
@@ -54,21 +89,54 @@ CACHE_PARTS = {"frames", "sheet", "sheets", "contact", "contacts", "proof", "__p
 
 
 # ---------------------------------------------------------------- disk + tiers
+def home_dir():
+    return Path(os.environ.get("FILM_EDITOR_HOME", Path.home() / ".film-editor")).expanduser()
+
+
+def policy_path():
+    env = os.environ.get("FILM_EDITOR_STORAGE_POLICY")
+    return Path(env).expanduser() if env else home_dir() / "storage-policy.json"
+
+
+def load_policy(path=None):
+    """The storage policy: DEFAULT_POLICY with the policy file's keys merged one level deep. An unreadable policy
+    file is an error, never silently the defaults."""
+    pol = json.loads(json.dumps(DEFAULT_POLICY))
+    f = Path(path) if path else policy_path()
+    if f.is_file():
+        try:
+            user = json.loads(f.read_text())
+        except ValueError as e:
+            raise SystemExit(f"storage policy {f} is not valid JSON: {e}")
+        for k, v in user.items():
+            if isinstance(v, dict) and isinstance(pol.get(k), dict):
+                pol[k].update(v)
+            else:
+                pol[k] = v
+    t = pol["tiers_gb"]
+    if not (t["healthy"] >= t["warning"] >= t["restricted"] >= t["critical"] >= 0):
+        raise SystemExit(f"storage policy tiers must satisfy healthy >= warning >= restricted >= critical >= 0: {t}")
+    return pol
+
+
 def disk(path):
-    u = shutil.disk_usage(path)
-    return {"total_gb": u.total / GB, "free_gb": u.free / GB, "used_gb": (u.total - u.free) / GB}
+    """Free space as the filesystem reports it (statvfs: blocks available to this user x fragment size). This is
+    what a write can allocate; summing file sizes with du is not (clones and shared extents)."""
+    st = os.statvfs(path)
+    total, free = st.f_blocks * st.f_frsize, st.f_bavail * st.f_frsize
+    return {"total_gb": total / GB, "free_gb": free / GB, "used_gb": (total - st.f_bfree * st.f_frsize) / GB,
+            "device": os.stat(path).st_dev}
 
 
-def tiers(total_gb):
-    f = min(1.0, total_gb / REFERENCE_DISK_GB)
-    return {k: round(v * f, 1) for k, v in BASE_TIERS.items()}
+def tiers(total_gb=None, policy=None):
+    return dict((policy or load_policy())["tiers_gb"])
 
 
 def tier_of(free_gb, t):
     if free_gb < t["critical"]:
         return "critical"
-    if free_gb < t["housekeeping"]:
-        return "housekeeping"
+    if free_gb < t["restricted"]:
+        return "restricted"
     if free_gb < t["warning"]:
         return "warning"
     if free_gb < t["healthy"]:
@@ -76,12 +144,94 @@ def tier_of(free_gb, t):
     return "healthy"
 
 
+def internal_volume():
+    """The internal (system) volume: the one holding the user's home folder."""
+    return Path.home()
+
+
+def is_internal(path, internal=None):
+    p = Path(path)
+    while not p.exists():
+        p = p.parent
+    return os.stat(p).st_dev == os.stat(internal or internal_volume()).st_dev
+
+
+class StorageRefused(Exception):
+    pass
+
+
+def gate(target, job, need_gb=0.0, override=False, policy=None, internal=None, quiet=False):
+    """Refuse a disk-intensive job (export, render, package, import, extract, download) that would write to a
+    volume in a refused tier, or leave it below critical. Returns the measurement; raises StorageRefused.
+    `override` (the director's explicit word) lets the job run and says so."""
+    if job not in DISK_JOBS:
+        raise ValueError(f"unknown job {job!r}; one of {sorted(DISK_JOBS)}")
+    pol = policy or load_policy()
+    p = Path(target).expanduser()
+    while not p.exists():
+        p = p.parent
+    d = disk(p)
+    internal_target = is_internal(p, internal)
+    t = pol["tiers_gb"]
+    tier = tier_of(d["free_gb"], t) if internal_target else "external"
+    after = d["free_gb"] - (need_gb or 0)
+    why = None
+    if internal_target and tier in pol["refuse_at"]:
+        why = (f"the internal volume is {tier.upper()} ({d['free_gb']:.1f} GB free; {tier} < "
+               f"{t[tier]} GB): no {job} until space is recovered")
+    elif internal_target and need_gb and after < t["critical"]:
+        why = f"{job} needs {need_gb:.1f} GB and would leave {after:.1f} GB, below critical ({t['critical']} GB)"
+    elif not internal_target and need_gb and after < pol["external_min_free_gb"]:
+        why = (f"{job} needs {need_gb:.1f} GB on {p} and would leave {after:.1f} GB, below the external minimum "
+               f"({pol['external_min_free_gb']} GB)")
+    res = {"job": job, "target": str(p), "internal": internal_target, "tier": tier, "free_gb": round(d["free_gb"], 1),
+           "need_gb": need_gb or 0, "refused": bool(why), "why": why, "override": bool(why and override)}
+    if why and not override:
+        raise StorageRefused(f"storage: REFUSED — {why}. Recover space (`storage.py relocate-plan`, `plan`, "
+                             "`hygiene`), or pass --storage-override if the director explicitly says to run it anyway.")
+    if why and not quiet:
+        print(f"storage: OVERRIDE — {why}; running because the override was given", file=sys.stderr)
+    return res
+
+
+VAULT_FIRST_JOBS = {"extract", "download"}        # never onto the internal SSD while a vault is registered
+
+
+def vault_first(target, job, override=False, internal=None):
+    """Takeout downloads and archive extraction go to the vault: with a Film Vault registered, an internal target
+    is refused (override: the director's explicit word)."""
+    if job not in VAULT_FIRST_JOBS or not (home_dir() / "vault.json").is_file() or not is_internal(target, internal):
+        return None
+    why = (f"{job} onto the internal volume while a Film Vault is registered: stage it on the vault instead "
+           "(e.g. takeout_batch.py --vault-envelope), or pass --storage-override if the director says so")
+    if not override:
+        raise StorageRefused(f"storage: REFUSED — {why}")
+    print(f"storage: OVERRIDE — {why}", file=sys.stderr)
+    return why
+
+
+def gate_or_exit(target, job, need_gb=0.0, override=False):
+    """For entry points: the tier gate (and vault-first placement for extraction and downloads); a refusal is
+    printed and exits 2."""
+    try:
+        vault_first(target, job, override)
+        return gate(target, job, need_gb, override)
+    except StorageRefused as e:
+        print(str(e), file=sys.stderr)
+        sys.exit(2)
+
+
+def add_override(parser):
+    parser.add_argument("--storage-override", action="store_true",
+                        help="run although the storage gate refuses (only on the director's explicit word)")
+
+
 ACTIONS = {
     "healthy": "no action needed",
     "ok": "fine for normal work; run post-export housekeeping as usual",
-    "warning": "keep renders lean (proxies, no duplicate full-resolution copies); run `plan` after the next export",
-    "housekeeping": "run `storage.py plan` now and apply the safe entries after verifying exports",
-    "critical": "do NOT start large renders, exports or imports; run `plan`, apply safe entries, and tell the director if still critical",
+    "warning": "keep renders lean (proxies, no duplicate full-resolution copies); plan relocation to the vault",
+    "restricted": "disk-intensive jobs are refused; relocate to the vault (`relocate-plan`) and run `plan` now",
+    "critical": "disk-intensive jobs are refused; relocate and clean up now, and tell the director",
 }
 
 
@@ -91,15 +241,14 @@ def cmd_status(a):
     t = tiers(d["total_gb"])
     tr = tier_of(d["free_gb"], t)
     print(f"volume      : {d['free_gb']:.1f} GB free of {d['total_gb']:.0f} GB ({100 * d['used_gb'] / d['total_gb']:.0f}% used)")
-    print(f"tiers (GB)  : healthy ≥{t['healthy']} · warning <{t['warning']} · housekeeping <{t['housekeeping']} · critical <{t['critical']}"
-          + ("  (scaled to disk size)" if d["total_gb"] < REFERENCE_DISK_GB else ""))
+    print(f"tiers (GB)  : healthy ≥{t['healthy']} · warning <{t['warning']} · restricted <{t['restricted']} · critical <{t['critical']}")
     print(f"storage tier: {tr.upper()} — {ACTIONS[tr]}")
-    rc = 2 if tr == "critical" else 0
+    rc = 2 if tr in load_policy()["refuse_at"] else 0
     if a.need_gb:
         after = d["free_gb"] - a.need_gb
         ok = after >= t["critical"]
         print(f"render gate : need {a.need_gb:.1f} GB → {after:.1f} GB left → {'OK' if ok else 'REFUSE (would end below critical)'}")
-        rc = 0 if ok else 2
+        rc = max(rc, 0 if ok else 2)
     return rc
 
 
@@ -177,6 +326,47 @@ PATH_RE = re.compile(r"(/(?:Users|Volumes|private|tmp)/[^<>\"\r\n]+?\.[A-Za-z0-9
 
 def norm(p):
     return unicodedata.normalize("NFC", os.path.normpath(str(p)))
+
+
+def prproj_refs(pj):
+    """Absolute media paths one .prproj references (gzip or plain XML), entity-decoded, in file order."""
+    try:
+        raw = Path(pj).read_bytes()
+        try:
+            raw = gzip.decompress(raw)
+        except OSError:
+            pass
+        text = raw.decode("utf-8", "replace")
+    except OSError:
+        return []
+    out = []
+    for m in PATH_RE.finditer(text):
+        out.append(m.group(1).replace("&apos;", "'").replace("&quot;", '"').replace("&lt;", "<")
+                   .replace("&gt;", ">").replace("&amp;", "&"))
+    return list(dict.fromkeys(out))
+
+
+def is_backup_project(pj, root):
+    rel = os.path.relpath(pj, root).lower()
+    return any(k in rel for k in ("auto-save", "autosave", "backup", "backups", "/old/", "superseded"))
+
+
+def missing_references(root):
+    """Per main .prproj: referenced media that is not on disk, kept apart from backups and auto-saves. Offline
+    references can be deliberate (files cleaned on purpose), so this is a report, never an error. A relocated
+    file whose vault is not mounted is reported as such."""
+    main, backups = [], {"projects": 0, "missing": 0}
+    for pj in prproj_files(root):
+        refs = prproj_refs(pj)
+        missing = [r for r in refs if not os.path.exists(r)]
+        if is_backup_project(pj, root):
+            backups["projects"] += 1
+            backups["missing"] += len(missing)
+            continue
+        main.append({"prproj": os.path.relpath(pj, root), "references": len(refs), "missing": len(missing),
+                     "relocated_unmounted": sum(1 for r in missing if os.path.islink(r)),
+                     "examples": [os.path.basename(r) for r in missing[:5]]})
+    return {"main": main, "backups_and_autosaves": backups}
 
 
 def referenced_paths(root):
@@ -441,9 +631,39 @@ def make_plan(root, extra, decode=True):
             "kept": kept[:200], "kept_count": len(kept), "unsafe": unsafe, "disk": disk(root)}
 
 
+def only_older(plan, days, now=None):
+    """Keep only plan entries untouched for `days` (the periodic cleanup of reproducible intermediates)."""
+    now = now or time.time()
+    keep = []
+    for e in plan["entries"]:
+        try:
+            age = (now - Path(e["path"]).stat().st_mtime) / 86400
+        except OSError:
+            continue
+        if age >= days:
+            keep.append(dict(e, age_days=round(age, 1)))
+    totals = {}
+    for e in keep:
+        totals[e["class"]] = totals.get(e["class"], 0) + e["bytes"]
+    return dict(plan, entries=keep, totals_gb={k: round(v / GB, 3) for k, v in totals.items()},
+                total_gb=round(sum(e["bytes"] for e in keep) / GB, 3), older_than_days=days)
+
+
+def cmd_relocate_plan(a):
+    import storage_relocate as R
+    return R.cmd_plan(a)
+
+
+def cmd_relocate_apply(a):
+    import storage_relocate as R
+    return R.cmd_apply(a)
+
+
 def cmd_plan(a):
     root = project_root(a.project)
     plan = make_plan(root, a.extra, decode=not a.no_decode)
+    if a.older_than_days is not None:
+        plan = only_older(plan, a.older_than_days)
     out = Path(a.out) if a.out else root / ".film-editor" / f"housekeeping-plan-{dt.date.today():%Y%m%d}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(plan, indent=1))
@@ -504,6 +724,538 @@ def cmd_apply(a):
     return 0
 
 
+# ---------------------------------------------------------------- production-start checks
+def allocated(st):
+    return st.st_blocks * 512
+
+
+def source_bytes(root):
+    """Allocated bytes of the production's source media (permanent-source folders), symlinks not followed."""
+    total = 0
+    for top in Path(root).iterdir() if Path(root).is_dir() else []:
+        if top.is_dir() and not top.is_symlink() and (SOURCE_DIR_RE.match(top.name) or top.name in config(Path(root))["permanent_dirs"]):
+            for fp, st, dup in walk_files([top]):
+                if not dup and fp.suffix.lower() in MEDIA_EXT:
+                    total += allocated(st)
+    return total
+
+
+def production_estimate(root, pol, minutes=None, res="1920x1080"):
+    """Storage the production still needs: source media x the policy's multipliers (intermediates, graphics,
+    exports), plus a delivery estimate when the film length is known. A planning number, not a measurement."""
+    src = source_bytes(root) / GB
+    m = pol["estimate_multipliers"]
+    parts = {k: round(src * float(v), 2) for k, v in m.items()}
+    if minutes:
+        parts["exports"] = round(max(parts.get("exports", 0), estimate_gb(minutes, res, "h264", 2)), 2)
+    return {"source_gb": round(src, 2), "parts_gb": parts, "total_gb": round(sum(parts.values()), 2)}
+
+
+def vault_check(config_path=None, inspector=None):
+    """{'state': 'connected'|'not-registered'|'refused', ...}: the registered Film Vault must be mounted and its
+    volume UUID and marker must match FILM_EDITOR_HOME/vault.json (vault.py's own identity check)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import vault as V
+    cfg = Path(config_path) if config_path else home_dir() / "vault.json"
+    if not cfg.is_file():
+        return {"state": "not-registered", "config": str(cfg)}
+    try:
+        root, c = V.Vault(cfg, inspector=inspector).connected()
+    except V.VaultError as e:
+        msg = str(e).lower()
+        swapped = any(k in msg for k in ("swapped", "identity", "marker", "reformatted", "device changed"))
+        state = "disconnected" if ("disconnected" in msg or "not present" in msg) and not swapped else "refused"
+        return {"state": state, "config": str(cfg), "why": str(e)}
+    d = disk(root)
+    return {"state": "connected", "root": str(root), "volume_uuid": c.get("volume_uuid"),
+            "free_gb": round(d["free_gb"], 1), "total_gb": round(d["total_gb"], 1)}
+
+
+PREMIERE_PATH_TAGS = re.compile(r"<((?:[A-Za-z]*)(?:Capture|Preview|AutoSave|Scratch)[A-Za-z]*(?:Location|Path|Folder)\d*)>"
+                                r"([^<]+)</\1>")
+MEDIA_CACHE_DEFAULTS = ["Library/Application Support/Adobe/Common/Media Cache Files",
+                        "Library/Application Support/Adobe/Common/Media Cache",
+                        "Library/Caches/Adobe/Common/Media Cache Files"]
+
+
+def prproj_text(pj):
+    raw = Path(pj).read_bytes()
+    try:
+        raw = gzip.decompress(raw)
+    except OSError:
+        pass
+    return raw.decode("utf-8", "replace")
+
+
+def scratch_settings(root):
+    """Scratch-disk and preview locations recorded in the project's .prproj files (read-only)."""
+    out = []
+    for pj in prproj_files(root):
+        if "auto-save" in str(pj).lower():
+            continue
+        try:
+            text = prproj_text(pj)
+        except OSError:
+            continue
+        for tag, val in PREMIERE_PATH_TAGS.findall(text):
+            out.append({"prproj": pj.name, "setting": tag, "value": val.strip()})
+    return out
+
+
+def dir_allocated(path, max_files=50000):
+    """Allocated bytes of a folder, or None when it holds more than `max_files` files (too slow to sum here)."""
+    total = 0
+    for n, (_, st, dup) in enumerate(walk_files([path]) if Path(path).is_dir() else []):
+        if n >= max_files:
+            return None
+        total += 0 if dup else allocated(st)
+    return total
+
+
+def paths_check(root, pol, home=None):
+    """Are scratch, cache and staging where the policy wants them? Read-only: set_scratch_disks is denied, so
+    this reports and instructs; the director changes Premiere's settings."""
+    home = Path(home or Path.home())
+    want = pol.get("paths") or {}
+    findings = []
+    for key in ("media_cache", "scratch", "staging"):
+        if not want.get(key):
+            findings.append({"path": key, "state": "not-configured",
+                             "say": f"set paths.{key} in {policy_path()} (a folder on the vault or another external volume)"})
+    caches = [home / c for c in MEDIA_CACHE_DEFAULTS if (home / c).is_dir()]
+    for c in caches:
+        size = dir_allocated(c)
+        size = None if size is None else size / GB
+        bad = bool(want.get("media_cache")) and not str(c).startswith(str(want["media_cache"]))
+        findings.append({"path": "media_cache", "state": "internal-default" if bad or not want.get("media_cache") else "ok",
+                         "location": str(c), "allocated_gb": None if size is None else round(size, 2),
+                         "say": ("Premiere > Settings > Media Cache: move the cache to "
+                                 f"{want['media_cache']} and turn on automatic deletion") if bad else None})
+    for st in scratch_settings(root):
+        v = st["value"]
+        expected = want.get("scratch")
+        same_as_project = v.lower().startswith("same as project") or v in ("0", "")
+        bad = bool(expected) and (same_as_project or not v.startswith(str(expected)))
+        findings.append({"path": "scratch", "setting": st["setting"], "value": v, "prproj": st["prproj"],
+                         "state": "differs-from-policy" if bad else "ok",
+                         "say": (f"Premiere > File > Project Settings > Scratch Disks: set {st['setting']} to {expected} "
+                                 "(set_scratch_disks is denied to agents: the director changes it)") if bad else None})
+    return findings
+
+
+def productions(roots, production_roots=()):
+    """Production folders: every given root, plus the subfolders of the policy's production_roots."""
+    out = []
+    expanded = [Path(x).expanduser() / n for x in production_roots if Path(x).expanduser().is_dir()
+                for n in sorted(os.listdir(Path(x).expanduser())) if not n.startswith(".")]
+    for r in list(roots) + expanded:
+        r = Path(r).expanduser()
+        if r.is_dir() and r not in out:
+            out.append(r.resolve())
+    return out
+
+
+def find_duplicates(roots, min_bytes=100 * 1024 * 1024, vault_root=None, hasher=None):
+    """Large duplicates: group regular files by size first, then by SHA-256 only within same-size groups. Hard
+    links and APFS clones of one inode count once. Returns groups of >= 2 paths, largest waste first."""
+    hasher = hasher or sha256_file
+    by_size, seen = {}, set()
+    for fp, st, dup in walk_files([Path(r) for r in roots]):
+        if dup or st.st_size < min_bytes or (st.st_dev, st.st_ino) in seen:
+            continue
+        seen.add((st.st_dev, st.st_ino))
+        by_size.setdefault(st.st_size, []).append(fp)
+    if vault_root and by_size:      # the vault only matters where a production file has the same size: vault-only pairs are skipped
+        for fp, st, dup in walk_files([Path(vault_root)]):
+            if not dup and st.st_size in by_size and (st.st_dev, st.st_ino) not in seen:
+                seen.add((st.st_dev, st.st_ino))
+                by_size[st.st_size].append(fp)
+    groups = []
+    for size, files in by_size.items():
+        if len(files) < 2:
+            continue
+        by_hash = {}
+        for f in files:
+            try:
+                by_hash.setdefault(hasher(f), []).append(f)
+            except OSError:
+                continue
+        for h, same in by_hash.items():
+            if len(same) > 1:
+                on_vault = [str(f) for f in same if vault_root and str(f).startswith(str(vault_root) + os.sep)]
+                groups.append({"sha256": h, "size": size, "paths": [str(f) for f in same], "on_vault": on_vault,
+                               "waste_gb": round(size * (len(same) - 1) / GB, 6)})
+    return sorted(groups, key=lambda g: -g["waste_gb"])
+
+
+def sha256_file(path, bs=8 << 20):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for b in iter(lambda: fh.read(bs), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def preflight(root, pol, extra_productions=(), minutes=None, res="1920x1080", vault_config=None, inspector=None,
+              dup_min_mb=100, home=None):
+    internal = disk(internal_volume())
+    t = pol["tiers_gb"]
+    tier = tier_of(internal["free_gb"], t)
+    project_disk = disk(root)
+    v = vault_check(vault_config, inspector)
+    est = production_estimate(root, pol, minutes, res)
+    vroot = Path(v["root"]) if v["state"] == "connected" else None
+    roots = productions([root, *extra_productions], pol.get("production_roots") or [])
+    dups = find_duplicates(roots, dup_min_mb * 1024 * 1024, vroot)
+    paths = paths_check(root, pol, home)
+    offline = missing_references(root)
+    blockers, notes = [], []
+    for m in offline["main"]:
+        if m["missing"]:
+            notes.append(f"{m['prproj']}: {m['missing']} of {m['references']} references offline"
+                         + (f" ({m['relocated_unmounted']} relocated to an unmounted vault)" if m["relocated_unmounted"] else "")
+                         + " — fine when those files were cleaned deliberately; relink only what the edit still needs")
+    if tier in pol["refuse_at"]:
+        blockers.append(f"internal volume {tier.upper()}: {internal['free_gb']:.1f} GB free — renders, exports, graphics "
+                        "packages, imports and archive extraction are refused until space is recovered")
+    elif tier == "warning":
+        notes.append(f"internal volume WARNING ({internal['free_gb']:.1f} GB free): plan relocation to the vault")
+    if v["state"] == "refused":            # mounted but not the registered volume: swapped or reformatted
+        blockers.append(f"Film Vault: {v['why']}")
+    elif v["state"] == "disconnected":
+        notes.append(f"Film Vault not connected ({v['why']}): connect it before relocation, extraction or downloads")
+    elif v["state"] == "not-registered":
+        notes.append("no Film Vault registered (vault.py register): vault-first placement is unavailable")
+    target_free = v["free_gb"] if vroot else (internal["free_gb"] - t["critical"])
+    if est["total_gb"] > target_free:
+        notes.append(f"estimated need {est['total_gb']:.1f} GB exceeds what {'the vault' if vroot else 'the internal volume above critical'} "
+                     f"can take ({target_free:.1f} GB)")
+    for g in dups[:20]:
+        notes.append(f"duplicate {g['waste_gb']:.2f} GB recoverable: " + " = ".join(g["paths"][:3]))
+    for f in paths:
+        if f.get("say"):
+            notes.append(f["say"])
+    return {"internal": {"free_gb": round(internal["free_gb"], 1), "total_gb": round(internal["total_gb"], 1), "tier": tier},
+            "project_volume": {"free_gb": round(project_disk["free_gb"], 1),
+                               "internal": project_disk["device"] == internal["device"]},
+            "tiers_gb": t, "vault": v, "estimate": est, "duplicates": dups, "paths": paths, "offline_references": offline,
+            "blockers": blockers, "notes": notes, "ready": not blockers}
+
+
+def cmd_preflight(a):
+    root = project_root(a.project)
+    pol = load_policy()
+    r = preflight(root, pol, a.production, a.minutes, a.res, a.vault_config, dup_min_mb=a.dup_min_mb)
+    if a.json:
+        print(json.dumps(r, indent=1))
+        return 0 if r["ready"] else 2
+    i, t = r["internal"], r["tiers_gb"]
+    print(f"internal    : {i['free_gb']:.1f} GB free of {i['total_gb']:.0f} GB (statvfs) — {i['tier'].upper()} "
+          f"(healthy ≥{t['healthy']} · warning <{t['warning']} · restricted <{t['restricted']} · critical <{t['critical']})")
+    print(f"project vol : {r['project_volume']['free_gb']:.1f} GB free ({'internal' if r['project_volume']['internal'] else 'external'})")
+    v = r["vault"]
+    print("vault       : " + {"connected": lambda: f"connected, UUID {v['volume_uuid']} matches, {v['free_gb']:.1f} GB free",
+                              "not-registered": lambda: "not registered",
+                              "disconnected": lambda: f"not connected — {v['why']}",
+                              "refused": lambda: f"REFUSED — {v['why']}"}[v["state"]]())
+    e = r["estimate"]
+    print(f"estimate    : sources {e['source_gb']:.1f} GB → still needed ~{e['total_gb']:.1f} GB "
+          + " · ".join(f"{k} {x:.1f}" for k, x in e["parts_gb"].items()))
+    print(f"duplicates  : {len(r['duplicates'])} groups, {sum(g['waste_gb'] for g in r['duplicates']):.2f} GB recoverable")
+    o = r["offline_references"]
+    for m in o["main"]:
+        print(f"references  : {m['prproj']} — {m['missing']} of {m['references']} offline")
+    if o["backups_and_autosaves"]["projects"]:
+        b = o["backups_and_autosaves"]
+        print(f"references  : backups and auto-saves — {b['projects']} projects, {b['missing']} offline (not checked further)")
+    for f in r["paths"]:
+        print(f"paths       : {f['path']} {f['state']}" + (f" — {f.get('location') or f.get('value')}" if f.get("location") or f.get("value") else ""))
+    for n in r["notes"]:
+        print(f"NOTE: {n}")
+    for b in r["blockers"]:
+        print(f"BLOCKED: {b}")
+    print("storage     : " + ("READY" if r["ready"] else "RESTRICTED — no disk-intensive jobs (see BLOCKED)"))
+    return 0 if r["ready"] else 2
+
+
+def cmd_gate(a):
+    try:
+        r = gate(a.target, a.job, a.need_gb or 0, a.override)
+    except StorageRefused as e:
+        print(str(e))
+        return 2
+    print(f"storage: {'OVERRIDE' if r['override'] else 'OK'} — {a.job} to {r['target']} "
+          f"({'internal ' + r['tier'] if r['internal'] else 'external'}, {r['free_gb']:.1f} GB free)")
+    return 0
+
+
+# ---------------------------------------------------------------- periodic hygiene
+INVENTORY_KINDS = [
+    ("takeout", re.compile(r"(^|/)(takeout)(/|$)", re.I)),
+    ("source", re.compile(r"^\d+\s*-\s*(footage|photo|photograph|photography|music|audio|source)", re.I)),
+    ("export", re.compile(r"^exports(/|$)")),
+    ("experiment", re.compile(r"(^|/)experiments?(/|$)", re.I)),
+    ("graphics-package", re.compile(r"(^|/)(handoff/approved|art|graphics|packages?)(/|$)", re.I)),
+    ("proxy-transcode", re.compile(r"(^|/)(proxies|proxy|transcodes?)(/|$)", re.I)),
+    ("intermediate-render", re.compile(r"(^|/)(renders?|tmp|qa|stills|plates)(/|$)", re.I)),
+    ("premiere", re.compile(r"(^|/)Adobe Premiere Pro ", re.I)),
+]
+
+
+def kind_of(rel):
+    for k, rx in INVENTORY_KINDS:
+        if rx.search(rel):
+            return k
+    return "other"
+
+
+def inventory(roots, min_bytes):
+    out = {"productions": [], "total_gb": 0.0, "relocated_links": 0}
+    for r in roots:
+        kinds, big, links = {}, [], 0
+        for dp, dn, fn in os.walk(r, followlinks=False):
+            for f in fn:
+                fp = Path(dp, f)
+                try:
+                    st = fp.lstat()
+                except OSError:
+                    continue
+                if fp.is_symlink():
+                    links += 1
+                    continue
+                rel = os.path.relpath(fp, r)
+                k = kind_of(rel)
+                kinds[k] = kinds.get(k, 0) + allocated(st)
+                if st.st_size >= min_bytes:
+                    big.append({"path": rel, "kind": k, "allocated_gb": round(allocated(st) / GB, 3),
+                                "age_days": round((time.time() - st.st_mtime) / 86400, 1)})
+        tot = sum(kinds.values()) / GB
+        out["productions"].append({"production": str(r), "allocated_gb": round(tot, 2), "relocated_links": links,
+                                   "by_kind_gb": {k: round(v / GB, 2) for k, v in sorted(kinds.items(), key=lambda x: -x[1])},
+                                   "largest": sorted(big, key=lambda b: -b["allocated_gb"])[:25]})
+        out["total_gb"] += tot
+        out["relocated_links"] += links
+    out["total_gb"] = round(out["total_gb"], 2)
+    return out
+
+
+def cmd_inventory(a):
+    pol = load_policy()
+    roots = productions(a.project or [], [] if a.project else pol["production_roots"])
+    inv = inventory(roots, a.min_mb * 1024 * 1024)
+    if a.json:
+        print(json.dumps(inv, indent=1))
+        return 0
+    for pr in inv["productions"]:
+        print(f"{pr['allocated_gb']:8.2f} GB  {pr['production']}  ({pr['relocated_links']} relocated links)")
+        for k, v in pr["by_kind_gb"].items():
+            if v >= 0.01:
+                print(f"           {v:8.2f} GB  {k}")
+    print(f"{inv['total_gb']:8.2f} GB  total allocated")
+    return 0
+
+
+def cmd_duplicates(a):
+    pol = load_policy()
+    v = vault_check() if a.vault else {"state": "skipped"}
+    if a.vault and v["state"] != "connected":
+        print(f"vault       : {v['state']}" + (f" — {v.get('why')}" if v.get("why") else ""))
+        return 2
+    groups = find_duplicates(productions(a.project), a.min_mb * 1024 * 1024, Path(v["root"]) if a.vault else None)
+    if a.json:
+        print(json.dumps(groups, indent=1))
+        return 0
+    for g in groups:
+        print(f"{g['waste_gb']:8.3f} GB  {g['sha256'][:12]}  " + "  =  ".join(g["paths"]))
+    print(f"{len(groups)} groups, {sum(g['waste_gb'] for g in groups):.2f} GB recoverable (nothing removed)")
+    return 0
+
+
+CHROME_CLONE_GLOB = "/private/var/folders/*/*/X/com.google.Chrome.code_sign_clone"
+
+
+def open_paths(paths):
+    """Open paths among `paths`, as lsof names them. A folder is searched recursively (`lsof +D`: asking lsof about
+    a folder alone reports only the folder itself, not the files open inside it). Each path is also returned in
+    its realpath form. None when lsof cannot be run (fail closed)."""
+    files = [str(p) for p in paths if not Path(p).is_dir()]
+    dirs = [str(p) for p in paths if Path(p).is_dir()]
+    out = set()
+    try:
+        cmds = ([["lsof", "-Fn", "--", *files]] if files else []) + [["lsof", "-Fn", "+D", d] for d in dirs]
+        for cmd in cmds:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            if r.returncode not in (0, 1):            # 1: nothing open
+                return None
+            out |= {l[1:] for l in r.stdout.splitlines() if l.startswith("n")}
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out | {os.path.realpath(x) for x in out}
+
+
+def open_inside(busy, folder):
+    f, r = str(folder), os.path.realpath(folder)
+    return any(b in (f, r) or b.startswith(f + os.sep) or b.startswith(r + os.sep) for b in busy)
+
+
+def process_running(name):
+    try:
+        r = subprocess.run(["pgrep", "-x", name], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.returncode == 0
+
+
+def hygiene_candidates(age_days, clone_glob=CHROME_CLONE_GLOB, scratch_glob="/private/tmp/claude-*/*",
+                       now=None, chrome_running=None):
+    """Stale browser code-sign clones and agent scratch folders older than `age_days` (newest file inside)."""
+    import glob
+    now = now or time.time()
+    out = []
+    for kind, pattern in (("chrome-code-sign-clone", clone_glob + "/*"), ("agent-scratch", scratch_glob)):
+        for d in sorted(glob.glob(pattern)):
+            p = Path(d)
+            if not p.is_dir() or p.is_symlink():
+                continue
+            newest, alloc, apparent = 0.0, 0, 0
+            if kind == "chrome-code-sign-clone":
+                # a clone is a copy-on-write copy of the browser app: walking it is slow and its sizes mislead
+                # (they count shared extents); its age is the folder's own
+                newest, alloc, apparent = p.stat().st_mtime, None, None
+            else:
+                for fp, st, dup in walk_files([p]):
+                    newest = max(newest, st.st_mtime)
+                    apparent += st.st_size
+                    alloc += 0 if dup else allocated(st)
+            newest = newest or p.stat().st_mtime
+            age = (now - newest) / 86400
+            if age >= age_days:
+                out.append({"kind": kind, "path": str(p), "age_days": round(age, 1),
+                            "apparent_gb": None if apparent is None else round(apparent / GB, 3),
+                            "allocated_gb": None if alloc is None else round(alloc / GB, 3)})
+    if chrome_running is None:
+        chrome_running = process_running("Google Chrome")
+    for c in out:
+        if c["kind"] == "chrome-code-sign-clone" and chrome_running is not False:
+            c["blocked"] = "Chrome is running (or cannot be checked): clones may be in use"
+    return out
+
+
+def archive_dirs(dirs, dest_root, recent_hours=12, open_files=None, hasher=None, now=None, base=None):
+    """Archive whole folders (stale agent scratch) to `dest_root` on the vault: refuse a folder with an open file
+    or a write in the last `recent_hours`; copy every file, compare SHA-256 per file, stop on a mismatch; remove
+    the local folder only when every file verified. Symlinks are recreated, never followed."""
+    hasher = hasher or sha256_file
+    now = now or time.time()
+    results = []
+    for d in dirs:
+        d = Path(d).resolve()
+        files = [fp for fp, st, dup in walk_files([d])]
+        links = [Path(dp, f) for dp, dn, fn in os.walk(d) for f in fn + dn if Path(dp, f).is_symlink()]
+        busy = (open_files or open_paths)([d])
+        if busy is None:
+            results.append({"dir": str(d), "state": "refused", "why": "open files cannot be checked"})
+            continue
+        if open_inside(busy, d):
+            results.append({"dir": str(d), "state": "skipped", "why": "open files"})
+            continue
+        if any(now - os.lstat(f).st_mtime < recent_hours * 3600 for f in files):
+            results.append({"dir": str(d), "state": "skipped", "why": f"writes in the last {recent_hours:g} h"})
+            continue
+        special = [Path(dp, f) for dp, dn, fn in os.walk(d) for f in fn
+                   if not Path(dp, f).is_symlink() and not Path(dp, f).is_file()]
+        if special:
+            results.append({"dir": str(d), "state": "skipped", "why": f"{len(special)} special files (sockets, fifos)"})
+            continue
+        dst = Path(dest_root) / os.path.relpath(d, base or d.parent)
+        if os.path.lexists(dst):
+            results.append({"dir": str(d), "state": "skipped", "why": f"{dst} already exists on the vault"})
+            continue
+        n = b = 0
+        try:
+            for f in files:
+                t = dst / os.path.relpath(f, d)
+                t.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, t)
+                if hasher(f) != hasher(t):
+                    raise StorageRefused(f"SHA-256 mismatch archiving {f}: stopped, {d} untouched")
+                n += 1
+                b += f.stat().st_size
+        except (StorageRefused, OSError) as e:
+            shutil.rmtree(dst, ignore_errors=True)            # this run's partial copy; the local folder is intact
+            raise e if isinstance(e, StorageRefused) else StorageRefused(f"copy of {d} failed ({e}): stopped, untouched")
+        for l in links:
+            t = dst / os.path.relpath(l, d)
+            t.parent.mkdir(parents=True, exist_ok=True)
+            if not os.path.lexists(t):
+                os.symlink(os.readlink(l), t)
+        shutil.rmtree(d)
+        rec = {"at": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "op": "archived-dir",
+               "src": str(d), "dest": str(dst), "files": n, "bytes": b}
+        with (home_dir() / "storage-relocations.jsonl").open("a") as fh:
+            fh.write(json.dumps(rec) + "\n")
+        results.append({"dir": str(d), "state": "archived", "dest": str(dst), "files": n, "bytes": b})
+    return results
+
+
+def cmd_archive_dirs(a):
+    if not a.yes:
+        print("refused: archiving removes the local folders after verification; pass --yes")
+        return 2
+    v = vault_check()
+    if v["state"] != "connected":
+        print(f"vault       : {v['state']}" + (f" — {v.get('why')}" if v.get("why") else ""))
+        return 2
+    if Path(a.dest).is_absolute() or ".." in Path(a.dest).parts:
+        print("refused: --dest is a folder relative to the vault root")
+        return 2
+    dest = Path(v["root"]) / a.dest
+    before = disk(internal_volume())["free_gb"]
+    try:
+        res = archive_dirs(a.dirs, dest)
+    except StorageRefused as e:
+        print(f"archive     : STOPPED — {e}")
+        return 2
+    for r in res:
+        print(f"{r['state']:<9} {r['dir']}" + (f" -> {r['dest']} ({r['files']} files)" if r["state"] == "archived" else f" ({r['why']})"))
+    print(f"internal free space: {before:.2f} -> {disk(internal_volume())['free_gb']:.2f} GB (statvfs)")
+    return 0
+
+
+def cmd_hygiene(a):
+    pol = load_policy()
+    cands = hygiene_candidates(a.older_than_days if a.older_than_days is not None else pol["hygiene_age_days"])
+    busy = open_paths([c["path"] for c in cands]) if cands and a.remove else set()   # +D per folder: only to remove
+    removed = 0
+    before = disk(internal_volume())["free_gb"]
+    for c in cands:
+        if busy is None:
+            c["blocked"] = c.get("blocked") or "open files cannot be checked (lsof unavailable)"
+        elif open_inside(busy, c["path"]):
+            c["blocked"] = "a process holds files open inside it"
+        size = ("   shared (copy-on-write)          " if c["apparent_gb"] is None else
+                f"{c['apparent_gb']:8.2f} GB apparent {c['allocated_gb']:8.2f} GB allocated")
+        print(f"{c['kind']:<24}{size}  {c['age_days']:6.1f} d  {c['path']}"
+              + (f"  [kept: {c['blocked']}]" if c.get("blocked") else ""))
+        if a.remove and a.yes and not c.get("blocked"):
+            shutil.rmtree(c["path"])
+            removed += 1
+    clones = sum(1 for c in cands if c["kind"] == "chrome-code-sign-clone")
+    alloc = sum(c["allocated_gb"] or 0 for c in cands)
+    print(f"{len(cands)} stale folders ({clones} browser code-sign clones, mostly copy-on-write: they inflate du "
+          f"but cost little; agent scratch {alloc:.2f} GB allocated). Free space comes from statvfs.")
+    if a.remove and not a.yes:
+        print("nothing removed: pass --remove --yes")
+    elif a.remove:
+        print(f"removed {removed}; internal free space {before:.2f} -> {disk(internal_volume())['free_gb']:.2f} GB "
+              "(statvfs: what was really freed, unlike du)")
+    if any(c["kind"] == "agent-scratch" for c in cands):
+        print("agent scratch worth keeping: `storage.py archive-dirs --dest <vault folder> DIR ... --yes` "
+              "(per-file SHA-256, refuses open folders and writes in the last 12 h)")
+    return 0
+
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -516,11 +1268,38 @@ def main():
         s.add_argument("--json", action="store_true")
         if name == "plan":
             s.add_argument("--out"); s.add_argument("--no-decode", action="store_true")
+            s.add_argument("--older-than-days", type=float,
+                           help="only reproducible intermediates, renders and caches older than N days")
     s = sub.add_parser("verify-export"); s.add_argument("master"); s.add_argument("export")
+    s = sub.add_parser("preflight", help="mandatory at production start")
+    s.add_argument("--project", required=True); s.add_argument("--production", action="append", default=[],
+                                                               help="another production to include in the duplicate scan")
+    s.add_argument("--minutes", type=float); s.add_argument("--res", default="1920x1080")
+    s.add_argument("--vault-config", help="default FILM_EDITOR_HOME/vault.json")
+    s.add_argument("--dup-min-mb", type=float, default=100); s.add_argument("--json", action="store_true")
+    s = sub.add_parser("gate", help="refuse a disk-intensive job at a refused tier")
+    s.add_argument("--job", required=True, choices=sorted(DISK_JOBS)); s.add_argument("--target", required=True)
+    s.add_argument("--need-gb", type=float); s.add_argument("--override", action="store_true")
+    s = sub.add_parser("inventory"); s.add_argument("--project", action="append")
+    s.add_argument("--min-mb", type=float, default=200); s.add_argument("--json", action="store_true")
+    s = sub.add_parser("duplicates"); s.add_argument("--project", action="append", required=True)
+    s.add_argument("--vault", action="store_true"); s.add_argument("--min-mb", type=float, default=100)
+    s.add_argument("--json", action="store_true")
+    s = sub.add_parser("hygiene"); s.add_argument("--older-than-days", type=float)
+    s.add_argument("--remove", action="store_true"); s.add_argument("--yes", action="store_true")
+    s = sub.add_parser("archive-dirs", help="archive stale agent scratch folders to the vault, verified")
+    s.add_argument("dirs", nargs="+"); s.add_argument("--dest", required=True, help="vault-relative folder")
+    s.add_argument("--yes", action="store_true")
+    s = sub.add_parser("relocate-plan"); s.add_argument("--project", action="append", required=True)
+    s.add_argument("--out"); s.add_argument("--vault-config")
+    s = sub.add_parser("relocate-apply"); s.add_argument("--plan", required=True); s.add_argument("--yes", action="store_true")
+    s.add_argument("--limit", type=int, default=0); s.add_argument("--vault-config")
     s = sub.add_parser("apply"); s.add_argument("--plan", required=True); s.add_argument("--yes", action="store_true")
     a = p.parse_args()
     fn = {"status": cmd_status, "estimate": cmd_estimate, "audit": cmd_audit, "plan": cmd_plan,
-          "verify-export": cmd_verify, "apply": cmd_apply}[a.cmd]
+          "verify-export": cmd_verify, "apply": cmd_apply, "preflight": cmd_preflight, "gate": cmd_gate,
+          "inventory": cmd_inventory, "duplicates": cmd_duplicates, "hygiene": cmd_hygiene,
+          "relocate-plan": cmd_relocate_plan, "archive-dirs": cmd_archive_dirs, "relocate-apply": cmd_relocate_apply}[a.cmd]
     sys.exit(fn(a))
 
 

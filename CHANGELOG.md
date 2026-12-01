@@ -10,6 +10,28 @@ All notable changes to Film Editor, by Lamadrid Labs. The format follows [Keep a
 
 Nothing yet.
 
+## 1.6.0 — 2026-12-01
+
+Permanent storage management: every production starts with a storage preflight, disk-intensive jobs are refused when the internal SSD is low, and bulky material moves to the Film Vault through a verified, logged relocation.
+
+### Added
+- **`storage.py preflight`** (mandatory at production start; step 4 of `session.py startup`): internal and external free space from `statvfs` (never `du`), the Film Vault mounted with its registered volume UUID and marker, the production's estimated needs (source media × configurable multipliers), large duplicates across productions and against the vault (size first, then SHA-256; one inode counted once), and the scratch, cache and staging locations against the policy, including the Premiere media cache and the `.prproj` scratch-disk settings (read-only: `set_scratch_disks` stays denied; the report tells the director what to change).
+- **Storage policy** `FILM_EDITOR_HOME/storage-policy.json` (or `FILM_EDITOR_STORAGE_POLICY`): tiers healthy ≥ 80 GB, warning < 60, restricted < 40, critical < 25, refused tiers, external minimum, estimate multipliers, production roots, protected productions, vault destinations, relocation folders, expected paths.
+- **Storage gate** (`storage.gate`, `storage.py gate --job ... --target ...`): at the restricted and critical tiers, exports (`native_finish.py`), renders (`remaster.py preview|build|mezzanine`), imports (`native_build.py` with packages or stills, `yt_acquire.py import`), downloads (`yt_acquire.py fetch`) and archive extraction (`takeout_import.py import`, `takeout_batch.py import --project`) are refused before they write, with the recovery steps; `--storage-override` on the director's explicit word. Graphics-package generators outside the skill can call `storage.py gate --job package` (none in the skill does yet).
+- **Vault-first placement**: with a vault registered, archive extraction and downloads onto the internal volume are refused (stage on the vault).
+- **`storage.py relocate-plan` / `relocate-apply`** (`scripts/storage_relocate.py`): policy-selected exports, experiments, graphics packages, renders, proxies and transcodes move to the vault; originals only when the director lists them in `relocate.originals_allowed`. It skips anything a `.prproj` of any production references, open files (`lsof`; unknown means nothing moves), files modified in the last 15 minutes and protected productions, re-checks every plan entry against the policy and the vault at apply, and recovers interrupted runs. Copy via `.partial` with fsync (`F_FULLFSYNC` on macOS; a failed copy removes the partial and stops), SHA-256 on both sides (a mismatch removes the fresh copy and stops), original renamed aside, symlink created and verified (else rolled back), only then unlinked. JSONL log in `FILM_EDITOR_HOME/storage-relocations.jsonl`.
+- **Periodic hygiene**: `storage.py inventory` (allocated bytes per production and kind, largest files, relocated links), `storage.py plan --older-than-days N` (unreferenced reproducible intermediates older than N days), `storage.py hygiene` (stale browser code-sign clones and agent scratch folders; report only, `--remove --yes` to remove those not in use).
+- Preflight reports **offline references** per main project, apart from backups and auto-saves, as notes (cleaned-on-purpose files are legitimate); relocated files behind an unmounted vault are named.
+- **`storage.py archive-dirs`**: stale agent scratch folders archived to the vault with a per-file SHA-256 check; refuses open folders and writes in the last 12 h. Hygiene removals report `statvfs` free space before and after.
+- **Takeout bare-media parts**: a part holding one oversize file arrives as a bare media file; `takeout_batch.py` identifies it by its download URL's `i=` index (part = i + 1, from the macOS where-from metadata or `--bare-part FILE=N`), imports it byte for byte as that part (`takeout_import.import_bare`) and no longer reports it missing. **`takeout_batch.py tidy INBOX [--apply]`**: `name (1).zip` copies removed only after a full SHA-256 match, `.crdownload`/`.part` partials only after a byte-prefix match with the completed file, never while open.
+- `tests/test_storage_policy.py`: tier thresholds and refusals (pure and through real entry points), `.prproj` reference and scratch-setting parsing, relocation safety (SHA mismatch stops, rollback, open, recent, referenced and protected files skipped, unknown open files refuse), duplicate detection, the vault UUID check, hygiene and the older-than plan, offline-reference reporting, scratch archiving, Takeout bare parts and tidy proofs.
+
+### Changed
+- Storage tiers are now absolute and configurable (healthy 80 / warning 60 / restricted 40 / critical 25 GB) instead of 100/75/50/25 scaled by disk size; `housekeeping` is renamed `restricted`. `storage.py status` exits 2 at a refused tier.
+- Free space is read with `statvfs`.
+- `session.py startup` adds a storage step; editing stays allowed at a restricted tier, disk-intensive jobs do not.
+- Tests that run gated scripts use `tests/fixtures/storage-policy-tests.json`, so a low disk on the test machine does not refuse them.
+
 ## 1.5.0 — 2026-11-30
 
 The production startup becomes one mandatory command, the native builder gains the techniques validated in a concert production, and the unified orchestration model (one orchestrator, the sole Premiere operator) is written into the skill.

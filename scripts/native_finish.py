@@ -33,6 +33,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import premiere_client as prc  # noqa: E402
+import storage  # noqa: E402
 from native_build import BuildError, check_lease, check_open_project  # noqa: E402
 
 
@@ -111,6 +112,7 @@ def main(argv=None):
     ap.add_argument("--save", action="store_true", help="save_project at the end (ask the director first)")
     ap.add_argument("--timeout", type=float, default=1800.0, help="seconds per call (exports block)")
     ap.add_argument("--assume-lease", action="store_true", help=argparse.SUPPRESS)   # tests against a fake server only
+    storage.add_override(ap)
     a = ap.parse_args(argv)
     out = Path(a.out)
     try:
@@ -121,6 +123,7 @@ def main(argv=None):
         clash = [str(p) for p in [out, *(round_path(out, n) for n in range(1, a.rounds + 1))] if p.exists()]
         if clash:
             raise BuildError(f"would overwrite {', '.join(clash)}: exports are never overwritten; bump the version")
+        storage.gate_or_exit(out.parent, "export", override=a.storage_override)
         out.parent.mkdir(parents=True, exist_ok=True)
         if not a.assume_lease:
             check_lease(a.project)

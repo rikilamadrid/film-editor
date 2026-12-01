@@ -15,6 +15,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
+_os.environ.setdefault("FILM_EDITOR_STORAGE_POLICY", str(Path(__file__).resolve().parent / "fixtures" / "storage-policy-tests.json"))  # storage gate: tests are not a low-disk production
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('takeout_import', ROOT / 'scripts/takeout_import.py')

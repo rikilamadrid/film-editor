@@ -25,6 +25,7 @@ import threading
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+os.environ.setdefault("FILM_EDITOR_STORAGE_POLICY", str(Path(__file__).resolve().parent / "fixtures" / "storage-policy-tests.json"))  # storage gate: tests are not a low-disk production
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"

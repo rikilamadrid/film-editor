@@ -53,6 +53,14 @@ that pass integrity inspection; compare source stat before/after processing. Rec
 parts, retain ambiguous findings, and keep the library incomplete until all expected numbered parts are imported.
 No scheduler or background download monitor is implied; rerun on demand.
 
+A part that holds one oversize file can arrive as a **bare media file** instead of a ZIP. It is identified by its
+download URL's `i=` index (part = i + 1; macOS keeps the URL in the file's where-from metadata, or pass
+`--bare-part FILE=N`), imported byte for byte as that part, and never reported as missing. `takeout_batch.py tidy
+INBOX` reports browser leftovers with their proof: a `name (1).zip` copy equal to `name.zip` by full SHA-256, and a
+`.crdownload`/`.part` partial that is a byte prefix of its completed file; `--apply` removes only proven leftovers
+that no process holds open. Never extract Takeout onto the internal SSD while a vault is registered (the storage
+gate refuses it; see `storage.md`).
+
 ## Relink, reclaim, journal
 
 - After `restore`, `relink COPY.prproj --from OLD --to NEW --output NEW_COPY.prproj` writes a new project with rewritten

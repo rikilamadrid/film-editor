@@ -753,9 +753,9 @@ def cmd_status(a):
         _t = _st.tiers(_d["total_gb"])
         _tier = _st.tier_of(_d["free_gb"], _t)
         print(f"storage     : {_tier} — {_d['free_gb']:.1f} GB free of {_d['total_gb']:.0f} GB ({_st.ACTIONS[_tier]})")
-        if _tier in ("housekeeping", "critical"):
-            notes.append(f"storage tier {_tier}: run `storage.py plan --project <root>` (references/storage.md)"
-                         + ("; start no large renders, exports or imports" if _tier == "critical" else ""))
+        if _tier in ("restricted", "critical"):
+            notes.append(f"storage tier {_tier}: disk-intensive jobs are refused; run `storage.py preflight` and "
+                         "`storage.py relocate-plan --project <root>` (references/storage.md)")
     except Exception as _e:
         print(f"storage     : unavailable ({_e.__class__.__name__})")
     for n in notes:
@@ -1360,7 +1360,22 @@ def cmd_startup(a):
     if problems:
         print("startup     : NOT READY — this session is not the only Premiere operator; mutate nothing")
         return 2
-    print(f"startup     : READY — sole Premiere operator for {project.name} ({name}); "
+    print("-- 4. storage (storage.py preflight)")
+    storage_line = "storage unchecked"
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import storage as st
+        r = st.preflight(project, st.load_policy())
+        i, v = r["internal"], r["vault"]
+        print(f"internal    : {i['free_gb']:.1f} GB free — {i['tier'].upper()}")
+        print(f"vault       : {v['state']}" + (f" — {v['why']}" if v.get("why") else ""))
+        for b in r["blockers"]:
+            print(f"STORAGE: {b}")
+        storage_line = ("storage READY" if r["ready"] else
+                        "storage RESTRICTED: renders, exports, packages, imports and extraction are refused")
+    except (Exception, SystemExit) as e:          # storage never blocks editing; it gates disk-intensive jobs itself
+        print(f"storage     : unavailable ({e})")
+    print(f"startup     : READY — sole Premiere operator for {project.name} ({name}); {storage_line}; "
           "run `check --premiere` before each batch of mutations")
     return 0
 

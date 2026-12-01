@@ -29,6 +29,14 @@ journal, and incremental multi-part Takeout ingestion into vault envelopes. See 
 Next for it: a schema-2 library page across all collections with a local mirror, a live Premiere reopen check of
 relinked projects, and a non-hard-link publication fallback for drives without hard links.
 
+## Released in 1.6.0
+
+Storage management: the mandatory storage preflight, configurable tiers with a gate on every disk-intensive entry
+point, vault-first placement and verified relocation, inventory and hygiene reports.
+
+Next for it: a live relocation of a finished production from the skill's copy, and a vault-side cleanup of
+relocated intermediates once their productions are archived.
+
 ## Released in 1.5.0
 
 The mandatory production startup (`session.py startup`: active project named, deny-list refusal, exclusive Premiere

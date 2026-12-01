@@ -44,6 +44,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import yt_common as C  # noqa: E402
+import storage  # noqa: E402
 
 MODES = ("faithful", "creative", "directors-cut")
 STRUCTURAL = {"remove", "trim", "reorder", "retime", "reframe", "music", "title", "transition", "insert"}
@@ -1202,7 +1203,11 @@ def main(argv=None):
     s = sub.add_parser("build"); s.add_argument("plan"); s.add_argument("out"); s.add_argument("--proj", required=True)
     s.add_argument("--premiere-project")
     s = sub.add_parser("mezzanine"); s.add_argument("source"); s.add_argument("out")
+    for name in ("preview", "build", "mezzanine"):
+        storage.add_override(sub.choices[name])
     a = ap.parse_args(argv)
+    if a.cmd in ("preview", "build", "mezzanine"):
+        storage.gate_or_exit(Path(a.out).expanduser().parent, "render", override=a.storage_override)
     try:
         return {"assess": cmd_assess, "plan": cmd_plan, "validate": cmd_validate, "preview": cmd_preview,
                 "build": cmd_build, "mezzanine": cmd_mezzanine}[a.cmd](a)
