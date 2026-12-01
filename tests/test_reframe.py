@@ -202,6 +202,15 @@ class Continuity(unittest.TestCase):
         gap = next(a for a in r["advisories"] if a["kind"] == "no-anchor")
         self.assertEqual((gap["t0"], gap["t1"]), (14.0, 40.0))
 
+    def test_trailing_stretch_ends_at_the_timeline_end_not_infinity(self):
+        short = C.advise({"video": [self.item(0, 30, "band"), self.item(30, 32, "selfie")]})
+        self.assertEqual([a for a in short["advisories"] if a["kind"] == "no-anchor"], [])
+        long = C.advise({"video": [self.item(0, 30, "band"), self.item(30, 55, "selfie")]})
+        gap = next(a for a in long["advisories"] if a["kind"] == "no-anchor")
+        self.assertEqual((gap["t0"], gap["t1"]), (30.0, 55.0))
+        json.dumps(short, allow_nan=False)
+        json.dumps(long, allow_nan=False)
+
     def test_labels_file_and_unlabelled_time(self):
         plan = {"video": [self.item(0, 30, src="cam.mov", s_in=100)]}
         labels = {"clips": {"cam.mov": [{"src_in": 100, "src_out": 110, "label": "stage"},
@@ -217,6 +226,9 @@ class Continuity(unittest.TestCase):
             run = lambda *a: subprocess.run([sys.executable, str(SKILL / "scripts" / "continuity.py"), str(p), *a],
                                             capture_output=True, text=True)
             self.assertEqual(run().returncode, 0)
+            p.write_text(json.dumps({"video": [self.item(0, 30, "band"), self.item(30, 32, "selfie")]}))
+            self.assertEqual(run("--strict").returncode, 0)             # no phantom trailing gap
+            p.write_text(json.dumps({"video": [self.item(0, 30, "reaction")]}))
             r = run("--strict")
             self.assertEqual(r.returncode, 2)
             self.assertIn("ADVICE", run().stdout)

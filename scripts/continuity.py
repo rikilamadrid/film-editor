@@ -68,7 +68,8 @@ def advise(plan, labels=None, max_gap=20.0, max_reaction=8.0):
     adv = []
     # 1. stretches with neither performer nor audience
     gap_start = None
-    for t0, t1, lab, _ in tl + [(float("inf"), float("inf"), "performer", None)]:
+    end = max((t1 for _, t1, _, _ in tl), default=0.0)     # the timeline's end closes a trailing stretch
+    for t0, t1, lab, _ in tl + [(end, end, "performer", None)]:
         if lab in ANCHORS:
             if gap_start is not None and t0 - gap_start > max_gap:
                 adv.append({"kind": "no-anchor", "t0": round(gap_start, 3), "t1": round(t0, 3),
