@@ -29,6 +29,15 @@ journal, and incremental multi-part Takeout ingestion into vault envelopes. See 
 Next for it: a schema-2 library page across all collections with a local mirror, a live Premiere reopen check of
 relinked projects, and a non-hard-link publication fallback for drives without hard links.
 
+## Released in 1.7.0
+
+The production lifecycle (Active → Editing → Review → Approved → Local cleanup → Archived) with vault-verified guards,
+cleanup exceptions, protected productions and a startup note for finished productions still on local storage; the
+whole test suite passing in one process.
+
+Next for it: a reclaim plan generated from the lifecycle guard's comparison, so Local cleanup proposes exactly the
+files it verified.
+
 ## Released in 1.6.0
 
 Storage management: the mandatory storage preflight, configurable tiers with a gate on every disk-intensive entry

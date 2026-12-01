@@ -29,7 +29,6 @@ import urllib.parse
 from pathlib import Path
 
 SCHEMA = 1
-HOME = Path(os.environ.get("FILM_EDITOR_HOME", Path.home() / ".film-editor"))
 VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 PLAYLIST_ID_RE = re.compile(r"^(?:PL|UU|LL|FL|OL|RD|UL|PU|EL|CL|SP|TL)[A-Za-z0-9_-]{8,64}$")
 CHANNEL_ID_RE = re.compile(r"^UC[A-Za-z0-9_-]{22}$")
@@ -362,8 +361,13 @@ def log_event(folder, event, **fields):
 
 # ---------------------------------------------------------------- archives
 
+def home():
+    """FILM_EDITOR_HOME, read at call time (never captured at import, so tests and callers can set it)."""
+    return Path(os.environ.get("FILM_EDITOR_HOME", Path.home() / ".film-editor"))
+
+
 def archives_root():
-    return HOME / "archives" / "youtube"
+    return home() / "archives" / "youtube"
 
 
 def archive_dir(arg=None, name=None):

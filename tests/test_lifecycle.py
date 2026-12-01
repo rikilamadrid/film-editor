@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+"""Production lifecycle: schema, guarded transitions, vault verification, cleanup, protected productions and the
+preflight report. Synthetic productions, a synthetic vault volume; no real disks, no Premiere.
+
+    python3 tests/test_lifecycle.py
+"""
+import gzip
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+SKILL = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SKILL / "scripts"))
+sys.path.insert(0, str(SKILL / "tests"))
+from fe_testkit import ModuleEnv  # noqa: E402
+import lifecycle as L  # noqa: E402
+import storage as S  # noqa: E402
+import vault as V  # noqa: E402
+
+ENV = ModuleEnv.temp_home(prefix="fe-lifecycle-home-", FILM_EDITOR_STORAGE_POLICY=None)
+ENV.install(globals())
+HOME = Path(ENV["FILM_EDITOR_HOME"])
+
+
+def prproj(path, sequences):
+    """A gzip Premiere-like project: Sequence -> track group -> track -> track item -> subclip -> clip -> source ->
+    Media, linked by ObjectRef/ObjectURef as Premiere links them. sequences: {name: [media path, ...]}."""
+    parts, n = ['<?xml version="1.0" encoding="UTF-8"?>', '<PremiereData Version="3">'], [0]
+
+    def oid():
+        n[0] += 1
+        return str(n[0])
+    for name, media in sequences.items():
+        tg, tr = oid(), f"track-{oid()}"
+        parts.append(f'<Sequence ObjectUID="seq-{oid()}"><Node Version="1"/><Name>{name}</Name>'
+                     f'<TrackGroups><TrackGroup><Second ObjectRef="{tg}"/></TrackGroup></TrackGroups></Sequence>')
+        items = []
+        for m in media:
+            ti, sc, cl, so, mu = oid(), oid(), oid(), oid(), f"media-{oid()}"
+            items.append(f'<TrackItem ObjectRef="{ti}"/>')
+            parts.append(f'<VideoClipTrackItem ObjectID="{ti}"><ClipTrackItem><SubClip ObjectRef="{sc}"/></ClipTrackItem></VideoClipTrackItem>')
+            parts.append(f'<SubClip ObjectID="{sc}"><Clip ObjectRef="{cl}"/></SubClip>')
+            parts.append(f'<VideoClip ObjectID="{cl}"><Clip><Source ObjectRef="{so}"/></Clip></VideoClip>')
+            parts.append(f'<VideoMediaSource ObjectID="{so}"><MediaSource><Media ObjectURef="{mu}"/></MediaSource></VideoMediaSource>')
+            parts.append(f'<Media ObjectUID="{mu}"><FilePath>{m}</FilePath><ActualMediaFilePath>{m}</ActualMediaFilePath></Media>')
+        parts.append(f'<VideoTrackGroup ObjectID="{tg}"><TrackGroup><Tracks><Track Index="0" ObjectURef="{tr}"/></Tracks></TrackGroup></VideoTrackGroup>')
+        parts.append(f'<VideoClipTrack ObjectUID="{tr}"><ClipTrack><ClipItems><TrackItems>{"".join(items)}</TrackItems></ClipItems></ClipTrack></VideoClipTrack>')
+    parts.append("</PremiereData>")
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_bytes(gzip.compress("\n".join(parts).encode()))
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="fe-lifecycle-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        p = mock.patch.object(V.os.path, "ismount", return_value=True)
+        p.start()
+        self.addCleanup(p.stop)
+        idx = HOME / L.INDEX_FILE
+        idx.unlink(missing_ok=True)
+        self.addCleanup(idx.unlink, missing_ok=True)
+        self.volume = self.tmp / "volume"
+        self.volume.mkdir()
+        self.identity = {"mount_point": str(self.volume), "volume_uuid": "synthetic-volume"}
+        self.inspector = lambda path: dict(self.identity)
+        self.vcfg = self.tmp / "config" / "vault.json"
+        self.vault = V.Vault(self.vcfg, inspector=self.inspector)
+        self.vault.register(self.volume)
+        self.roots = self.tmp / "Home Videos"
+        self.prod = self.roots / "Synthetic Trip"
+        (self.prod / "01 - Footage").mkdir(parents=True)
+        (self.prod / "01 - Footage" / "a.mp4").write_bytes(b"synthetic clip a" * 100)
+        (self.prod / "01 - Footage" / "b.mp4").write_bytes(b"synthetic clip b" * 100)
+        (self.prod / "music").mkdir()
+        (self.prod / "music" / "song.wav").write_bytes(b"synthetic song" * 50)
+        (self.prod / "exports").mkdir()
+        (self.prod / "exports" / "film.mp4").write_bytes(b"synthetic export")
+        prproj(self.prod / "Synthetic Trip.prproj", {
+            "Film Master": [self.prod / "01 - Footage" / "a.mp4", self.prod / "music" / "song.wav"],
+            "Old Draft": [self.prod / "01 - Footage" / "gone.mp4"]})
+        self.pol = {**S.load_policy(), "production_roots": [str(self.roots)], "protected_productions": []}
+
+    def set(self, to, **kw):
+        kw.setdefault("by", "test agent")
+        return L.transition(self.prod, to, pol=self.pol, vault_config=self.vcfg, inspector=self.inspector, **kw)
+
+    def to_approved(self, deliverables=("Film Master",)):
+        self.set("editing")
+        self.set("review")
+        return self.set("approved", approved_by="director", deliverables=deliverables)
+
+    def archive(self, rel="Productions/Synthetic Trip"):
+        return self.vault.archive(self.prod, rel)
+
+    def clear_local(self, keep_state=True):
+        """What vault.py reclaim-apply does with the director's approval: local copies go (here: deleted)."""
+        for child in list(self.prod.iterdir()):
+            if child.name == ".film-editor" and keep_state:
+                for c in child.iterdir():
+                    if c.name != "lifecycle.json":
+                        shutil.rmtree(c) if c.is_dir() else c.unlink()
+                continue
+            shutil.rmtree(child) if child.is_dir() and not child.is_symlink() else child.unlink()
+
+
+class Schema(unittest.TestCase):
+    def test_valid_and_invalid_documents(self):
+        doc = L.fresh("P")
+        self.assertEqual(L.validate(doc), [])
+        doc["history"] = [{"at": "t", "from": "active", "to": "editing", "by": "x"}]
+        self.assertEqual(L.validate(doc), ["state differs from the last history entry"])
+        doc["state"] = "editing"
+        self.assertEqual(L.validate(doc), [])
+        bad = dict(doc, state="finished")
+        self.assertTrue(any("state must be" in e for e in L.validate(bad)))
+        skip = dict(doc, history=[{"at": "t", "from": "active", "to": "approved", "by": "x"}], state="approved")
+        self.assertTrue(any("not an allowed transition" in e for e in L.validate(skip)))
+        self.assertTrue(L.validate({"schema": 1}))
+        ex = dict(doc, cleanup_exception={"reason": "", "approved_by": "d", "at": "t", "keep": ["x"]})
+        self.assertTrue(any("cleanup_exception" in e for e in L.validate(ex)))
+        self.assertTrue(any("archive" in e for e in L.validate(dict(doc, archive="../escape"))))
+
+    def test_invalid_state_file_is_refused_not_reset(self):
+        with tempfile.TemporaryDirectory() as t:
+            (Path(t) / ".film-editor").mkdir()
+            (Path(t) / L.STATE_FILE).write_text('{"schema": 1, "state": "archived"}')
+            with self.assertRaises(L.Refused):
+                L.load(t)
+            (Path(t) / L.STATE_FILE).write_text("{nope")
+            with self.assertRaises(L.Refused):
+                L.load(t)
+
+    def test_cli_validate_exit_codes(self):
+        with tempfile.TemporaryDirectory() as t:
+            good, bad = Path(t) / "good.json", Path(t) / "bad.json"
+            good.write_text(json.dumps(L.fresh("P")))
+            bad.write_text(json.dumps({**L.fresh("P"), "state": "done"}))
+            run = lambda f: subprocess.run([sys.executable, str(SKILL / "scripts" / "lifecycle.py"), "validate", str(f)],
+                                           capture_output=True, text=True, env={**os.environ, "FILM_EDITOR_HOME": t})
+            self.assertEqual(run(good).returncode, 0)
+            r = run(bad)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("INVALID", r.stdout)
+
+
+class Transitions(Base):
+    def test_unrecorded_production_is_active_and_skipping_is_refused(self):
+        self.assertEqual(L.load(self.prod)["state"], "active")
+        with self.assertRaisesRegex(L.Refused, "Active -> Approved is not allowed; from Active: Editing"):
+            self.set("approved", approved_by="director", deliverables=["Film Master"])
+        self.set("editing")
+        doc, _ = self.set("review", note="cut ready for notes")
+        self.assertEqual(doc["state"], "review")
+        self.assertEqual([h["to"] for h in doc["history"]], ["editing", "review"])
+        self.assertEqual(L.validate(json.loads((self.prod / L.STATE_FILE).read_text())), [])
+        self.assertEqual(L.load_index()["productions"][str(self.prod)]["state"], "review")
+
+    def test_approval_needs_the_director_and_deliverables(self):
+        self.set("editing")
+        self.set("review")
+        with self.assertRaisesRegex(L.Refused, "approved-by"):
+            self.set("approved", deliverables=["Film Master"])
+        with self.assertRaisesRegex(L.Refused, "deliverable"):
+            self.set("approved", approved_by="director")
+        doc, _ = self.set("approved", approved_by="director", deliverables=["Film Master", "Film Master"])
+        self.assertEqual(doc["deliverables"], ["Film Master"])
+        self.assertEqual(doc["history"][-1]["approved_by"], "director")
+        with self.assertRaisesRegex(L.Refused, "--note"):
+            self.set("editing")
+        self.assertEqual(self.set("editing", note="director wants a new ending")[0]["state"], "editing")
+
+    def test_by_is_required(self):
+        with self.assertRaisesRegex(L.Refused, "--by"):
+            L.transition(self.prod, "editing", " ", self.pol)
+
+
+class VaultGuard(Base):
+    def test_local_cleanup_needs_a_registered_connected_vault_and_an_archive(self):
+        self.to_approved()
+        with self.assertRaisesRegex(L.Refused, "no vault archive recorded"):
+            self.set("local-cleanup")
+        with self.assertRaisesRegex(L.Refused, "no valid manifest"):
+            self.set("local-cleanup", archive="Productions/Missing")
+        self.archive()
+        self.identity["volume_uuid"] = "another-disk"
+        with self.assertRaisesRegex(L.Refused, "Film Vault not usable"):
+            self.set("local-cleanup", archive="Productions/Synthetic Trip")
+        self.identity["volume_uuid"] = "synthetic-volume"
+        self.assertEqual(L.load(self.prod)["state"], "approved")
+
+    def test_verified_copy_allows_local_cleanup_with_evidence(self):
+        self.to_approved()
+        self.archive()
+        doc, _ = self.set("local-cleanup", archive="Productions/Synthetic Trip")
+        ev = doc["history"][-1]["evidence"]
+        self.assertEqual(ev["media_checked"], 2)             # Film Master only: Old Draft's missing clip is not a deliverable
+        self.assertEqual(ev["local_files"], ev["local_matched"])
+        side = self.volume / "Productions" / "Synthetic Trip" / "lifecycle.json"
+        self.assertEqual(json.loads(side.read_text())["state"], "local-cleanup")
+        self.assertEqual(self.vault.verify("Productions/Synthetic Trip")["status"], "verified")   # envelope unchanged
+
+    def test_a_unique_local_file_refuses(self):
+        self.to_approved()
+        self.archive()
+        (self.prod / "editing").mkdir()
+        (self.prod / "editing" / "notes.md").write_text("written after the archive")
+        (self.prod / "exports" / "film.mp4").write_bytes(b"re-exported, different")
+        with self.assertRaises(L.Refused) as e:
+            self.set("local-cleanup", archive="Productions/Synthetic Trip")
+        self.assertIn("editing/notes.md", str(e.exception))
+        self.assertIn("exports/film.mp4 (differs from the vault copy)", str(e.exception))
+
+    def test_moved_but_identical_file_counts_as_on_the_vault(self):
+        self.to_approved()
+        self.archive()
+        (self.prod / "exports" / "copy of film.mp4").write_bytes(b"synthetic export")
+        rep = L.verify_vault_copy(self.prod, L.load(self.prod), self.volume, "Productions/Synthetic Trip", vault=self.vault)
+        self.assertTrue(rep["ok"], rep["problems"])
+
+    def test_corrupted_vault_media_refuses(self):
+        self.to_approved()
+        self.archive()
+        (self.volume / "Productions/Synthetic Trip/data/music/song.wav").write_bytes(b"synthetic songXX" * 50)
+        with self.assertRaises(L.Refused) as e:
+            self.set("local-cleanup", archive="Productions/Synthetic Trip")
+        self.assertIn("integrity", str(e.exception))
+
+    def test_deliverable_missing_from_the_vault_project_refuses(self):
+        self.to_approved(deliverables=("Film Master", "Reel 9x16"))
+        self.archive()
+        with self.assertRaisesRegex(L.Refused, "'Reel 9x16' not found in the vault project copy"):
+            self.set("local-cleanup", archive="Productions/Synthetic Trip")
+
+    def test_deliverable_media_outside_production_and_vault_refuses(self):
+        outside = self.tmp / "elsewhere" / "library song.wav"
+        outside.parent.mkdir()
+        outside.write_bytes(b"not archived")
+        prproj(self.prod / "Synthetic Trip.prproj", {"Film Master": [self.prod / "01 - Footage" / "a.mp4", outside]})
+        self.to_approved()
+        self.archive()
+        with self.assertRaisesRegex(L.Refused, "outside the production and the vault"):
+            self.set("local-cleanup", archive="Productions/Synthetic Trip")
+
+    def test_relinked_vault_project_and_relocated_links(self):
+        """A relinked project referencing the vault directly, and a local file relocated to the vault as a link."""
+        self.to_approved()
+        big = self.prod / "exports" / "master.mov"
+        big.write_bytes(b"master" * 100)
+        moved = self.volume / "Relocated" / "data" / "master.mov"      # a single-file archive keeps the bare name
+        res = self.vault.archive(big, "Relocated")
+        self.assertEqual(res["status"], "archived")
+        self.assertTrue(moved.is_file())
+        big.unlink()
+        big.symlink_to(moved)
+        self.vault.archive(self.prod, "Productions/Synthetic Trip", exclude=["exports/master.mov"])
+        vproj = self.volume / "Productions/Synthetic Trip/data/Synthetic Trip.prproj"
+        data = self.volume / "Productions/Synthetic Trip/data"
+        # the vault copy points at vault paths, including media in another envelope
+        prproj(self.tmp / "relinked.prproj", {"Film Master": [data / "01 - Footage" / "a.mp4", moved]})
+        rep_doc = L.load(self.prod)
+        rep_doc["archive"] = "Productions/Synthetic Trip"
+        shutil.copy(self.tmp / "relinked.prproj", self.prod / "Synthetic Trip.prproj")
+        shutil.copy(self.tmp / "relinked.prproj", vproj)
+        with self.assertRaises(V.VaultError):        # the envelope now differs from its manifest: integrity catches it
+            self.vault.verify("Productions/Synthetic Trip")
+        shutil.rmtree(self.volume / "Productions")
+        self.vault.archive(self.prod, "Productions/Synthetic Trip", exclude=["exports/master.mov"])
+        rep = L.verify_vault_copy(self.prod, rep_doc, self.volume, vault=self.vault)
+        self.assertTrue(rep["ok"], rep["problems"])
+        self.assertEqual(rep["local_relocated"], 1)
+        self.assertEqual(rep["media_checked"], 2)
+        moved.write_bytes(b"master" * 99 + b"MASTER")
+        rep = L.verify_vault_copy(self.prod, rep_doc, self.volume, vault=self.vault)
+        self.assertTrue(any("SHA-256 differs" in p for p in rep["problems"]), rep["problems"])
+
+
+class Cleanup(Base):
+    def ready_for_cleanup(self):
+        self.to_approved()
+        self.archive()
+        self.set("local-cleanup", archive="Productions/Synthetic Trip")
+
+    def test_archived_refused_until_local_copies_are_removed(self):
+        self.ready_for_cleanup()
+        with self.assertRaisesRegex(L.Refused, "local cleanup is not complete: 5 files remain"):
+            self.set("archived")
+        self.assertEqual(L.load(self.prod)["state"], "local-cleanup")
+
+    def test_full_cleanup_archives_and_leaves_no_local_trace(self):
+        self.ready_for_cleanup()
+        self.clear_local()
+        (self.prod / ".DS_Store").write_bytes(b"finder")
+        doc, removed = self.set("archived")
+        self.assertEqual(doc["state"], "archived")
+        self.assertFalse(self.prod.exists())
+        self.assertTrue(removed)
+        side = json.loads((self.volume / "Productions/Synthetic Trip/lifecycle.json").read_text())
+        self.assertEqual(side["state"], "archived")
+        self.assertEqual(L.validate(side), [])
+        rec = L.load_index()["productions"][str(self.prod)]
+        self.assertEqual((rec["state"], rec["local_present"]), ("archived", False))
+        rows = L.status(self.pol)
+        self.assertEqual([(r["production"], r["state"], r.get("local_present")) for r in rows],
+                         [("Synthetic Trip", "archived", False)])
+        self.assertEqual(L.warnings(self.pol), [])
+
+    def test_folder_removed_entirely_by_reclaim_still_archives_from_the_vault_record(self):
+        self.ready_for_cleanup()
+        shutil.rmtree(self.prod)
+        doc, _ = self.set("archived")
+        self.assertEqual(doc["state"], "archived")
+        self.assertEqual(L.load_index()["productions"][str(self.prod)]["local_present"], False)
+
+    def test_explicit_exception_keeps_listed_files_and_is_reported(self):
+        self.ready_for_cleanup()
+        with self.assertRaisesRegex(L.Refused, "--reason"):
+            L.record_exception(self.prod, self.pol, "", "director", ["exports"])
+        with self.assertRaisesRegex(L.Refused, "not found"):
+            L.record_exception(self.prod, self.pol, "upload pending", "director", ["exports/nope.mp4"])
+        L.record_exception(self.prod, self.pol, "YouTube upload pending", "director", ["exports/"])
+        with self.assertRaisesRegex(L.Refused, "4 files remain"):
+            self.set("archived")
+        for p in ("01 - Footage", "music"):
+            shutil.rmtree(self.prod / p)
+        (self.prod / "Synthetic Trip.prproj").unlink()
+        doc, removed = self.set("archived")
+        self.assertEqual(removed, [])
+        self.assertEqual(doc["history"][-1]["evidence"]["kept_by_exception"], 1)
+        self.assertEqual(L.load(self.prod)["state"], "archived")
+        w = L.warnings(self.pol)
+        self.assertEqual(len(w), 1)
+        self.assertIn("Archived but still in internal storage", w[0])
+        self.assertIn("YouTube upload pending", w[0])
+
+    def test_kept_file_must_still_be_identical_on_the_vault(self):
+        self.ready_for_cleanup()
+        L.record_exception(self.prod, self.pol, "upload pending", "director", ["exports"])
+        self.clear_local()
+        (self.prod / "exports").mkdir()
+        (self.prod / "exports" / "film.mp4").write_bytes(b"changed after archiving")
+        with self.assertRaisesRegex(L.Refused, "no identical vault copy"):
+            self.set("archived")
+
+    def test_reopen_an_archived_production_needs_a_note(self):
+        self.ready_for_cleanup()
+        shutil.rmtree(self.prod)
+        self.set("archived")
+        self.vault.restore("Productions/Synthetic Trip", self.prod)
+        with self.assertRaisesRegex(L.Refused, "--note"):
+            self.set("active")
+        doc, _ = self.set("active", note="director's cut")
+        self.assertEqual(doc["state"], "active")
+
+
+class ProtectedAndReport(Base):
+    def test_protected_production_is_never_touched(self):
+        self.pol["protected_productions"] = ["Synthetic Trip"]
+        (self.prod / ".film-editor").mkdir()
+        (self.prod / L.STATE_FILE).write_text("{deliberately invalid")
+        before = (self.prod / L.STATE_FILE).read_bytes()
+        for fn in (lambda: self.set("editing"),
+                   lambda: L.record_exception(self.prod, self.pol, "r", "d", ["exports"])):
+            with self.assertRaisesRegex(L.Refused, "protected"):
+                fn()
+        rows = L.status(self.pol)
+        self.assertEqual([(r["production"], r["protected"], r["state"], r["warnings"]) for r in rows],
+                         [("Synthetic Trip", True, None, [])])
+        self.assertEqual((self.prod / L.STATE_FILE).read_bytes(), before)
+        pol = self.tmp / "policy.json"
+        pol.write_text(json.dumps({"protected_productions": ["Synthetic Trip"], "production_roots": [str(self.roots)]}))
+        env = {**os.environ, "FILM_EDITOR_STORAGE_POLICY": str(pol)}
+        for args in (["verify", "--project", str(self.prod)], ["show", "--project", str(self.prod)]):
+            r = subprocess.run([sys.executable, str(SKILL / "scripts" / "lifecycle.py"), *args],
+                               capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("protected", r.stdout)
+
+    def test_preflight_warns_about_an_approved_production_on_internal_storage(self):
+        other = self.roots / "Second Film"
+        other.mkdir()
+        self.to_approved()
+        r = S.preflight(other, self.pol, vault_config=self.tmp / "none.json", home=self.tmp)
+        self.assertEqual(len(r["lifecycle"]), 1, r["lifecycle"])
+        self.assertIn("Synthetic Trip is Approved and still occupies internal storage", r["lifecycle"][0])
+        self.assertTrue(any(n.startswith("lifecycle: Synthetic Trip") for n in r["notes"]))
+        self.assertTrue(r["ready"])                         # a note, never a blocker
+
+    def test_preflight_survives_an_unreadable_lifecycle(self):
+        (self.prod / ".film-editor").mkdir()
+        (self.prod / L.STATE_FILE).write_text("{broken")
+        r = S.preflight(self.prod, self.pol, vault_config=self.tmp / "none.json", home=self.tmp)
+        self.assertTrue(any("not valid JSON" in w for w in r["lifecycle"]), r["lifecycle"])
+
+    def test_status_cli_lists_production_roots(self):
+        self.set("editing")
+        pol = self.tmp / "policy.json"
+        pol.write_text(json.dumps({"production_roots": [str(self.roots)]}))
+        r = subprocess.run([sys.executable, str(SKILL / "scripts" / "lifecycle.py"), "status", "--json"],
+                           capture_output=True, text=True, env={**os.environ, "FILM_EDITOR_STORAGE_POLICY": str(pol)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rows = json.loads(r.stdout)
+        self.assertEqual([(x["production"], x["state"]) for x in rows], [("Synthetic Trip", "editing")])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

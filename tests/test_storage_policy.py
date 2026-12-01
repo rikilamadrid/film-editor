@@ -18,9 +18,11 @@ from unittest import mock
 
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / "scripts"))
+sys.path.insert(0, str(SKILL / "tests"))
+from fe_testkit import ModuleEnv  # noqa: E402
 HOME = Path(tempfile.mkdtemp(prefix="fe-storage-home-"))
-os.environ["FILM_EDITOR_HOME"] = str(HOME)
-os.environ.pop("FILM_EDITOR_STORAGE_POLICY", None)
+# applied while this module's tests run (setUpModule), never at import: see fe_testkit
+ModuleEnv(FILM_EDITOR_HOME=HOME, FILM_EDITOR_STORAGE_POLICY=None).install(globals())
 import storage as S  # noqa: E402
 import storage_relocate as R  # noqa: E402
 import vault as V  # noqa: E402

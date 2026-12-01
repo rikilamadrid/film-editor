@@ -23,6 +23,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fe_testkit import cases_testcase  # noqa: E402
+
 CASES = []
 
 
@@ -149,7 +152,7 @@ def version_is_consistent():
 
 # ---------------------------------------------------------------- scripts
 
-LOCAL = {p.stem for p in SCRIPTS.glob("*.py")}
+LOCAL = {p.stem for p in SCRIPTS.glob("*.py")} | {p.stem for p in (ROOT / "tests").glob("*.py")}   # tests share fe_testkit
 
 
 @case
@@ -164,6 +167,45 @@ def scripts_compile_and_import_only_stdlib():
                 if top and top not in sys.stdlib_module_names and top not in LOCAL:
                     bad.append(f"{p.name}: {top}")
     assert not bad, f"non-stdlib imports: {bad}"
+
+
+IMPORT_TIME_HOME_OK = {"session.py"}   # a CLI only (one process per command, tests run it as a subprocess)
+
+
+@case
+def libraries_read_the_environment_at_call_time():
+    """A module-level FILM_EDITOR_HOME/FILM_EDITOR_STORAGE_POLICY capture freezes whichever value the first importer
+    had; in one process (unittest discover, an agent importing two scripts) every later caller gets the wrong home."""
+    import ast
+    bad = []
+    for p in sorted(SCRIPTS.glob("*.py")):
+        if p.name in IMPORT_TIME_HOME_OK:
+            continue
+        src = p.read_text()
+        for node in ast.parse(src).body:
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and re.search(
+                    r"FILM_EDITOR_(HOME|STORAGE_POLICY)", ast.get_source_segment(src, node) or ""):
+                bad.append(f"{p.name}:{node.lineno}")
+    assert not bad, f"FILM_EDITOR_HOME read at import (use a function): {bad}"
+
+
+@case
+def test_modules_set_no_environment_or_argv_at_import():
+    """Discovery imports every test module before running any: environment set at import leaks into all of them,
+    and argv belongs to the unittest runner. Use fe_testkit.ModuleEnv (applied in setUpModule)."""
+    import ast
+    bad = []
+    for p in sorted((ROOT / "tests").glob("test_*.py")):
+        src = p.read_text()
+        for node in ast.parse(src).body:
+            if not isinstance(node, (ast.Assign, ast.AugAssign, ast.Expr)):
+                continue
+            seg = ast.get_source_segment(src, node) or ""
+            if re.search(r"environ\s*(\[[^\]]+\]\s*=(?!=)|\.(setdefault|pop|update|clear)\()", seg):
+                bad.append(f"{p.name}:{node.lineno}")
+            if re.search(r"\.parse(_known)?_args\(", seg):
+                bad.append(f"{p.name}:{node.lineno} (argv parsed at import)")
+    assert not bad, f"module-level environment or argv handling in tests: {bad}"
 
 
 @case
@@ -410,6 +452,10 @@ def main():
             failed += 1
     print(f"\n{passed} passed, {failed} failed, {skipped} skipped")
     return 1 if failed else 0
+
+
+# the same cases under unittest discovery (python3 -m unittest discover -s tests)
+Cases = cases_testcase(__name__, CASES, Skip)
 
 
 if __name__ == "__main__":

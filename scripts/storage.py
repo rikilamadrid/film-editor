@@ -896,6 +896,17 @@ def sha256_file(path, bs=8 << 20):
     return h.hexdigest()
 
 
+def lifecycle_findings(root, extra_productions, pol):
+    """Finished productions (Approved, Local cleanup, Archived) still occupying a production root or internal
+    storage (lifecycle.py). A note, never a blocker; an unreadable lifecycle is reported, not raised."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import lifecycle as L
+        return L.warnings(pol, [root, *extra_productions])
+    except Exception as e:      # noqa: BLE001 - the lifecycle report must never break the storage preflight
+        return [f"lifecycle status unavailable ({e.__class__.__name__}: {e})"]
+
+
 def preflight(root, pol, extra_productions=(), minutes=None, res="1920x1080", vault_config=None, inspector=None,
               dup_min_mb=100, home=None):
     internal = disk(internal_volume())
@@ -935,11 +946,13 @@ def preflight(root, pol, extra_productions=(), minutes=None, res="1920x1080", va
     for f in paths:
         if f.get("say"):
             notes.append(f["say"])
+    lifecycle = lifecycle_findings(root, extra_productions, pol)
+    notes.extend(f"lifecycle: {w}" for w in lifecycle)
     return {"internal": {"free_gb": round(internal["free_gb"], 1), "total_gb": round(internal["total_gb"], 1), "tier": tier},
             "project_volume": {"free_gb": round(project_disk["free_gb"], 1),
                                "internal": project_disk["device"] == internal["device"]},
             "tiers_gb": t, "vault": v, "estimate": est, "duplicates": dups, "paths": paths, "offline_references": offline,
-            "blockers": blockers, "notes": notes, "ready": not blockers}
+            "lifecycle": lifecycle, "blockers": blockers, "notes": notes, "ready": not blockers}
 
 
 def cmd_preflight(a):

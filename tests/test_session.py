@@ -30,28 +30,53 @@ import time
 import traceback
 from pathlib import Path
 
-REAL_HOME = Path(os.environ.get("FILM_EDITOR_HOME", Path.home() / ".film-editor"))
+# Nothing below runs at import: discovery imports every test module before running any, so argv
+# parsing, the scratch home and the session.py import happen in configure(), called by main() or
+# by setUpModule() under `python3 -m unittest discover -s tests`.
+REAL_HOME = ARGS = SCRIPT = SCRATCH = S = ME = REAL_BEFORE = None
+_SAVED_HOME = None
 
-ap = argparse.ArgumentParser()
-ap.add_argument("--scratch")
-ap.add_argument("--keep", action="store_true")
-ap.add_argument("-k", help="run only cases whose name contains this")
-ap.add_argument("--script", help="session.py to test (default: the skill's own)")
-ap.add_argument("--real-log", help="a real project's .film-editor/handoffs.jsonl for r2h (read only); r2h is skipped without it")
-ARGS = ap.parse_args()
-SCRIPT = Path(ARGS.script).resolve() if ARGS.script else Path(__file__).resolve().parents[1] / "scripts" / "session.py"
-SCRATCH = Path(ARGS.scratch or tempfile.mkdtemp(prefix="film-editor-session-tests-")).resolve()
-SCRATCH.mkdir(parents=True, exist_ok=True)
-assert not str(SCRATCH).startswith(str(REAL_HOME)), "scratch must not be inside ~/.film-editor"
 
-os.environ["FILM_EDITOR_HOME"] = str(SCRATCH / "_import-home")
-spec = importlib.util.spec_from_file_location("session", SCRIPT)
-S = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(S)
-ME = S.environment()
-if not ME["pid"]:
-    sys.exit("run this from inside a Claude Code or Codex session: no harness process found")
+def parser():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--scratch")
+    ap.add_argument("--keep", action="store_true")
+    ap.add_argument("-k", help="run only cases whose name contains this")
+    ap.add_argument("--script", help="session.py to test (default: the skill's own)")
+    ap.add_argument("--real-log", help="a real project's .film-editor/handoffs.jsonl for r2h (read only); r2h is skipped without it")
+    return ap
 
+
+def configure(argv=None):
+    """Parse options, make the scratch home, import session.py. Returns False when no harness process is found."""
+    global REAL_HOME, ARGS, SCRIPT, SCRATCH, S, ME, REAL_BEFORE, _SAVED_HOME
+    REAL_HOME = Path(os.environ.get("FILM_EDITOR_HOME", Path.home() / ".film-editor"))
+    ARGS = parser().parse_args(argv)
+    SCRIPT = Path(ARGS.script).resolve() if ARGS.script else Path(__file__).resolve().parents[1] / "scripts" / "session.py"
+    SCRATCH = Path(ARGS.scratch or tempfile.mkdtemp(prefix="film-editor-session-tests-")).resolve()
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    assert not str(SCRATCH).startswith(str(REAL_HOME)), "scratch must not be inside ~/.film-editor"
+    _SAVED_HOME = os.environ.get("FILM_EDITOR_HOME")
+    os.environ["FILM_EDITOR_HOME"] = str(SCRATCH / "_import-home")
+    spec = importlib.util.spec_from_file_location("session", SCRIPT)
+    S = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(S)
+    ME = S.environment()
+    REAL_BEFORE = real_snapshot()
+    return bool(ME["pid"])
+
+
+def unconfigure():
+    """Stop simulated sessions and put FILM_EDITOR_HOME back. Returns True when the real shared files are untouched."""
+    for p in SLEEPERS:
+        p.kill()
+    SLEEPERS.clear()
+    untouched = real_snapshot() == REAL_BEFORE
+    if _SAVED_HOME is None:
+        os.environ.pop("FILM_EDITOR_HOME", None)
+    else:
+        os.environ["FILM_EDITOR_HOME"] = _SAVED_HOME
+    return untouched
 
 
 def real_snapshot():
@@ -66,7 +91,6 @@ def real_snapshot():
     return out
 
 
-REAL_BEFORE = real_snapshot()
 SLEEPERS = []
 COUNTER = [0]
 
@@ -990,6 +1014,8 @@ def n2e_index_entry_for_deleted_project_blocks_until_removed():
 # ---------------------------------------------------------------- run
 
 def main():
+    if not configure(sys.argv[1:]):
+        sys.exit("run this from inside a Claude Code or Codex session: no harness process found")
     print(f"session.py tests · script {SCRIPT} · scratch {SCRATCH} · caller {ME['harness']} {ME['config_dir']} pid {ME['pid']}")
     passed, failed, skipped = 0, [], []
     for fn in CASES:
@@ -1005,15 +1031,35 @@ def main():
         except Exception:
             failed.append(fn.__name__)
             print(f"FAIL {fn.__name__}\n{traceback.format_exc()}")
-    for p in SLEEPERS:
-        p.kill()
-    real_untouched = real_snapshot() == REAL_BEFORE
+    real_untouched = unconfigure()
     if not real_untouched:
         print(f"REAL FILES CHANGED during the run (by this suite or by a live session): {REAL_BEFORE} -> {real_snapshot()}")
     print(f"\n{passed} passed, {len(failed)} failed, {len(skipped)} skipped" + (f": {', '.join(failed)}" if failed else ""))
     if not ARGS.keep and not failed:
         shutil.rmtree(SCRATCH, ignore_errors=True)
     return 1 if failed or not real_untouched else 0
+
+
+
+# ---------------------------------------------------------------- unittest discovery
+
+def setUpModule():
+    import unittest
+    if not configure([]):
+        unconfigure()
+        shutil.rmtree(SCRATCH, ignore_errors=True)
+        raise unittest.SkipTest("session.py tests need a Claude Code or Codex session: no harness process found")
+
+
+def tearDownModule():
+    untouched = unconfigure()
+    assert untouched, f"REAL FILES CHANGED during the run (by this suite or by a live session): {REAL_BEFORE} -> {real_snapshot()}"
+    shutil.rmtree(SCRATCH, ignore_errors=True)
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fe_testkit import cases_testcase  # noqa: E402
+Cases = cases_testcase(__name__, CASES, Skip)
 
 
 if __name__ == "__main__":

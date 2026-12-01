@@ -20,7 +20,11 @@ import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import os
-os.environ.setdefault("FILM_EDITOR_STORAGE_POLICY", str(Path(__file__).resolve().parent / "fixtures" / "storage-policy-tests.json"))  # storage gate: tests are not a low-disk production
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fe_testkit import ModuleEnv, cases_testcase  # noqa: E402
+# storage gate: tests are not a low-disk production. Applied while the tests run, never at import (fe_testkit)
+ENV = ModuleEnv(FILM_EDITOR_STORAGE_POLICY=os.environ.get("FILM_EDITOR_STORAGE_POLICY") or str(Path(__file__).resolve().parent / "fixtures" / "storage-policy-tests.json"))
+ENV.install(globals())
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
@@ -785,6 +789,7 @@ def render_match_offset_scan_tells_timing_from_framing():
 
 
 def main():
+    ENV.apply()
     only = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     passed = failed = skipped = 0
     for fn in CASES:
@@ -802,6 +807,10 @@ def main():
             failed += 1
     print(f"\n{passed} passed, {failed} failed, {skipped} skipped")
     return 1 if failed else 0
+
+
+# the same cases under unittest discovery (python3 -m unittest discover -s tests)
+Cases = cases_testcase(__name__, CASES, Skip)
 
 
 if __name__ == "__main__":

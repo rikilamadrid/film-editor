@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """Synthetic multipart-completeness and unified-catalogue tests."""
-import os as _os, tempfile as _tempfile
-_os.environ['FILM_EDITOR_HOME'] = _tempfile.mkdtemp(prefix='film-editor-test-home-')  # never the real journal
+import os as _os
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parent))
+from fe_testkit import ModuleEnv  # noqa: E402
+# applied while this module's tests run (setUpModule), never at import: see fe_testkit
+ENV = ModuleEnv.temp_home(FILM_EDITOR_STORAGE_POLICY=_os.environ.get("FILM_EDITOR_STORAGE_POLICY") or str(_Path(__file__).resolve().parent / "fixtures" / "storage-policy-tests.json"))  # never the real journal; tests are not a low-disk production
+ENV.install(globals())
 import json
 from pathlib import Path
 import subprocess
@@ -14,7 +20,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import takeout_batch as B
 import vault_catalogue as C
 import vault as V
-_os.environ.setdefault("FILM_EDITOR_STORAGE_POLICY", str(Path(__file__).resolve().parent / "fixtures" / "storage-policy-tests.json"))  # storage gate: tests are not a low-disk production
 
 
 def make_clip(path, seconds=1, colour='testsrc2'):

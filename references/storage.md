@@ -23,6 +23,9 @@ production start (`session.py startup` runs it as its step 4 and prints the resu
   agents, so the report says what the director should change (File > Project Settings > Scratch Disks;
   Settings > Media Cache).
 
+- **finished productions on local storage**: a `lifecycle:` note for every production in the production roots
+  that is Approved, in Local cleanup or Archived by exception and still occupies it (`references/lifecycle.md`).
+
 - **offline references** per main project: referenced media not on disk, counted apart from backups and
   auto-saves. A project can legitimately reference files that were cleaned on purpose, so this is a note, never
   an error; a relocated file whose vault is not mounted is named as such.
