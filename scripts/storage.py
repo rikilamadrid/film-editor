@@ -956,6 +956,7 @@ def cmd_preflight(a):
     v = r["vault"]
     print("vault       : " + {"connected": lambda: f"connected, UUID {v['volume_uuid']} matches, {v['free_gb']:.1f} GB free",
                               "not-registered": lambda: "not registered",
+                              "disconnected": lambda: f"not connected — {v['why']}",
                               "refused": lambda: f"REFUSED — {v['why']}"}[v["state"]]())
     e = r["estimate"]
     print(f"estimate    : sources {e['source_gb']:.1f} GB → still needed ~{e['total_gb']:.1f} GB "

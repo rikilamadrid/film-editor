@@ -656,6 +656,29 @@ class ReviewRegressions(unittest.TestCase):
             self.assertFalse(S.preflight(self.tmp, S.load_policy(), home=self.tmp)["ready"])
 
 
+class PreflightCli(unittest.TestCase):
+    def test_preflight_runs_with_the_vault_unplugged(self):
+        tmp = Path(tempfile.mkdtemp(prefix="fe-pfc-")).resolve()
+        try:
+            home = tmp / "home"
+            home.mkdir()
+            (home / "vault.json").write_text(json.dumps({"schema_version": V.SCHEMA, "root": str(tmp / "missing" / "Vault"),
+                                                         "mount_point": str(tmp / "missing"), "volume_uuid": "1", "vault_id": "v"}))
+            (home / "storage-policy.json").write_text(json.dumps({"tiers_gb": {"healthy": 0, "warning": 0, "restricted": 0, "critical": 0}}))
+            proj = tmp / "Film"
+            proj.mkdir()
+            (proj / "CLAUDE.md").write_text("# t\n")
+            env = {k: v for k, v in os.environ.items() if k != "FILM_EDITOR_STORAGE_POLICY"}
+            env["FILM_EDITOR_HOME"] = str(home)
+            p = subprocess.run([sys.executable, str(SKILL / "scripts/storage.py"), "preflight", "--project", str(proj)],
+                               capture_output=True, text=True, env=env, timeout=120)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertIn("vault       : not connected", p.stdout)
+            self.assertIn("storage     : READY", p.stdout)
+        finally:
+            shutil.rmtree(tmp)
+
+
 if __name__ == "__main__":
     try:
         unittest.main(verbosity=2)
