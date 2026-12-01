@@ -668,6 +668,48 @@ class Finish(unittest.TestCase):
         self.assertEqual(rc, 7, out + err)
         self.assertFalse(self.out.exists())
 
+    def song_files(self, title):
+        ev = [{"type": "lyrics", "detail": "chorus"}, {"type": "setlist", "detail": "opener"}]
+        manifest = {"schema": 1, "kind": "film-editor/song-manifest", "songs": [{"title": "Song One"}, {"title": "Song Two"}],
+                    "clips": [{"src": "live.mov", "segments": [{"src_in": 0, "src_out": 100, "song": "Song One",
+                                                                "status": "verified", "confidence": 0.9, "evidence": ev}]}]}
+        (self.project / ".film-editor").mkdir(exist_ok=True)
+        (self.project / ".film-editor" / "song-manifest.json").write_text(json.dumps(manifest))
+        plan = self.tmp / "plan.json"
+        plan.write_text(json.dumps({"name": "Film v07", "size": [1920, 1080], "titles": [{"song": title, "t0": 1, "t1": 3}],
+                                    "audio": [{"src": "live.mov", "t0": 0, "t1": 10, "sourceIn": 5}]}))
+        return plan
+
+    def exported(self):
+        return self.log.exists() and any('"export_sequence"' in l for l in self.log.read_text().splitlines())
+
+    def test_song_title_mismatch_refuses_the_export_before_it_starts(self):
+        plan = self.song_files("Song Two")
+        rc, out, err = self.finish("--plan", str(plan))
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("SONG TITLE: Film v07: 'Song Two'", err)
+        self.assertFalse(self.exported())
+        self.assertFalse(self.out.exists())
+
+    def test_song_title_override_exports_and_records_the_reason(self):
+        plan = self.song_files("Song Two")
+        rc, out, err = self.finish("--plan", str(plan), "--allow-title-mismatch", "director: medley title")
+        self.assertEqual(rc, 0, out + err)
+        qa = json.loads(Path(f"{self.out}.qa.json").read_text())
+        self.assertTrue(any("override (director: medley title)" in n for n in qa["notes"]), qa["notes"])
+
+    def test_consistent_titles_pass_and_a_manifest_without_plan_warns(self):
+        plan = self.song_files("Song One")
+        rc, out, err = self.finish("--plan", str(plan))
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("song titles : consistent", out)
+        shutil.rmtree(self.out.parent)
+        rc, out, err = self.finish()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("musical metadata NOT checked", err)
+        qa = json.loads(Path(f"{self.out}.qa.json").read_text())
+        self.assertTrue(any("NOT checked" in n for n in qa["notes"]))
+
     def test_true_peak_ceiling_limits_the_offset_and_reports_it(self):
         rc, out, err = self.finish("--tp", "-15")
         self.assertEqual(rc, 6, out + err)

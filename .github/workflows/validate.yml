@@ -56,6 +56,8 @@ jobs:
         run: python3 film-editor/tests/test_storage_policy.py
       - name: Production lifecycle (synthetic productions and vault)
         run: python3 film-editor/tests/test_lifecycle.py
+      - name: Song manifest and title consistency (synthetic songs, fake whisper-cli)
+        run: python3 film-editor/tests/test_song_manifest.py
       - name: Whole suite in one process (test isolation)
         run: python3 -m unittest discover -s film-editor/tests
       - name: Shell syntax

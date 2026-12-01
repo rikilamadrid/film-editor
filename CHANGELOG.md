@@ -10,6 +10,17 @@ All notable changes to Film Editor, by Lamadrid Labs. The format follows [Keep a
 
 Nothing yet.
 
+## 1.8.0 — 2026-12-01
+
+Song identification with recorded evidence, and a check that every on-screen song title matches the audio under it before export.
+
+### Added
+- **Song manifest** (`scripts/song_manifest.py`, `references/song-manifest.md`): per source clip, song segments in source seconds with status `verified` | `probable` | `unresolved`, a confidence and typed evidence (`lyrics`, `melody`, `recognition`, `setlist`, `visual`, `tempo`, `chronology`). `validate` enforces the rules: verified needs at least two independent evidence types and confidence >= 0.8, unresolved names no song, and segments are sorted and do not overlap.
+- **Local lyric matching**: `song_manifest.py transcribe` cuts clip windows with ffmpeg, transcribes them with whisper.cpp's `whisper-cli` (model configurable, default `~/.film-editor/models/ggml-large-v3-turbo.bin`) and fuzzy-matches the transcript to caller-supplied candidate lyrics. The result is one `lyrics` evidence item. No network calls.
+- **Cross-sequence title consistency**: `song_manifest.py check --manifest M --plan P ...` maps every song title in native-builder plans (`titles[]`, `graphics[]`, `video[]` items with a `song`) to the audio under it and reports mismatches, titles over unresolved, probable or unmapped audio, and one clip segment titled differently.
+- **Musical metadata check before export**: `native_finish.py` runs it before the first export when the project has `.film-editor/song-manifest.json` (or `--song-manifest`) and `--plan` is given. Problems refuse the export unless `--allow-title-mismatch REASON` is given, and the reason goes into the QA file. A manifest without a plan is a recorded warning.
+- `tests/test_song_manifest.py` (synthetic songs, a fake `whisper-cli`) and export-check cases in `tests/test_native_build.py`.
+
 ## 1.7.0 — 2026-12-01
 
 A permanent production lifecycle, and a test suite that passes in one process.
