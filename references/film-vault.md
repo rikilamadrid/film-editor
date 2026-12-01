@@ -13,6 +13,27 @@ in `docs/film-vault.md`. Run scripts relative to the installed skill directory.
 3. Inventory only productions in scope. Keep active productions and ongoing downloads untouched. Check free space
    on the destination volume for the complete copy and transfer staging. A disconnected drive is not empty storage.
 
+## A renamed vault volume
+
+The vault is found by its **volume UUID**, never by its name. If the registered root is missing but the same UUID is
+mounted elsewhere (the volume was renamed, so `/Volumes/Old Name` became `/Volumes/New Name`), `vault.py` uses the new
+mount point after the usual UUID and marker checks, and `storage.py preflight` and `session.py startup` say so:
+"volume … is mounted at …, but vault.json names … (renamed?)". Relocation symlinks, the storage policy and the vault's
+own records still name the old path until you run:
+
+```sh
+python3 scripts/vault.py relink-mount --from "/Volumes/Old Name" --to "/Volumes/New Name"           # dry run
+python3 scripts/vault.py relink-mount --from "/Volumes/Old Name" --to "/Volumes/New Name" --apply
+```
+
+It rewrites `vault.json`, `storage-policy.json`, `productions.json` and any `--json FILE`, the vault's
+`manifest.json` and `lifecycle.json` files (never anything under an envelope's `data/`), and the symlinks under the
+policy's `production_roots` (or `--scan DIR`). It refuses unless the new path is the registered volume (UUID and
+marker) and the old path is gone, and refuses to retarget a link whose new target is missing. Each change is
+logged to `FILM_EDITOR_HOME/vault-relink-mount.jsonl`, and local configs are backed up as
+`<file>.pre-relink-mount.<time>`. It is idempotent: a second run finds nothing left to do. `.prproj` files are not
+touched; use `relink` on a copy.
+
 ## Copy, verify, retain
 
 - Inventory the entire project: camera originals, `.prproj` and backups, generated graphics/stems, music and rights,

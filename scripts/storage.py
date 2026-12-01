@@ -751,7 +751,7 @@ def production_estimate(root, pol, minutes=None, res="1920x1080"):
     return {"source_gb": round(src, 2), "parts_gb": parts, "total_gb": round(sum(parts.values()), 2)}
 
 
-def vault_check(config_path=None, inspector=None):
+def vault_check(config_path=None, inspector=None, locator=None):
     """{'state': 'connected'|'not-registered'|'refused', ...}: the registered Film Vault must be mounted and its
     volume UUID and marker must match FILM_EDITOR_HOME/vault.json (vault.py's own identity check)."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -760,15 +760,22 @@ def vault_check(config_path=None, inspector=None):
     if not cfg.is_file():
         return {"state": "not-registered", "config": str(cfg)}
     try:
-        root, c = V.Vault(cfg, inspector=inspector).connected()
+        root, c = V.Vault(cfg, inspector=inspector, locator=locator).connected()
     except V.VaultError as e:
         msg = str(e).lower()
         swapped = any(k in msg for k in ("swapped", "identity", "marker", "reformatted", "device changed"))
         state = "disconnected" if ("disconnected" in msg or "not present" in msg) and not swapped else "refused"
         return {"state": state, "config": str(cfg), "why": str(e)}
     d = disk(root)
-    return {"state": "connected", "root": str(root), "volume_uuid": c.get("volume_uuid"),
-            "free_gb": round(d["free_gb"], 1), "total_gb": round(d["total_gb"], 1)}
+    out = {"state": "connected", "root": str(root), "volume_uuid": c.get("volume_uuid"),
+           "free_gb": round(d["free_gb"], 1), "total_gb": round(d["total_gb"], 1)}
+    if c.get("moved"):            # found by volume UUID under a new name: links and configs still name the old one
+        m = c["moved"]
+        out["moved"] = m
+        out["why"] = (f"volume {c.get('volume_uuid')} is mounted at {m['to']}, but {cfg} names {m['from']} (renamed?). "
+                      f"Using {m['root']}. Relocated links and configs still point at the old path: run "
+                      f"`vault.py relink-mount --from \"{m['from']}\" --to \"{m['to']}\"` (dry run), then add --apply")
+    return out
 
 
 PREMIERE_PATH_TAGS = re.compile(r"<((?:[A-Za-z]*)(?:Capture|Preview|AutoSave|Scratch)[A-Za-z]*(?:Location|Path|Folder)\d*)>"
@@ -908,12 +915,12 @@ def lifecycle_findings(root, extra_productions, pol):
 
 
 def preflight(root, pol, extra_productions=(), minutes=None, res="1920x1080", vault_config=None, inspector=None,
-              dup_min_mb=100, home=None):
+              dup_min_mb=100, home=None, locator=None):
     internal = disk(internal_volume())
     t = pol["tiers_gb"]
     tier = tier_of(internal["free_gb"], t)
     project_disk = disk(root)
-    v = vault_check(vault_config, inspector)
+    v = vault_check(vault_config, inspector, locator)
     est = production_estimate(root, pol, minutes, res)
     vroot = Path(v["root"]) if v["state"] == "connected" else None
     roots = productions([root, *extra_productions], pol.get("production_roots") or [])
@@ -931,6 +938,8 @@ def preflight(root, pol, extra_productions=(), minutes=None, res="1920x1080", va
                         "packages, imports and archive extraction are refused until space is recovered")
     elif tier == "warning":
         notes.append(f"internal volume WARNING ({internal['free_gb']:.1f} GB free): plan relocation to the vault")
+    if v.get("moved"):
+        notes.append(f"Film Vault renamed: {v['why']}")
     if v["state"] == "refused":            # mounted but not the registered volume: swapped or reformatted
         blockers.append(f"Film Vault: {v['why']}")
     elif v["state"] == "disconnected":
