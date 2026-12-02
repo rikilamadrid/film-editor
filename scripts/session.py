@@ -638,10 +638,15 @@ def denied_tools():
     return sorted(r.split("__")[-1] for r in rules)
 
 
+# Denied to agents by premiere_client (canonical list) but not yet required in every harness's own config, so an
+# environment configured before they were added keeps working; `status` notes them.
+RECOMMENDED_DENY = {"quit_app"}
+
+
 def deny_rules(env, project):
     """Where the deny list is configured for this environment: a description, or None if it is missing.
     This checks configuration files only; it cannot prove the harness has loaded them."""
-    want = set(denied_tools())
+    want = set(denied_tools()) - RECOMMENDED_DENY
     try:
         if env["harness"] == "claude-code":
             for where, f in (("project .claude/settings.json", Path(project) / ".claude" / "settings.json"),
