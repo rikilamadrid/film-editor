@@ -355,6 +355,53 @@ class StudioSampleImages(unittest.TestCase):
         self.assertIn("attribution required", h)
         self.assertNotIn(str(src), h)
 
+    def test_sample_captions_come_from_provenance(self):
+        import studio
+        src = Path(tempfile.mkdtemp(prefix="studio-captions-"))
+        for name in ("a.jpg", "b.jpg"):
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x240", "-frames:v", "1",
+                            str(src / name)], check=True)
+        long_title = "A very long title " * 10
+        (src / "PROVENANCE.json").write_text(json.dumps({"items": [
+            {"file": "a.jpg", "title": "Harbour at dusk\n<b>x</b>", "date": "circa 1912-05-03", "place": "Valparaiso", "licence": "Public domain"},
+            {"file": "b.jpg", "title": long_title, "date": {"bad": 1}, "licence": "CC0"}]}))
+        cache = Path(tempfile.mkdtemp(prefix="studio-cache-"))
+        imgs = studio.sample_images(src, cache, log=lambda *a: None)
+        card = {"image": "{img}/p1.jpg", "caption": "Plaza de Armas, 1998", "index": 0}
+        loc = {"place": "Cusco", "date": "14 June 2019", "coord": [-71.97, -13.52], "locator": True}
+        c1 = studio.localize_demo("photo_card", card, imgs)
+        self.assertEqual(c1["caption"], "Harbour at dusk <b>x</b>, 1912")
+        self.assertEqual(c1["image"], card["image"])
+        self.assertEqual(card["caption"], "Plaza de Armas, 1998", "the catalog entry is not mutated")
+        l1 = studio.localize_demo("location", loc, imgs)
+        self.assertEqual((l1["place"], l1["date"]), ("Valparaiso", "1912"))
+        self.assertNotIn("coord", l1)
+        self.assertEqual(studio.localize_demo("photo_card", card, imgs), c1, "deterministic")
+        self.assertEqual(studio.localize_demo("photo_card", card, studio.generated_images(cache)), card)
+        self.assertEqual(studio.localize_demo("title", {"text": "x"}, imgs), {"text": "x"})
+        # a long title is bounded
+        imgs2 = dict(imgs, credits=[dict(imgs["credits"][1])])
+        self.assertLessEqual(len(studio.localize_demo("photo_card", card, imgs2)["caption"]), studio.CAPTION_MAX)
+        # no usable fields: generic text stays for the location card
+        imgs3 = dict(imgs, credits=[dict(imgs["credits"][1], place="")])
+        self.assertEqual(studio.localize_demo("location", loc, imgs3), loc)
+        # the build page escapes the captions it shows
+        r, out = build("--no-render", "--quick", "--sample-images", str(src))
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        h = (out / "index.html").read_text()
+        self.assertIn("Harbour at dusk &lt;b&gt;x&lt;/b&gt;, 1912", h)
+        self.assertNotIn("<b>x</b>", h)
+
+    def test_malformed_provenance_keeps_generic_captions(self):
+        import studio
+        src = Path(tempfile.mkdtemp(prefix="studio-badprov-"))
+        (src / "PROVENANCE.json").write_text("{not json")
+        self.assertIsNone(studio.sample_images(src, Path(tempfile.mkdtemp()), log=lambda *a: None))
+        card = {"caption": "Plaza de Armas, 1998"}
+        self.assertEqual(studio.localize_demo("photo_card", card, None), card)
+        self.assertEqual(studio.localize_demo("photo_card", card, {"generated": False, "credits": [{"used_as": "document"}]}), card)
+        self.assertEqual(studio.localize_demo("photo_card", card, {"generated": False, "credits": [{"used_as": "photograph"}]}), card)
+
     def test_missing_folder_falls_back(self):
         import studio
         self.assertIsNone(studio.sample_images(Path(tempfile.mkdtemp()) / "nope", Path(tempfile.mkdtemp()), log=lambda *a: None))
