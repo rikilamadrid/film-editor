@@ -16,10 +16,56 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import adobe_ae as ae
 
 
+class DesignedRecipeTests(unittest.TestCase):
+    def test_designed_recipes_build_fixed_packages(self):
+        with tempfile.TemporaryDirectory() as d:
+            for recipe in ae.craft.CRAFT:
+                out = ae.build(recipe, Path(d) / recipe, project=d)
+                script = (out / 'build.jsx').read_text()
+                self.assertIn('SPLICE87_GENERATED_AE_V4', script)
+                self.assertIn('app.project.file !== null', script)
+                self.assertNotIn('app.newProject', script)
+                package = json.loads((out / 'package.json').read_text())
+                self.assertEqual(package['generator_version'], 4)
+                config = ae.validate(recipe)
+                self.assertEqual(ae.package_source(config, out, package), script)
+                with self.assertRaises(ValueError):
+                    ae.package_source(config, out, dict(package, generator_version=3))
+
+    def test_recipe_specific_craft(self):
+        with tempfile.TemporaryDirectory() as d:
+            lower = (ae.build('lower_third_reveal', Path(d) / 'a', project=d) / 'build.jsx').read_text()
+            self.assertIn('ADBE Mask Atom', lower)
+            self.assertIn('ADBE Mask Feather', lower)
+            parallax = (ae.build('parallax_depth', Path(d) / 'b', project=d) / 'build.jsx').read_text()
+            self.assertIn('addCamera', parallax)
+            self.assertIn('NO_AUTO_ORIENT', parallax)
+            kinetic = (ae.build('type_stagger', Path(d) / 'c', project=d) / 'build.jsx').read_text()
+            self.assertIn('ADBE Text Animator', kinetic)
+            self.assertIn('ADBE Text Percent Offset', kinetic)
+
+    def test_text_limits_and_fonts(self):
+        with self.assertRaises(ValueError):
+            ae.validate('type_stagger', {'title': 'ONE'})
+        with self.assertRaises(ValueError):
+            ae.validate('lower_third_reveal', {'title': 'X' * 40})
+        self.assertEqual(ae.validate('lower_third_reveal')['font'], 'AvenirNextCondensed-DemiBold')
+
+    def test_craft_evidence_must_prove_the_craft(self):
+        config = ae.validate('lower_third_reveal')
+        with self.assertRaises(ValueError):
+            ae.craft.verify_craft({'craft': {'title_mask_keys': 2}}, config)
+        ae.craft.verify_craft({'craft': {'title_mask_keys': 4, 'context_mask_keys': 4, 'masked_layers': 2}}, config)
+        flat = {'craft': {'camera_position_keys': 2, 'layer_z': [1, 1, 1, 1, 1, 1, 1], 'three_d_layers': 9,
+                          'camera_z': [-1, -2], 'camera_x': [0, 1]}}
+        with self.assertRaises(ValueError):
+            ae.craft.verify_craft(flat, ae.validate('parallax_depth'))
+
+
 class AfterEffectsPackageTests(unittest.TestCase):
     def test_native_recipes_preserve_editability(self):
         with tempfile.TemporaryDirectory() as d:
-            for recipe in ae.RECIPES:
+            for recipe in ae.LEGACY_RECIPES:
                 out = ae.build(recipe, Path(d) / recipe, project=d)
                 script = (out / 'build.jsx').read_text()
                 self.assertIn('app.project.file !== null', script)
