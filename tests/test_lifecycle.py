@@ -724,3 +724,21 @@ class DeliveryGate(Base):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TempFolderIsNotAProduction(unittest.TestCase):
+    """A stray .prproj left in the shared temp folder by another session must not make that folder a production."""
+
+    def test_stray_project_in_the_temp_root_does_not_capture_subfolders(self):
+        root = Path(tempfile.mkdtemp(prefix="fe-tmproot-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        stray = root / "stray"
+        stray.mkdir()
+        (stray / "Film.prproj").write_text("x")
+        sub = root / "work" / "loose"
+        sub.mkdir(parents=True)
+        old = tempfile.tempdir
+        tempfile.tempdir = str(root)
+        self.addCleanup(setattr, tempfile, "tempdir", old)
+        self.assertIsNone(L.production_of(sub, {"production_roots": []}))
+        self.assertEqual(L.production_of(stray / "exports", {"production_roots": []}), stray.resolve())
