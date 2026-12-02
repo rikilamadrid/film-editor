@@ -15,6 +15,7 @@ Every capability here is optional. "Validated" means the production version of t
 | Local transcription with uncertainty flags | Validated in production; no whisper model is run in this repository's tests (a fake `whisper-cli` is) |
 | Status dashboard | Validated in production; configurable title and paths experimental |
 | Folder source, `posters`, manual `privacy --hold/--release`, `evidence`, `dupes` | Experimental |
+| Visual search (`visual_search.py`: Vision labels, feature-print similarity, keyframes at scene changes) | Validated on non-private images only: run for real on this repository's Mac against one public-domain photograph, two crops of it and synthetic ffmpeg clips (`docs/evidence/visual-search.json`); not yet run on a personal library. Tested with a fake helper everywhere |
 
 ## Ground rules
 
@@ -97,6 +98,23 @@ An exclusion's `status` says how sure it is: `confirmed by the director`, `infer
 ## Coverage report
 
 `boundaries.py coverage` prints a Markdown table by month inside the window: videos, minutes, photos, excluded, `<subject>-relevant` (roles in `coverage.relevant_roles`), uncertain, `<not-subject>-focus`, fetched, transcribed, deep-reviewed, essential and strong moments, and dialogue selects. Use it to find thin months before structuring the film, to show the director where to look for more material, and to balance the cut; a busy month is not automatically an important one.
+
+## Visual search (label vocabulary, Apple Vision)
+
+When a library is too big to view clip by clip, or the director describes a shot to find ("the boats on the canal"), index it and query before opening anything. `scripts/visual_search.py` runs Apple's on-device Vision framework through `scripts/visual_index.swift` (compiled once into the data folder's `cache/bin/` by `swift_tools.py`). No model is downloaded, nothing is installed, nothing is uploaded and no URL is opened.
+
+```bash
+python3 -I "$SKILL_DIR/scripts/visual_search.py" index FOOTAGE_DIR PHOTOS_DIR --project "$PROJ"   # or --catalog "$CAT"
+python3 -I "$SKILL_DIR/scripts/visual_search.py" query "boats on the water" --project "$PROJ"
+python3 -I "$SKILL_DIR/scripts/visual_search.py" explain "boats on the water" --project "$PROJ"   # which labels matched
+python3 -I "$SKILL_DIR/scripts/visual_search.py" similar 42 --project "$PROJ"                    # more like frame 42
+```
+
+- **Index.** Videos are sampled at scene changes (ffmpeg scene score, `--scene 0.3`) plus a floor interval, thinned to `--max-frames` (12) per file; a near-duplicate keyframe (feature-print distance under 0.2 to the previous one) is dropped. A photograph is one frame. Each frame stores Vision's classification labels with confidences, a 768-value feature print, a 512 px thumbnail, and optionally a face count (`--faces`) and recognised text (`--ocr`). The index is one SQLite file under `<project>/.film-editor/visual-index/` (or beside the catalogue's `.film-editor/`, or `--index DIR`), never in the skill repository, a Photos library or the source folder. Unchanged files (size and mtime, then a content-sample hash) are skipped; each file commits on its own, so an interrupted run resumes. With `--catalog`, assets on a privacy hold are never indexed.
+- **Query.** Free text is mapped to Vision's own vocabulary (`labels` lists it, about 1300 identifiers on macOS 26): an exact label, a word inside a label (`water` → `water_body`), a compound (`boat` → `sailboat`), adjacent words (`blue sky` → `blue_sky`), plural stems and a small synonym table (`building` → `structure`, `apartment`, `cityscape`…) that only points at labels the vocabulary has. Frames are ranked by how many query words matched, then by summed confidence; the best frame per clip is shown with its time and thumbnail (`--frames` for every frame). Words outside the vocabulary are reported as ignored.
+- **Similar.** `similar FRAME` (a frame id, `CLIP@SECONDS` or an image file) ranks frames by Euclidean distance between feature prints. Close means visually alike (composition, colour, texture), not the same place or person.
+
+Limits. This is label-vocabulary search, not open-vocabulary (CLIP-style) search. It cannot find what the taxonomy has no word for (a gondolier, a specific landmark, a named person), relations ("a dog left of a boy"), actions, counts or colours. Confidences are low and uneven: in the evidence run the gondolas scored `boat` 0.27 and 0.09, a solid blue test card scored `water` 0.08, and `building` came only through `structure`. Labels describe sampled stills, not motion or sound; a hit is a place to look, so confirm it in the clip before it goes into a plan. Faces are counted, never recognised. Thumbnails and labels are private material under the processing policy below: keep them local, and show them to a session only with visual review allowed for that environment. Needs macOS with swiftc, and ffmpeg for video.
 
 ## Adaptive deep sheets
 

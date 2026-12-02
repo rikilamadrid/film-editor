@@ -20,6 +20,15 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
   throwaway directory); elsewhere a before/after snapshot fails the preview. Violations are listed under
   "Registry problems". Tests: `tests/test_studio.py` (`StudioPreviewSandbox`).
 
+### Added
+- Local visual search (`scripts/visual_search.py`, `scripts/visual_index.swift`): index a video or photo library on
+  device with Apple Vision (classification labels with confidences, feature prints, optional face count and text)
+  over scene-change keyframes, cached and resumable, then `query` free text mapped onto Vision's label vocabulary,
+  `similar` by feature-print distance and `explain` the matched labels. No model download, no dependency, no
+  network. Label-vocabulary search, not open-vocabulary; run on a public-domain photograph and synthetic clips
+  (`docs/evidence/visual-search.json`).
+
+
 ## 1.15.0 — 2026-12-02
 
 ### Added
