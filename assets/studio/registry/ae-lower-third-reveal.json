@@ -1,0 +1,21 @@
+{
+  "id": "ae-lower-third-reveal",
+  "section": "titles",
+  "app": "after-effects",
+  "status": "verified",
+  "title": "Lower third with an animated mask reveal",
+  "summary": "**Achieves:** a name and role that arrive the way a printed caption would: a thin accent rule draws on, then each line rises from behind its own mask edge that wipes left to right, and everything leaves in reverse. Decelerating entrance, accelerating exit, tracked caps label, a 1.8:1 size step from name to role. **Use when:** a person or place needs naming once over calm picture. **Not when:** dialogue already names them. **Customise:** name, role, label, colours, fonts, size, duration; every line stays live text with editable mask and keyframes.",
+  "requires": [
+    "After Effects 2027",
+    "macOS Automation permission",
+    "Avenir Next fonts (or set style.font)",
+    "ffmpeg / ffprobe"
+  ],
+  "command": "python3 scripts/adobe_ae.py build lower_third_reveal --project ROOT --out ROOT/graphics/lower_v01 --content content.json",
+  "evidence": "After Effects 27.0x78, 2026-12-02: project built by script, saved, queued; 1280x720 24 fps, 96 frames rendered by aerender to QuickTime Animation with alpha, fully decoded; frame measurement: title visible width 0 > 58 > 70 px (at 320 wide) through the reveal, left edge fixed then moving on exit (content-qa.json). Four animated masks read back natively (title and context, 4 keys each). Premiere round trip not yet tested.",
+  "preview": {
+    "kind": "image",
+    "path": "assets/adobe/previews/ae-lower-third-reveal.jpg"
+  },
+  "editable_source": ".aep"
+}

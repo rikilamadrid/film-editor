@@ -1,0 +1,21 @@
+{
+  "id": "ps-editorial-photo-cover",
+  "section": "editorial",
+  "app": "photoshop",
+  "status": "verified",
+  "title": "Editorial photo cover (reusable layout system)",
+  "summary": "**Achieves:** a cover or thumbnail with a clear hierarchy: a photograph on a layer mask, a tone wash that is a clipped soft-light layer (not baked in), the SPLICE 87 bracket, a tracked label, a two-level headline with an accent word and a credit line. One system for 16:9, 4:5 portrait and square. **Use when:** a film, chapter or post needs one strong still. **Customise:** photograph, focus point, title (last word is the accent), label, credit, colours, wash strength, fonts, size.",
+  "requires": [
+    "Photoshop 2027",
+    "macOS Automation permission",
+    "Avenir Next fonts (or set content fonts)",
+    "a photograph you may use"
+  ],
+  "command": "python3 scripts/adobe_ps_editorial.py build --input PHOTO --out ROOT/graphics/cover_v01 --project ROOT --content content.json",
+  "evidence": "Photoshop 28.0, 2026-12-02: 1280x720 and 1080x1350 documents saved, reopened natively; layer mask, clipped soft-light wash and four text layers read back; PNG and PSD headers checked; sample is a public-domain Library of Congress Photochrom print (credited in the cover). Premiere round trip not yet tested.",
+  "preview": {
+    "kind": "image",
+    "path": "assets/adobe/previews/ps-editorial-photo-cover.jpg"
+  },
+  "editable_source": ".psd"
+}

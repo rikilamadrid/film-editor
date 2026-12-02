@@ -4,7 +4,7 @@
   "title": "Native editable kinetic typography",
   "app": "after-effects",
   "status": "verified",
-  "summary": "Editable title/context layers with eased position, scale and opacity, rendered as a transparent native QuickTime overlay.",
+  "summary": "Editable title/context layers with eased position, scale and opacity, rendered as a transparent native QuickTime overlay. First-generation template (plain eased title). Superseded by ae-type-stagger.",
   "requires": [
     "After Effects27",
     "macOS Automation permission",
