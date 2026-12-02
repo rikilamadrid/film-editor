@@ -1,0 +1,34 @@
+{
+  "section": "plan",
+  "about": "Studio heuristics for the Plan a film tool. Technique cards come from creative_direction.py suggest (exported at build time); the family and component hints below are a starting menu read from each family's 'about' line and each component's narrative job, never a rule.",
+  "entries": [
+    {"id": "plan.suggest", "title": "Candidate technique cards", "status": "working", "requires": ["python3"],
+     "command": "python3 scripts/creative_direction.py suggest --film-type travel --has maps,photos",
+     "evidence": "tests/test_creative_direction.py"},
+    {"id": "plan.gate", "title": "Creative-direction gate", "status": "working", "requires": ["python3"],
+     "command": "python3 scripts/creative_direction.py check --project <root>",
+     "evidence": "tests/test_creative_direction.py"}
+  ],
+  "families_by_film_type": {
+    "travel": ["sand-relief", "travel-journal", "field-notebook"],
+    "family": ["archive-desk", "travel-journal", "field-notebook"],
+    "music": ["clean-editorial", "night-atlas"],
+    "documentary": ["archive-desk", "night-atlas", "clean-editorial"],
+    "reel": ["travel-journal", "clean-editorial"],
+    "other": ["clean-editorial", "field-notebook"]
+  },
+  "components_by_material": {
+    "always": ["title", "chapter"],
+    "maps": ["route_map", "globe_zoom", "location", "region_highlight", "map_window"],
+    "photos": ["photo_card", "photo_stack"],
+    "archive": ["document", "annotate", "date_ticker"],
+    "narration": ["lower_third", "counter"],
+    "music": [],
+    "vertical": []
+  },
+  "material_notes": {
+    "vertical": "Render every graphic with --vertical as well: layout is rebuilt per orientation.",
+    "music": "Keep graphics off the downbeats the music already marks; consider the silent SFX palette.",
+    "narration": "Narration carries the point: graphics can move in silence."
+  }
+}

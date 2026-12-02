@@ -1,0 +1,27 @@
+{
+  "section": "maps",
+  "about": "Geographic storytelling with real Natural Earth data. Each map renders from the featured family; the honesty rules are read from references/motion-kit.md.",
+  "entries": [
+    {"id": "maps.route_symbolic", "title": "Route, symbolic (the default)", "component": "route_map", "status": "working", "requires": ["swiftc", "ffmpeg", "geodata"],
+     "evidence": "K: kit tests; the manifest flags a symbolic route.",
+     "note": "A dashed arc between the places in order. Call it 'the route', never 'the path they took'. Never drawn solid.",
+     "from_motion": "route_map"},
+    {"id": "maps.route_actual", "title": "Route, actual (needs the real path)", "component": "route_map", "status": "working", "requires": ["swiftc", "ffmpeg", "geodata"],
+     "evidence": "K: kit tests (route_kind actual needs route points).",
+     "note": "Drawn only from points the content supplies. In this demo the points are the coordinates of real towns on the road (Lima, Nazca, Arequipa, Puno, La Paz); in a film they come from a GPS track, tickets or the director's word.",
+     "demo": {"places": [{"name": "Lima", "lon": -77.04, "lat": -12.05}, {"name": "Arequipa", "lon": -71.54, "lat": -16.4}, {"name": "La Paz", "lon": -68.15, "lat": -16.5}],
+              "route_kind": "actual", "route": [[-77.04, -12.05], [-75.94, -14.07], [-74.94, -14.83], [-71.54, -16.4], [-70.02, -15.84], [-68.15, -16.5]], "highlight": ["Peru"], "title": "The road"}},
+    {"id": "maps.globe_zoom", "title": "Globe zoom", "component": "globe_zoom", "status": "working", "requires": ["swiftc", "ffmpeg", "geodata"],
+     "evidence": "K: kit tests.", "note": "Arrive at a place from space. region_span_deg 7 for a city; relief softens below about 15.", "from_motion": "globe_zoom"},
+    {"id": "maps.region_highlight", "title": "Region highlight", "component": "region_highlight", "status": "working", "requires": ["swiftc", "ffmpeg", "geodata"],
+     "evidence": "K: kit tests.", "note": "Borders trace on, fill rises, area names. Subject and counter-party in the style's colours.", "from_motion": "region_highlight"},
+    {"id": "maps.map_window", "title": "Map window onto footage", "component": "map_window", "status": "working", "requires": ["swiftc", "ffmpeg", "geodata"],
+     "evidence": "K: alpha hole verified by readback.", "note": "The movie carries a transparent hole: footage on the track below shows through. Here a neutral gradient stands in for footage.", "from_motion": "map_window"},
+    {"id": "maps.locator", "title": "Location card with locator globe", "component": "location", "status": "working", "requires": ["swiftc", "ffmpeg", "geodata"],
+     "evidence": "K: kit tests.", "note": "Place, date and coordinates, with a small globe marking the place (coordinates from the content, else Natural Earth).", "from_motion": "location"},
+    {"id": "maps.geodata", "title": "Natural Earth data", "status": "working", "requires": ["network once"], "command": "python3 scripts/geodata.py fetch",
+     "evidence": "Every download pinned by SHA-256 (geodata.py status --verify).", "note": "110m and 50m countries, coastline, lakes, rivers, 10m populated places and two relief rasters, kept in the data home. Public domain."},
+    {"id": "maps.place_lookup", "title": "Place lookup, never a guess", "status": "working", "requires": ["geodata"], "command": "python3 scripts/geodata.py place \"Cusco\" --country Peru",
+     "evidence": "geodata.py: an ambiguous name returns the candidates, never one of them.", "note": "Every place needs coordinates in the content or a unique Natural Earth match."}
+  ]
+}

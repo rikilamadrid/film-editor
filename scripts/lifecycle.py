@@ -21,6 +21,11 @@ Rules (enforced):
   media file the deliverable sequences reference resolves on the vault with matching size and SHA-256, and a full
   local<->vault comparison finds zero local files without an identical vault copy. Only then may local copies be
   removed (vault.py reclaim-plan / reclaim-apply, with the director's approval; this tool deletes no media).
+- Alternatively (the default policy, final products only): --products-archive REL (vault) or --products-folder DIR
+  names a final-products archive (cleanup.py archive-products); its .provenance/manifest.json is re-verified and
+  every local file must be archived and identical, an original verifiably preserved (vault envelope or second
+  independent copy; never Apple Photos alone), excepted, or left out by the applied final-products closeout (its
+  editability confirmation recorded). The record says which kind (archive_kind).
 - local-cleanup -> archived re-runs that verification on what is left and needs the local cleanup completed (no
   local files but this state file) or an explicit recorded exception (`exception`, with reason and approver)
   covering every file kept. Archiving writes the record beside the vault envelope and into the machine index, then
@@ -99,6 +104,16 @@ def validate(doc):
             V.safe_relative(doc["archive"])
         except V.VaultError as e:
             errs.append(f"archive: {e}")
+    if doc.get("archive_kind") not in (None, "envelope", "final-products"):
+        errs.append("archive_kind must be envelope or final-products")
+    if doc.get("products_archive") is not None:
+        try:
+            V.safe_relative(doc["products_archive"])
+        except V.VaultError as e:
+            errs.append(f"products_archive: {e}")
+    pf = doc.get("products_folder")
+    if pf is not None and not (isinstance(pf, str) and pf.startswith("/")):
+        errs.append("products_folder must be an absolute path")
     rel = doc.get("relocated", {})
     if not isinstance(rel, dict) or not all(isinstance(k, str) and isinstance(v, str) and v.startswith("/")
                                             for k, v in rel.items()):
@@ -178,6 +193,43 @@ def write_atomic(path, doc):
             os.unlink(tmp)
 
 
+def final_products_kind(doc):
+    return (doc or {}).get("archive_kind") == "final-products"
+
+
+def record_path(doc, vault_config=None, inspector=None):
+    """Where the lifecycle record is kept outside the production: beside the envelope's manifest (outside data/),
+    or, for a final-products archive, in its .provenance/ sidecar (on the vault or in the named local folder)."""
+    if final_products_kind(doc):
+        if doc.get("products_archive"):
+            vroot, _ = vault_root(vault_config, inspector)
+            return V.safe_under(vroot, doc["products_archive"]) / V.PRODUCTS_SIDECAR / V.PRODUCTS_RECORD
+        return Path(doc["products_folder"]) / V.PRODUCTS_SIDECAR / V.PRODUCTS_RECORD
+    vroot, _ = vault_root(vault_config, inspector)
+    return V.safe_under(vroot, doc["archive"]) / "lifecycle.json"
+
+
+def stored_record(rec, vault_config=None, inspector=None):
+    """The lifecycle record an index entry points to (envelope or final-products archive), or None."""
+    if final_products_kind(rec):
+        try:
+            p = record_path(rec, vault_config, inspector)
+            if not p.is_file():
+                return None
+            doc = V.read_json(p)
+        except (V.VaultError, OSError, ValueError) as e:
+            raise Refused(f"cannot read the final-products lifecycle record: {e}")
+        errs = validate(doc)
+        if errs:
+            raise Refused(f"{p} is invalid: " + "; ".join(errs))
+        return doc
+    return vault_record(rec["archive"], vault_config, inspector)
+
+
+def _has_archive(rec):
+    return bool(rec and (rec.get("archive") or rec.get("products_archive") or rec.get("products_folder")))
+
+
 def vault_record(archive, vault_config=None, inspector=None):
     """The lifecycle record kept beside a vault archive envelope (outside data/), or None."""
     vroot, _ = vault_root(vault_config, inspector)
@@ -200,21 +252,22 @@ def load_any(prod, vault_config=None, inspector=None):
     rec = load_index()["productions"].get(index_key(prod))
     if state_path(prod).is_file():
         local = load(prod)
-        if rec and rec.get("archive") and rec.get("state") in ("local-cleanup", "archived"):
+        if _has_archive(rec) and rec.get("state") in ("local-cleanup", "archived"):
             try:                     # a production restored from the vault brings back the state it was archived with
-                newer = vault_record(rec["archive"], vault_config, inspector)
+                newer = stored_record(rec, vault_config, inspector)
             except Refused:
                 newer = None         # vault unplugged: the local record stands
             if newer and len(newer["history"]) > len(local["history"]) and \
                     newer["history"][:len(local["history"])] == local["history"]:
                 return newer
         return local
-    if rec and rec.get("archive") and rec.get("state") in ("local-cleanup", "archived"):
-        doc = vault_record(rec["archive"], vault_config, inspector)
+    if _has_archive(rec) and rec.get("state") in ("local-cleanup", "archived"):
+        doc = stored_record(rec, vault_config, inspector)
         if doc is not None:
             return doc
-        raise Refused(f"{Path(prod).name}: the index says {rec['state']} at {rec['archive']}, but the vault holds no "
-                      "lifecycle record there")
+        where = rec.get("archive") or rec.get("products_archive") or rec.get("products_folder")
+        raise Refused(f"{Path(prod).name}: the index says {rec['state']} at {where}, but no lifecycle record is "
+                      "kept there")
     if not Path(prod).is_dir():
         raise Refused(f"production folder not found: {prod}")
     return load(prod)
@@ -249,7 +302,9 @@ def load_index():
 def update_index(prod, doc, local_present=True):
     idx = load_index()
     idx["productions"][index_key(prod)] = {"production": doc["production"], "path": resolved(prod), "state": doc["state"],
-                                          "archive": doc.get("archive"), "local_present": local_present,
+                                          "archive": doc.get("archive"), "archive_kind": doc.get("archive_kind"),
+                                          "products_archive": doc.get("products_archive"),
+                                          "products_folder": doc.get("products_folder"), "local_present": local_present,
                                           "updated_at": now()}
     write_atomic(index_path(), idx)
 
@@ -663,6 +718,141 @@ def verify_vault_copy(prod, doc, vroot, archive=None, hasher=None, vault=None):
     return rep
 
 
+def verify_final_products(prod, doc, pol=None, vault_config=None, inspector=None, hasher=None, rehash_archive=True):
+    """The guard for leaving Approved with a final-products archive (the default policy) instead of a full
+    envelope. The archive's .provenance/manifest.json is re-verified (every listed file re-hashed; on the vault
+    through its identity checks, or in the named local folder), and the final-products closeout must have been
+    applied (its editability confirmation recorded). Then every local file outside .film-editor/ must be:
+    identical to an archived file (an original only when the archive is independent: the vault, or another volume
+    per the record-copy rules); an original verifiably preserved now (vault envelope or recorded second
+    independent copy; never Apple Photos alone); exactly a file the applied closeout listed and moved (same bytes);
+    or covered by the recorded exception. Files another production uses, new files, unknown files and links are
+    not covered (rep["not_covered"]). rep["files"] says why each covered file is covered (cleanup.py reclaim
+    removes exactly those). rehash_archive=False reads the manifest without re-hashing the archive (reclaim apply
+    re-hashes each archived copy right before its local file moves)."""
+    import cleanup as C
+    hasher = hasher or V.sha256
+    prod = Path(prod)
+    problems = []
+    rep = {"archive_kind": "final-products", "products_archive": doc.get("products_archive"),
+           "products_folder": doc.get("products_folder"), "problems": problems, "manifest_sha256": None,
+           "archived_files": 0, "local_files": 0, "local_matched": 0, "local_preserved": 0, "local_by_plan": 0,
+           "closeout_plan": None, "unique_local": [], "not_covered": [], "files": {}, "folder": None}
+
+    def done():
+        rep["ok"] = not problems
+        return rep
+    if prod.is_symlink():
+        problems.append(f"{prod} is a symlink: name the production folder itself")
+        return done()
+    try:
+        if doc.get("products_archive"):
+            vroot, vault = vault_root(vault_config, inspector)
+            folder, check = V.safe_under(vroot, doc["products_archive"]), vault.connected
+        elif doc.get("products_folder"):
+            folder, check = Path(doc["products_folder"]), None
+            if folder.is_symlink() or not folder.is_dir():
+                raise V.VaultError(f"{folder} is not a folder")
+        else:
+            problems.append("no final-products archive recorded: pass --products-archive REL or --products-folder DIR")
+            return done()
+        mpath = folder / V.PRODUCTS_SIDECAR / "manifest.json"
+        if rehash_archive:
+            result = V.verify_products(folder, check=check)
+        else:
+            if mpath.is_symlink() or not mpath.is_file():
+                raise V.VaultError(f"no final-products manifest in {folder}")
+            V._products_entries(V.read_json(mpath))
+            result = {"manifest_sha256": V.sha256(mpath), "file_count": len(V.read_json(mpath)["entries"])}
+        manifest = V.read_json(mpath)
+        if manifest.get("status") != "verified":
+            raise V.VaultError("the final-products archive is not marked verified")
+    except (V.VaultError, OSError, ValueError, KeyError) as e:
+        problems.append(f"final-products archive not verified: {e}")
+        return done()
+    rep["folder"] = str(folder)
+    rep["manifest_sha256"], rep["archived_files"] = result["manifest_sha256"], result["file_count"]
+    if manifest.get("production") != doc.get("production") and manifest.get("production") != prod.name:
+        problems.append(f"the final-products archive belongs to {manifest.get('production')!r}, not {doc.get('production')!r}")
+        return done()
+    if not prod.is_dir():
+        return done()                         # archived from the record: nothing local is left to check
+    by_content = {(e["size"], e["sha256"]): e["path"] for e in manifest["entries"]}
+    sizes = {e["size"] for e in manifest["entries"]}
+    keep = [k.rstrip("/") for k in ((doc.get("cleanup_exception") or {}).get("keep") or [])]
+    closeout = C.applied_final_products_plan(prod)
+    rep["closeout_plan"] = closeout["plan_id"] if closeout else None
+    try:
+        versions = C.load_versions(prod.resolve())
+        approved, keeps, _, _ = C.resolve_versions(prod.resolve(), "closeout", None, (), None, doc, versions)
+        vstate, vdoc = C.vault_check(doc, vault_config, inspector)
+        ctx = C.Context(prod.resolve(), pol if pol is not None else S.load_policy(), "closeout", "final-products", approved,
+                        keeps, None, doc, versions, preservation=C.preservation_for(prod, "final-products", vstate, vdoc))
+        classes = ctx.classify_all()
+    except C.Refused as e:
+        problems.append(f"cannot classify the local files: {e}")
+        return done()
+    photos = C.PV.evidence_map(prod)
+    moved = closeout["moved_files"] if closeout else {}
+    if closeout is None:
+        problems.append("no final-products closeout was applied (with --remove-editable-project when it removed "
+                        "editable material): run cleanup.py closeout and apply it first")
+    independent_archive = bool(doc.get("products_archive"))      # on the verified, identity-checked vault
+
+    def uncovered(rel, why):
+        rep["unique_local"].append(f"{rel} ({why})")
+        rep["not_covered"].append(rel)
+    for fp in walk(prod):
+        rel = str(fp.relative_to(prod))
+        if rel == STATE_FILE or fp.name in IGNORED_NAMES or any(rel == k or rel.startswith(k + "/") for k in keep):
+            continue
+        if any(C._under(rel, x) for x in C.PRUNE) or C._under(rel, ".film-editor"):
+            continue                          # the production's own records stay with its lifecycle state
+        rep["local_files"] += 1
+        if fp.is_symlink() or not fp.is_file():
+            uncovered(rel, "a link: not archived")
+            continue
+        c = classes.get(rel)
+        if c is None:
+            uncovered(rel, "unclassified")
+            continue
+        shared = ctx.referenced(rel)
+        if shared:
+            uncovered(rel, "used by " + ", ".join(shared[:3]))
+            continue
+        original = c["class"] == C.ORIGINAL or c["category"] == "preserved-original"
+        st = fp.stat()
+        h = hasher(fp) if st.st_size in sizes else None
+        if h is not None and (st.st_size, h) in by_content:
+            copy = folder / by_content[(st.st_size, h)]
+            # an original counts as archived only when the archive is an independent copy (the verified vault,
+            # or another volume, outside the production, not a hard link); a same-volume folder covers deliverables
+            if not original or independent_archive or C.independence_problem(prod, fp, copy) is None:
+                rep["local_matched"] += 1
+                rep["files"][rel] = {"kind": "archived", "archive_path": by_content[(st.st_size, h)], "sha256": h}
+                continue
+        if c["category"] == "preserved-original":
+            rep["local_preserved"] += 1
+            rep["files"][rel] = {"kind": "preserved", "evidence": ctx.preservation.found.get(rel)}
+        elif c["class"] == C.ORIGINAL:
+            why = " (Apple Photos evidence alone is not enough)" if rel in photos else ""
+            uncovered(rel, f"original without verified preservation{why}")
+        elif c["class"] == C.UNKNOWN:
+            uncovered(rel, f"unknown: {c['reason']}")
+        elif rel in ctx.final_set and c["class"] == C.DELIVERABLE:
+            uncovered(rel, "final product not identical in the archive")
+        elif rel in moved and moved[rel] == (h or hasher(fp)):
+            rep["local_by_plan"] += 1         # exactly what the applied closeout listed and moved (same bytes)
+            rep["files"][rel] = {"kind": "left-out-by-closeout", "plan_id": closeout["plan_id"]}
+        else:
+            uncovered(rel, "kept locally, not archived and not removed by the closeout: record an exception to keep it")
+    if rep["unique_local"]:
+        problems.append(f"{len(rep['unique_local'])} local files are neither archived, verifiably preserved nor "
+                        "removed by the applied closeout: " + ", ".join(rep["unique_local"][:10])
+                        + (" ..." if len(rep["unique_local"]) > 10 else ""))
+    return done()
+
+
 def walk(root):
     """Every file and symlink under root, links not followed."""
     for d, dirs, files in os.walk(root, followlinks=False):
@@ -675,8 +865,12 @@ def walk(root):
 
 
 def remaining_local(prod, doc):
-    """Local files other than the state file: (not covered by the cleanup exception, covered)."""
+    """Local files other than the state file: (not covered by the cleanup exception, covered). With a
+    final-products archive, cleanup.py's plans and journals (and its in-production quarantine) are kept records:
+    they are what `cleanup.py recover` needs until the Trash is emptied."""
     keep = [k.rstrip("/") for k in ((doc.get("cleanup_exception") or {}).get("keep") or [])]
+    if final_products_kind(doc):
+        keep += [".film-editor"]              # the production's records (cleanup journals for recover, versions...)
     left, kept = [], []
     if not Path(prod).is_dir():
         return left, kept
@@ -697,7 +891,7 @@ def delivery_check(prod):
 
 
 def transition(prod, to, by, pol, note=None, approved_by=None, deliverables=(), archive=None, vault_config=None,
-               inspector=None, hasher=None, delivery=None):
+               inspector=None, hasher=None, delivery=None, products_archive=None, products_folder=None):
     prod = Path(prod).expanduser()
     if is_protected(prod, pol):
         raise Refused(f"{Path(index_key(prod)).name} is a protected production (storage-policy protected_productions): never touched")
@@ -722,6 +916,18 @@ def transition(prod, to, by, pol, note=None, approved_by=None, deliverables=(), 
     if archive:
         V.safe_relative(archive)
         doc["archive"] = archive
+    if products_archive and products_folder:
+        raise Refused("name one final-products archive: --products-archive (vault) or --products-folder (local)")
+    if products_archive or products_folder:
+        if products_archive:
+            V.safe_relative(products_archive)
+        if products_folder and not Path(products_folder).is_absolute():
+            raise Refused("--products-folder must be an absolute path")
+        doc["products_archive"] = products_archive or None
+        doc["products_folder"] = str(products_folder) if products_folder else None
+        doc["archive_kind"] = "final-products"
+    elif archive:
+        doc["archive_kind"] = "envelope"
     if to == "approved" and cur == "review":     # back from Local cleanup keeps the recorded approval
         if not approved_by or not approved_by.strip():
             raise Refused("Approved needs --approved-by (the director's approval, recorded)")
@@ -735,13 +941,23 @@ def transition(prod, to, by, pol, note=None, approved_by=None, deliverables=(), 
                           + "\n  ".join(d["problems"]))
         entry["evidence"] = {"delivery": {"package": d.get("package"), "verified": d.get("verified", []),
                                           "verified_at": now()}}
-    if to in ("local-cleanup", "archived"):
+    if to in ("local-cleanup", "archived") and final_products_kind(doc):
+        rep = verify_final_products(prod, doc, pol, vault_config, inspector, hasher)
+        if not rep["ok"]:
+            raise Refused(f"{LABELS[to]} refused — the final-products archive does not cover the production:\n  "
+                          + "\n  ".join(rep["problems"]))
+        entry["evidence"] = {k: rep[k] for k in ("archive_kind", "products_archive", "products_folder",
+                                                 "manifest_sha256", "archived_files", "local_files", "local_matched",
+                                                 "local_preserved", "local_by_plan", "closeout_plan")}
+        entry["evidence"]["verified_at"] = now()
+    elif to in ("local-cleanup", "archived"):
         vroot, vault = vault_root(vault_config, inspector)
         rep = verify_vault_copy(prod, doc, vroot, hasher=hasher, vault=vault)
         if not rep["ok"]:
             raise Refused(f"{LABELS[to]} refused — the vault copy is not verified:\n  " + "\n  ".join(rep["problems"]))
         entry["evidence"] = {k: rep[k] for k in ("archive", "media_checked", "local_files", "local_matched",
                                                  "local_relocated")}
+        entry["evidence"]["archive_kind"] = "envelope"
         entry["evidence"]["verified_at"] = now()
         if rep.get("relocated"):
             doc["relocated"] = rep["relocated"]      # survives the cleanup that removes the local links
@@ -765,8 +981,7 @@ def transition(prod, to, by, pol, note=None, approved_by=None, deliverables=(), 
     if to != "archived":
         doc = save(prod, doc)
         if to == "local-cleanup":                 # survives the cleanup that may remove the local folder
-            vroot, _ = vault_root(vault_config, inspector)
-            V.write_json(V.safe_under(vroot, doc["archive"]) / "lifecycle.json", doc)
+            V.write_json(record_path(doc, vault_config, inspector), doc)
         update_index(prod, doc)
         return doc, []
     return archive_record(prod, doc, vault_config, inspector)
@@ -788,12 +1003,11 @@ def archive_record(prod, doc, vault_config=None, inspector=None):
     errs = validate(doc)
     if errs:
         raise Refused("invalid lifecycle document: " + "; ".join(errs))
-    vroot, _ = vault_root(vault_config, inspector)
-    folder = V.safe_under(vroot, doc["archive"])
+    target = record_path(doc, vault_config, inspector)
     left, kept = remaining_local(prod, doc)
     if left:                                   # files appeared after the transition's check: nothing is recorded
         raise Refused(f"Archived refused — {len(left)} local files appeared during archiving: {', '.join(left[:8])}")
-    V.write_json(folder / "lifecycle.json", doc)         # beside manifest.json, outside data/: the envelope is unchanged
+    V.write_json(target, doc)          # beside manifest.json, outside data/ (or in .provenance/): the archive verifies
     removed = []
     if kept:
         save(prod, doc)
@@ -929,10 +1143,14 @@ def main(argv=None):
     s.add_argument("--approved-by", help="the director, for Approved")
     s.add_argument("--deliverable", action="append", default=[], help="deliverable sequence name (repeatable)")
     s.add_argument("--archive", help="vault-relative archive destination (vault.py archive --destination)")
+    s.add_argument("--products-archive", help="vault-relative final-products archive (cleanup.py archive-products --vault)")
+    s.add_argument("--products-folder", help="local final-products folder (cleanup.py archive-products --to)")
     s.add_argument("--vault-config")
     s = sub.add_parser("verify", help="run the vault guard read-only")
     s.add_argument("--project", required=True)
     s.add_argument("--archive")
+    s.add_argument("--products-archive")
+    s.add_argument("--products-folder")
     s.add_argument("--vault-config")
     s.add_argument("--json", action="store_true")
     s = sub.add_parser("exception", help="record an explicit local-cleanup exception")
@@ -968,6 +1186,14 @@ def main(argv=None):
             return 0
         if a.cmd == "verify":
             doc = load_any(prod, a.vault_config)
+            if a.products_archive or a.products_folder or (final_products_kind(doc) and not a.archive):
+                if a.products_archive or a.products_folder:
+                    doc = dict(doc, archive_kind="final-products", products_archive=a.products_archive,
+                               products_folder=str(Path(a.products_folder).expanduser().resolve())
+                               if a.products_folder else None)
+                rep = verify_final_products(prod, doc, pol, a.vault_config)
+                print(json.dumps(rep, indent=1, ensure_ascii=False))
+                return 0 if rep["ok"] else 2
             vroot, vault = vault_root(a.vault_config)
             rep = verify_vault_copy(prod, doc, vroot, archive=a.archive, vault=vault)
             if a.json:
@@ -987,7 +1213,9 @@ def main(argv=None):
             return 0
         if a.cmd == "set":
             doc, removed = transition(prod, a.state, a.by, pol, a.note, a.approved_by, a.deliverable, a.archive,
-                                      a.vault_config)
+                                      a.vault_config, products_archive=a.products_archive,
+                                      products_folder=str(Path(a.products_folder).expanduser().resolve())
+                                      if a.products_folder else None)
             print(f"{doc['production']}: {LABELS[doc['history'][-1]['from']]} -> {LABELS[doc['state']]}")
             if removed:
                 print(f"local stub removed ({len(removed)} paths); the vault record is authoritative")

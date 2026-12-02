@@ -6,18 +6,26 @@ No dates. Things move up when they have been used in a real production, generali
 
 Everything in [Capabilities](capabilities.md): the 13-stage workflow, native Premiere editing through prmcp, footage and music analysis, motion graphics on macOS, sound mixing with the audio gate, platform versions and verified exports.
 
-## Next: SPLICE 87 Studio and Adobe applications
+SPLICE 87 Studio, the local visual catalogue (`scripts/studio.py`), is released in 1.14.0.
+
+## Next: Adobe applications
 
 Premiere stays the main production environment. Planned, not implemented:
 
-- **SPLICE 87 Studio**: a local visual catalogue of the technique cards, motion components, visual families and
-  example renders, built on the brand tokens in `docs/branding/tokens.css`.
 - **After Effects, Illustrator and Photoshop**: native creative assets (map and title templates, cover and thumbnail
   layouts, photo treatments) produced from the same per-film art direction the motion kit uses, through the simplest supported adapter and a per-application single-operator lease.
   The [Phase 3 candidate](adobe-continuation.md) has typed AE/PS packages and a native verified synthetic PSD;
   AE rendering and automatic AME queue control remain unverified/incomplete.
 - **Cross-application workflows**: a graphic designed in Illustrator or animated in After Effects placed in the
   Premiere edit, with its editable source counted as a required dependency by `cleanup.py`.
+
+## Released in 1.14.0
+
+SPLICE 87 Studio. See [1.14.0](releases/1.14.0.md).
+
+## Released in 1.13.0
+
+Media intelligence (one Apple Photos subsystem, catalogue, triage, transcription) and final-products archiving. See [1.13.0](releases/1.13.0.md).
 
 ## Released in 1.12.0
 
@@ -120,12 +128,12 @@ Next for it: photocopier, editorial grid and split-flap techniques (reserved in 
 
 These are being built in a long-form documentary production (a personal film that grows over a year, with long and short companion films):
 
-- **Media-source adapters**, starting with Apple Photos. Import by date window, album and keyword, with iCloud originals downloaded for exactly that selection, is in 1.3.0 (`scripts/photos_import.py`). Still to come: discovery by place and person, and retrieving only the originals a cut uses.
-- **Persistent media catalogue**: one record per asset with stable identifiers, so a library is analysed once and only new material is processed (**incremental ingestion**).
-- **Adaptive frame sampling and contact sheets**: more frames where the picture changes, fewer where it doesn't; visual analysis cached and reused.
-- **Local multilingual transcription** with whisper.cpp: Spanish, English and mixed speech, timestamped, with uncertain words marked rather than guessed. Transcripts cached per asset.
-- **Dialogue discovery**: search transcripts for moments (laughter, a phrase, a name) and jump to the timecode.
-- **Privacy policies for processing**: which assets may be analysed locally only, and which may be viewed by a cloud agent.
+- **Media-source adapters**: Apple Photos discovery by place and person beyond the osxphotos enrichment, and retrieving only the originals a finished cut uses.
+- **Dialogue discovery**: a dedicated search over transcripts for moments (laughter, a phrase, a name) that jumps to the timecode (today: `media_catalog.py query` on `segments`).
+- **Deep-review import**: a small importer for deep-review notes and moments, instead of hand-written rows.
+- **Deleted-asset detection** and re-keying after a Photos library moves.
+
+Released in the media-intelligence update (Unreleased): the persistent media catalogue with stable ids and incremental ingestion, on-demand iCloud originals through the one PhotoKit helper, adaptive deep sheets and labelled contact sheets with visual-note caching, local multilingual transcription with whisper.cpp (uncertain words flagged, transcripts cached per asset), and the processing policy with privacy holds (`references/media-sources.md`, `references/media-intelligence.md`).
 
 ## Planned from the 2026 family-film production (documented in references, not yet code)
 

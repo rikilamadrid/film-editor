@@ -5,7 +5,9 @@ FILM_EDITOR_HOME and storage policy, files parked in a quarantine folder instead
     python3 tests/demo_cleanup.py [--keep]
 
 inventory -> approve-version v04 (plan) -> apply -> verify -> recover one file -> lifecycle Approved ->
-closeout final-cut (plan) -> apply -> verify, printing the inventory before and after.
+final-products archive (local folder, copy-first, verified) -> closeout with the default final-products profile
+(plan) -> apply refused without --remove-editable-project -> apply with it -> verify, printing the inventory before
+and after.
 """
 import json
 import os
@@ -21,7 +23,7 @@ sys.path.insert(0, str(SKILL / "scripts"))
 sys.path.insert(0, str(SKILL / "tests"))
 import lifecycle as L  # noqa: E402
 import storage as S  # noqa: E402
-from test_cleanup import build_production  # noqa: E402
+from test_cleanup import build_production, enrich_delivery  # noqa: E402
 
 CLI = [sys.executable, str(SKILL / "scripts" / "cleanup.py")]
 
@@ -86,23 +88,39 @@ def main():
             L.transition(prod, to, "demo", pol)
         L.transition(prod, "approved", "demo", pol, approved_by="director", deliverables=["TRIP YT fine v04"],
                      delivery=stub)
-        print("lifecycle: Approved, deliverable TRIP YT fine v04")
+        enrich_delivery(prod)
+        print("lifecycle: Approved, deliverable TRIP YT fine v04 (delivery package: YouTube, Instagram, cover, "
+              "thumbnail, credits, licence, one approved extra)")
 
-        step("7. Closeout, final-cut profile: plan")
+        step("7. Final-products archive into a local folder (no vault needed)")
+        films = TMP / "Films"
+        films.mkdir()
+        out = json.loads(run("archive-products", "--project", prod, "--to", films, "--apply", show=False))
+        print(f"{out['status']}: {out['destination']} ({out['file_count']} files, "
+              f"{len(out['duplicates_collapsed'])} duplicate collapsed by checksum)")
+        for d, _, names in sorted(os.walk(films)):
+            for n in sorted(names):
+                print("   ", os.path.relpath(os.path.join(d, n), films))
+
+        step("8. Closeout, default final-products profile: plan")
         plan2 = json.loads(run("closeout", "--project", prod, "--json", show=False))
         print(Path(plan2["summary"]).read_text())
 
-        step("8. Apply the closeout")
+        step("9. Apply without the editability confirmation: refused, nothing moves")
+        run("apply", "--project", prod, "--plan", plan2["plan_id"], "--confirm", plan2["token"],
+            "--quarantine", quarantine, show=False, expect=2)
+
+        step("10. Apply with --remove-editable-project (the director said: this ends re-editing, go ahead)")
         out = json.loads(run("apply", "--project", prod, "--plan", plan2["plan_id"], "--confirm", plan2["token"],
-                             "--quarantine", quarantine, show=False))
+                             "--quarantine", quarantine, "--remove-editable-project", show=False))
         print(f"moved {out['moved']} files; contributions copied: {out['contributions_copied']} "
               f"(to {Path(os.environ['FILM_EDITOR_HOME']) / 'contributions'})")
 
-        step("9. Verify the closeout")
+        step("11. Verify the closeout")
         v = json.loads(run("verify", "--project", prod, "--plan", plan2["plan_id"], show=False))
         print(f"ok={v['ok']} problems={v['problems']} notes={v['notes']}")
 
-        step("10. Inventory after")
+        step("12. Inventory after")
         run("space", "--project", prod)
         step("Plans")
         for p in json.loads(run("list", "--project", prod, show=False)):

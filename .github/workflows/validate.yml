@@ -48,8 +48,12 @@ jobs:
         run: |
           python3 splice87/tests/test_vault.py
           python3 splice87/tests/test_vault_library.py
-      - name: Apple Photos import (osxphotos mocked)
-        run: python3 splice87/tests/test_photos.py
+      - name: Apple Photos import (osxphotos mocked) and PhotoKit verification (fake photos_kit)
+        run: |
+          python3 splice87/tests/test_photos.py
+          python3 splice87/tests/test_photos_verify.py
+      - name: Media intelligence (catalogue, fake PhotoKit fetch, triage, boundaries, transcription, sheets)
+        run: python3 splice87/tests/test_media_intelligence.py
       - name: Premiere client and connector preflight (fake MCP server, no Premiere)
         run: |
           python3 splice87/tests/test_premiere_client.py
@@ -66,6 +70,10 @@ jobs:
         run: python3 splice87/tests/test_delivery.py
       - name: Cleanup plans, fail-closed apply, verify and recovery (synthetic productions and vault)
         run: python3 splice87/tests/test_cleanup.py
+      - name: SPLICE 87 Studio generator (no render on Linux)
+        run: python3 splice87/tests/test_studio.py
+      - name: Release gate logic
+        run: python3 splice87/tests/test_release_gate.py
       - name: Whole suite in one process (test isolation)
         run: python3 -m unittest discover -s splice87/tests
       - name: Shell syntax
