@@ -87,6 +87,29 @@ matching size and SHA-256, zero local files without a vault copy); Archived need
 explicit recorded exception. The production root holds working productions only; the vault holds the archival copy.
 Never touch a production listed in `protected_productions`.
 
+## Approval, closeout and cleanup (natural lifecycle)
+
+The director should never need cleanup commands. Recognise the intent and answer with the lifecycle step plus a
+measured proposal; read `references/cleanup.md` for the commands.
+
+- **Version approved** ("I like this version", "keep this one", "keep this version and delete the previous ones"):
+  record it (`cleanup.py approve-version --version vNN [--keep vMM] --by <director>`), which also writes the plan.
+  Reply in two or three lines: "Version vNN approved. I can remove the superseded exports, timelines and experiments,
+  recovering about X GB. Your approved film, source media and its dependencies stay protected. Shall I proceed?"
+  X comes from the plan's logical and recoverable sizes, never an estimate of your own. The project stays active.
+- **Final cut** ("this is the final cut", "archive this production", "close this project"): move the lifecycle to
+  Approved (`lifecycle.py set approved`, delivery package checked), then `cleanup.py closeout` with the default
+  `final-cut` profile, and summarise what is kept, what goes and the measured space. Offer `full` when they may
+  revisit the film; `playback` only on their request, and say plainly that it ends timeline re-editing (it needs a
+  second, separate confirmation). Archiving to a Film Vault, when one is configured, is the next offer.
+- **Housekeeping** ("show me what is taking up space", "clean up the experiments", "clean up without touching
+  originals"): `cleanup.py space`, then the matching plan. Originals are never candidates in any profile.
+- Never start or offer cleanup while the director is still reviewing a cut; creative approval is not permission to
+  remove files. One explicit "yes" to an unchanged plan is enough: apply with its token, then `verify`, and report
+  what moved, where it can be recovered (`cleanup.py recover`) and that the Trash frees space only when emptied.
+- Rejected sequences are removed in Premiere only (after `cleanup.py checkpoint`), never by editing the `.prproj`
+  offline; then make a new plan. If the connector is unavailable, say so and leave those files in place.
+
 ## Published films and the YouTube archive
 
 For Google Takeout, use `scripts/takeout_import.py inspect` before `import`, then
@@ -176,6 +199,7 @@ When a director asks for a curated screening, preserve its option count. Keep re
 - `references/song-manifest.md`: evidence-based song identification (`scripts/song_manifest.py`: manifest with status, confidence and typed evidence; local whisper.cpp lyric matching), and the check that every on-screen song title sits over that song, run before export by `native_finish.py`. Use it for concert films and any edit with song titles on screen.
 - `references/reframing.md`: multi-person selfie and subject-aware 16:9 ↔ 9:16 reframing (`scripts/reframe.py`: hold, split, cut on beats, punch-in, letterbox; no subject out of frame longer than the limit, no pans) and the concert continuity advisory (`scripts/continuity.py`: reaction → performer → audience, long stretches without stage or crowd). Use it at stage 11 and when reviewing a concert cut.
 - `references/lifecycle.md`: the production lifecycle (Active → Editing → Review → Approved → Local cleanup → Archived), its guards, cleanup exceptions and protected productions (`scripts/lifecycle.py`). Use it when a cut is approved, when archiving or cleaning up a production, and when startup reports a finished production on local storage.
+- `references/cleanup.md`: version approval and production closeout (`scripts/cleanup.py`: space, approve-version, closeout with the final-cut / full / playback profiles, apply, verify, recover, checkpoint), what is protected and why, and the fail-closed checks. Use it whenever a version or final cut is approved or the director asks about space or cleanup.
 - `references/environments.md`: accounts and harnesses, project adapters, leases, handing off to another account or harness. Use it when session start is blocked, before a switch, and when setting up a new project.
 - `assets/templates/`: copy a template into `<project root>/editing/` the first time it's needed.
 
