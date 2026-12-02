@@ -373,9 +373,10 @@ def production_of(path, pol):
     # no marker at or above the path: a project kept in a sub-folder (Prod/Premiere/a.prproj) still makes the
     # nearest ancestor holding one, within SHALLOW levels, the production. The path's own subtree is left to
     # productions_within (a folder of productions is refused there). Fail closed if it cannot be read.
+    temp_roots = _temp_roots()
     for c in p.parents:
-        if c == Path.home() or c == Path(c.anchor):
-            break
+        if c == Path.home() or c == Path(c.anchor) or c in temp_roots:
+            break  # a shared temp folder is never a production, whatever other sessions left in it
         try:
             if c.is_dir() and _marker_below(c, SHALLOW):
                 return c
@@ -385,6 +386,18 @@ def production_of(path, pol):
 
 
 SHALLOW = 1
+
+
+def _temp_roots():
+    """The shared temp folders (resolved): a stray project file left there by another session must not make the
+    whole folder read as one production, or every test and tool working in a temp subfolder is refused."""
+    roots = set()
+    for r in (tempfile.gettempdir(), "/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"):
+        try:
+            roots.add(Path(r).resolve())
+        except (OSError, RuntimeError):
+            pass
+    return roots
 
 
 def _marker_below(c, depth):
