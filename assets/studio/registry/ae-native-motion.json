@@ -1,0 +1,18 @@
+{
+  "id": "ae-native-motion",
+  "section": "titles",
+  "title": "Native motion study recipes",
+  "app": "after-effects",
+  "status": "experimental",
+  "summary": "Kinetic type, lower third, symbolic route and camera-depth packages; live AE creation/render remain pending.",
+  "requires": [
+    "macOS",
+    "Installed Adobe application and Automation permission"
+  ],
+  "command": "python3 scripts/adobe_ae.py build kinetic_type --project ROOT --out ROOT/graphics/type_v01",
+  "evidence": "Kinetic type has native creation/readback/render evidence. Other recipe packages remain experimental pending their own native tests; no Premiere import verified.",
+  "preview": {
+    "kind": "none"
+  },
+  "editable_source": ".aep"
+}

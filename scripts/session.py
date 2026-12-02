@@ -338,6 +338,15 @@ def describe(holder):
     return f"{h.get('harness')} · {h.get('config_dir')} · pid {h.get('pid')}"
 
 
+def application_lease_path(app):
+    """Adobe app lease path. Premiere retains its established machine-wide path."""
+    if app == "premiere":
+        return PREMIERE_LEASE
+    if app not in {"after-effects", "photoshop", "media-encoder"}:
+        raise ValueError("unsupported application")
+    return DATA / "leases" / (app + ".json")
+
+
 def lease_path(project):
     return Path(project) / ".film-editor" / "lease.json"
 

@@ -117,3 +117,9 @@ These are being built during a long-form documentary production and are planned 
 | iCloud on-demand retrieval per cut | Fetch only the originals a cut needs, after the edit has chosen them | Optional; reports what it would download first (as `photos_import.py inspect` does for a selection) |
 | whisper.cpp | Local multilingual transcription (Spanish, English, mixed) with timestamps, uncertain words marked as uncertain | Optional; model weights downloaded by the user, never bundled |
 | Visual analysis cache | Adaptive frame sampling and contact sheets, analysed once and reused | Builds on `analyze_footage.py` |
+
+## Adobe creative departments (Phase 3 candidate)
+
+[Capability discovery](adobe-capabilities.md) records installed versions and supported interfaces. Bounded AE and Photoshop recipes use a local AppleScript bridge; there is no new resident connector and no changes to the Premiere connector. [Creative routing](../references/adobe-routing.md) explains when to use each department. [Operational evidence](adobe-validation.md) distinguishes offline packages from native files and rendered output.
+
+Photoshop's synthetic layered cover was saved and reopened in Photoshop 28. After Effects recipes remain experimental pending successful native execution and rendering. The [delivery journal](../references/adobe-delivery.md) tracks externally submitted jobs and independently verifies outputs; automatic AME queue management remains unavailable. Premiere 26 versus AE/AME 27 prevents assuming Dynamic Link compatibility. No application preference, plugin installation or global skill installation is performed by these tools.
