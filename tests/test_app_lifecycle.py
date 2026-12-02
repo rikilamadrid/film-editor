@@ -10,7 +10,7 @@ Regressions encoded here:
 - 2026-12-02: a Cmd-Q keystroke reached the frontmost app (not Premiere) after `activate` timed out. The module must
   never send keystrokes or signals to applications.
 """
-import json, os, re, sys, tempfile, unittest
+import json, os, re, shutil, sys, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -58,7 +58,8 @@ class NoBoundary:
 
 class Lifecycle(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
+        self.tmp = Path(tempfile.mkdtemp(prefix="s87-lifecycle-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)   # leftover .prproj/.film-editor in /tmp poisons production detection
         self.root = self.tmp / "Film"
         self.root.mkdir()
         self.target = os.path.realpath(self.root / "Film.prproj")

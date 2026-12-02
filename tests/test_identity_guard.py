@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """tools/identity_guard.py: only the owner's GitHub noreply (and GitHub bot/merge addresses) may be published."""
-import os, subprocess, sys, tempfile, unittest
+import os, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import identity_guard as ig  # noqa: E402
@@ -8,7 +8,8 @@ import identity_guard as ig  # noqa: E402
 
 class Guard(unittest.TestCase):
     def repo(self, email):
-        d = tempfile.mkdtemp()
+        d = tempfile.mkdtemp(prefix="s87-guard-test-")
+        self.addCleanup(shutil.rmtree, d, True)
         env = dict(os.environ, GIT_AUTHOR_EMAIL=email, GIT_COMMITTER_EMAIL=email, GIT_AUTHOR_NAME="x", GIT_COMMITTER_NAME="x")
         subprocess.run(["git", "init", "-q", d], check=True)
         subprocess.run(["git", "-C", d, "commit", "-q", "--allow-empty", "-m", "c"], check=True, env=env)
