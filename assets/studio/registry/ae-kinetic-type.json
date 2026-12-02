@@ -1,0 +1,21 @@
+{
+  "id": "ae-kinetic-type",
+  "section": "titles",
+  "title": "Native editable kinetic typography",
+  "app": "after-effects",
+  "status": "verified",
+  "summary": "Editable title/context layers with eased position, scale and opacity, rendered as a transparent native QuickTime overlay.",
+  "requires": [
+    "After Effects27",
+    "macOS Automation permission",
+    "AE script file-write permission",
+    "ffmpeg / ffprobe"
+  ],
+  "command": "python3 scripts/adobe_ae.py build kinetic_type --project ROOT --out ROOT/graphics/type_v01",
+  "evidence": "AE27.0x78 synthetic AEP inspected: two layers, four position/opacity keys. aerender produced72 frames at640x360/24fps; decoded; sampled alpha0..255 and moving bounds. Premiere roundtrip not tested.",
+  "preview": {
+    "kind": "image",
+    "path": "assets/adobe/previews/ae-kinetic-type.png"
+  },
+  "editable_source": ".aep"
+}

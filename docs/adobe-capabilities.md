@@ -1,0 +1,68 @@
+# Adobe capability discovery
+
+Read-only discovery: 2026-12-02. This report separates an installed interface from an operation proven in an application. It contains no production media. The initial discovery did not launch, script, save or render in any Adobe application.
+
+## Evidence levels
+
+- **Verified discovery**: directly inspected installed bundle metadata, dictionaries or connector source. This does not prove a creative operation works.
+- **Experimental**: an official documented integration path exists, but this discovery has no local execution evidence.
+- **Unsupported here**: unavailable in this configuration, or deliberately excluded from the automated contract. This is not a claim that Adobe itself lacks the feature.
+
+Operational evidence produced later belongs in the implementation's test and demonstration report; it must name the exact tested scope rather than upgrading every operation in an application.
+
+## Installed applications
+
+Versions came from each application's `Contents/Info.plist`; dictionary observations came from XML inspection in `Contents/Resources`. These are reproducible without Apple Events or application launch.
+
+| Application | Installed version / build | Verified discovery |
+|---|---|---|
+| Premiere Pro 2026 | 26.3.0 / 26.3.0.93 | Existing prmcp CEP bridge; AppleScript dictionary also present |
+| After Effects 2027 | 27.0.0 / 27.0.0.78 | `ae.sdef` exposes `DoScript`, `DoScriptFile`; `aerender` executable and Render Engine installed |
+| Photoshop 2027 | 28.0.0 / 28.0.0 | `Photoshop.sdef` exposes `do javascript` accepting code or a file |
+| Media Encoder 2027 | 27.0.0 / 27.0.0.72 | No `.sdef` discovered; this does not exclude CEP, ExtendScript or UXP |
+| UXP Developer Tools | 2.4.0 / 2.4.0.2 | Installed; developer connection and plugin loading not tested |
+| Illustrator | Not found in Applications inventory | No local application automation available |
+
+## Integration decisions
+
+Premiere remains headquarters and retains its hardened prmcp client, startup gate and lease. Do not fork that connector to recreate timeline operations. The existing connector source exposes `get_export_presets`, direct `export_sequence`, and `queue_export`. Its queue implementation calls `app.encoder.encodeSequence` and optionally `startBatch`, returning an ID and output path. It does **not** establish completion, progress or independent output QA.
+
+For After Effects, start with bounded, repository-owned ExtendScript recipes invoked through the installed AppleScript interface, plus native project save/readback and `aerender`. This avoids a new resident server or panel for deterministic builds. Adobe documents ExtendScript and the script file/network permission; do not silently change that preference. Adobe's [script guide](https://helpx.adobe.com/after-effects/desktop/automate-in-after-effects/automate-animation/scripts.html) and [automated rendering guide](https://helpx.adobe.com/after-effects/desktop/render-and-export/automate-rendering/automated-rendering-network-rendering.html) establish the supported mechanisms. A dictionary declaration alone does not establish a successful bridge call.
+
+For Photoshop, the installed `do javascript` interface supports a small local JSX adapter without another connector. Keep new-document operations isolated from existing documents and restore changed preferences. UXP is the modern alternative: Adobe documents standalone `.psjs` files and debugging through UDT. It requires a different runtime/API from ExtendScript; do not send UXP code to the legacy JavaScript bridge. See [Photoshop developer options](https://developer.adobe.com/photoshop/) and [UXP scripting](https://developer.adobe.com/photoshop/uxp/ps_reference/media/uxpscripting/).
+
+For Media Encoder, reuse the Premiere queue tool where compatible. A persistent local delivery journal can record submission, uncertain interruption, failure and independently verified completion, but cannot invent host progress. Adobe now documents a [Media Encoder UXP API](https://developer.adobe.com/media-encoder/uxp/) in **public beta**. Its [Render Queue API](https://developer.adobe.com/media-encoder/uxp/media-encoder-api/render-queue/) starts at 27.0 and offers enqueue, job lookup, queue events, start/stop/pause and job logs. This is an experimental route for richer control, subject to [developer setup](https://developer.adobe.com/media-encoder/uxp/get-started/developer-tools/) and local testing. Do not install a plugin or enable developer mode silently.
+
+## Compatibility
+
+The installed Premiere is 26.x; AE and AME are 27.x. Adobe's [published Dynamic Link guidance](https://helpx.adobe.com/archive/en/after-effects/cc/2015/after_effects_reference.pdf) restricts linking to matching major releases, and an [After Effects engineering response](https://community.adobe.com/bug-reports-528/dynamic-link-from-ae-to-me-1215881) reiterates the constraint. Therefore Premiere↔AE and Premiere↔AME Dynamic Link are **unsupported by the current integration policy**, inferred from the version mismatch; no failed link attempt was performed. Matching AE↔AME major numbers make it a candidate, not a verified working link. Updates or side-by-side installation require director approval and coordination with the primary harness.
+
+Use a rendered interchange asset for the initial Premiere path: a transparent movie or image sequence where needed, plus the editable `.aep`/`.psd` and dependency sidecar. Actual codec/alpha interpretation, duration, frame rate, colour and placement still need native import/export evidence. File-based interchange avoids assuming Dynamic Link compatibility.
+
+## Operation matrix at discovery
+
+| Operation | Status | Evidence / remaining proof |
+|---|---|---|
+| Locate versions, AE/PS script dictionaries and AE renderer | Verified discovery | Installed metadata and XML inspected |
+| Native AE comp creation, editable text/shapes, keyframes, save | Experimental | ExtendScript path documented; synthetic build, reopen/readback and render required |
+| Kinetic type, lower thirds, masks, compositing, map/diagram motion | Experimental | Recipe-specific implementation and output validation required |
+| Camera movement, depth, parallax and 2.5D | Experimental | Native layers/camera recipe and visible rendered movement required |
+| Tracking, Roto Brush, automatic subject isolation | Unsupported here | No bounded implemented/trusted automated contract demonstrated; retain manual specialist workflow |
+| AE render queue / aerender | Experimental | Executable exists; successful native render, log and output QA required |
+| Reusable `.aep` animation systems | Experimental | Parameterized recipe plus reopen test required |
+| `.mogrt` packaging/import | Experimental | Do not equate editable AEP with a Premiere Motion Graphics template |
+| Layered PSD, editable type, graphic layouts, cutout masks | Experimental | PS bridge exists; PSD save/reopen, layer/mask inspection and export required |
+| Premiere queue submission | Verified discovery | Existing connector source, not a locally completed AME job |
+| AME queue/progress/error management through UXP | Experimental | Official public beta since 27.0; host activation and event reconciliation untested |
+| AME watched folder | Experimental | Must use dedicated folder/preset; never repurpose a production source folder |
+| Delivery completion / interrupted-job recovery | Experimental | Submission success and output existence alone are insufficient; journal reconciliation and QA needed |
+| Premiere 26 ↔ AE/AME 27 Dynamic Link | Unsupported here | Version-policy mismatch; no direct test attempted |
+| AE 27 ↔ AME 27 Dynamic Link | Experimental | Matching major version only; application test required |
+| Photoshop assets into AE / Premiere | Experimental | Native PSD/image import and rendered comparison required |
+| Illustrator orchestration | Unsupported here | Not installed; no justification for adding another app before AE shape/SVG workflows are exhausted |
+
+## Creative routing and Studio contract
+
+Use AE when temporal typography, layered compositing or depth carries the story; keep simple titles in Premiere or the existing motion kit. Use PS when a reusable layered image, graphic treatment or manual mask is the required editable source. Use AME for controlled delivery derivatives and batches, while preserving direct Premiere export and FFmpeg QA/fallback. Illustrator becomes justified only when a specific vector-authoring task cannot be served adequately by existing SVG/geodata and AE shapes.
+
+Recipes should consume the existing art-direction palette/type/easing and technique-card IDs rather than establish another style library. Preserve sound cue timing as a separate output; animation does not imply a mandatory sound effect. Publish capability entries under `assets/studio/registry/` using the shared status/evidence fields; mark only demonstrated operations `working` or `verified`. Every derived asset needs its version, editable source, input dependencies and outputs in the shared `.splice87.json` format. Never include machine-specific paths, account details or private footage in public evidence.
