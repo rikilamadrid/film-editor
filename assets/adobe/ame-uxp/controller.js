@@ -60,7 +60,7 @@ class Controller {
     async names() { return (await this.folder.getEntries()).map(entry => entry.name); }
     async append(state, detail) {
         // Serialize callback writes; immutable event names make partial writes visible.
-        this.serial = this.serial.then(async () => {
+        this.serial = this.serial.catch(() => {}).then(async () => {
             const previous = (await this.names()).filter(name => /^ame-event-\d{6}\.json$/.test(name));
             const index = previous.length ? Math.max(...previous.map(name => Number(name.slice(10, 16)))) + 1 : 1;
             if (index > 999999) throw new Error('Event limit reached');
@@ -126,7 +126,7 @@ class Controller {
             if ((await this.names()).includes('ame-submission-attempt.json')) {
                 throw new Error('Submission was already attempted; observe or reconcile, never replay');
             }
-            if ((await this.names()).includes(this.request.output)) throw new Error('Output already exists');
+            if ((await this.names()).some(name => name.toLowerCase() === this.request.output.toLowerCase())) throw new Error('Output already exists');
             const queue = this.app.RenderQueue;
             if (queue.getInstance().getStatus() !== queue.RENDER_QUEUE_STOPPED) {
                 throw new Error('AME queue must be stopped before adding this job');
@@ -141,6 +141,12 @@ class Controller {
             // This method is explicitly documented to enqueue WITHOUT starting the queue.
             const result = await queue.enqueueFile(source.nativePath, preset.nativePath,
                 this.folder.nativePath + '/' + this.request.output);
+            if (result && (result.jobId || result.jobGroupId)) {
+                // Keep host identifiers even when the receipt is odd, so the job can still be found and reconciled.
+                this.jobId = result.jobId || null; this.groupId = result.jobGroupId || null;
+                await this.append('receipt', {raw: {result: result.result, jobId: result.jobId || null,
+                    jobGroupId: result.jobGroupId || null, outputPath: result.outputPath || null}});
+            }
             if (!result || result.result !== 0 || !result.jobId || !result.jobGroupId ||
                     result.outputPath !== this.folder.nativePath + '/' + this.request.output) {
                 throw new Error('Submission returned no matching receipt; inspect host, never retry');
