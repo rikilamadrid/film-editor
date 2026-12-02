@@ -44,21 +44,21 @@ Use a rendered interchange asset for the initial Premiere path: a transparent mo
 | Operation | Status | Evidence / remaining proof |
 |---|---|---|
 | Locate versions, AE/PS script dictionaries and AE renderer | Verified discovery | Installed metadata and XML inspected |
-| Native AE comp creation, editable text/shapes, keyframes, save | Experimental | ExtendScript path documented; synthetic build, reopen/readback and render required |
-| Kinetic type, lower thirds, masks, compositing, map/diagram motion | Experimental | Recipe-specific implementation and output validation required |
-| Camera movement, depth, parallax and 2.5D | Experimental | Native layers/camera recipe and visible rendered movement required |
+| Native AE comp creation, editable text/shapes, keyframes, save | **Native-verified** (AE 27.0.0.78) | `adobe_ae.py build/run`: created, saved, readback of layers/keys; `parallax_depth` also closed and reopened natively |
+| Mask-reveal lower third, staggered kinetic type | **Native-verified** | `lower_third_reveal` (with `plate`), `type_stagger`: rendered with alpha, decoded, frame-measured (`adobe_qa.py`). Legacy `kinetic_type`, `lower_third` also native. Geographic route diagrams, compositing of footage: not done |
+| Camera movement, depth, parallax and 2.5D | **Native-verified** | `parallax_depth`: foreground moved 25 px vs 3 px for the sun in measured frames |
 | Tracking, Roto Brush, automatic subject isolation | Unsupported here | No bounded implemented/trusted automated contract demonstrated; retain manual specialist workflow |
-| AE render queue / aerender | Experimental | Executable exists; successful native render, log and output QA required |
+| AE render queue / aerender | **Native-verified** | `adobe_render.py`: QuickTime Animation with alpha, ffprobe and full decode |
 | Reusable `.aep` animation systems | Experimental | Parameterized recipe plus reopen test required |
 | `.mogrt` packaging/import | Experimental | Do not equate editable AEP with a Premiere Motion Graphics template |
-| Layered PSD, editable type, graphic layouts, cutout masks | Experimental | PS bridge exists; PSD save/reopen, layer/mask inspection and export required |
+| Layered PSD, editable type, graphic layouts, masks | **Native-verified** (Photoshop 28.0) | `adobe_ps_editorial.py` (photo on layer mask, clipped wash, text layers, 16:9/4:5), PSD saved and reopened with readback. Automatic cutouts/retouching: not done |
 | Premiere queue submission | Verified discovery | Existing connector source, not a locally completed AME job |
-| AME queue/progress/error management through UXP | Experimental | Official public beta since 27.0; host activation and event reconciliation untested |
+| AME queue/progress/error management through UXP | Experimental, **blocked** | Panel code reviewed and unit-tested; AME 27.0.0.72 never connects to UXP Developer Tools, so never loaded |
 | AME watched folder | Experimental | Must use dedicated folder/preset; never repurpose a production source folder |
-| Delivery completion / interrupted-job recovery | Experimental | Submission success and output existence alone are insufficient; journal reconciliation and QA needed |
+| Delivery completion / interrupted-job recovery | Unit-tested only | `adobe_delivery.py` journal, `adobe_ame.py qa`, `--ame-folder` binding: synthetic files only; no real AME job |
 | Premiere 26 ↔ AE/AME 27 Dynamic Link | Unsupported here | Version-policy mismatch; no direct test attempted |
 | AE 27 ↔ AME 27 Dynamic Link | Experimental | Matching major version only; application test required |
-| Photoshop assets into AE / Premiere | Experimental | Native PSD/image import and rendered comparison required |
+| Photoshop / AE assets into Premiere | Not tested | Premiere round trip (rendered ProRes alpha, PNG) pending a free Premiere; Premiere's connector verifies alpha movies on V2 |
 | Illustrator orchestration | Unsupported here | Not installed; no justification for adding another app before AE shape/SVG workflows are exhausted |
 
 ## Creative routing and Studio contract
