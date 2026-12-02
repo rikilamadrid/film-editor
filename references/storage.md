@@ -164,6 +164,10 @@ Temp roots are `/private/tmp/<project-slug>-*` and anything listed in `<project>
 
 The plan never contains anything referenced by a `.prproj`, anything in source or exports folders, anything outside the project and its temp roots, harness task or transcript files, or files modified in the last hour (they may be in use, for example by a running agent).
 
+Superseded versions (old exports, build folders, renders of rejected cuts) and the final closeout are not
+housekeeping: they go through `scripts/cleanup.py` with the director's approval (`references/cleanup.md`), which
+also answers "what is taking up space?" per production (`cleanup.py space`).
+
 ## Avoiding accumulation
 
 - **One full-resolution copy per film version.** Normalise loudness with a remux into the final file, then delete the Premiere master once verified. Better still, export the master to a temporary path inside `.film-editor/tmp/` and remove it in the same step.
