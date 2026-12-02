@@ -237,14 +237,16 @@ class Client:
         self._audit(tool, arguments or {}, text, bool(result.get("isError")))
         return {"tool": tool, "text": text, "is_error": bool(result.get("isError"))}
 
-    def call_json(self, tool, **arguments):
+    def call_json(self, tool, _timeout=None, **arguments):
         """Call a tool and return its result as data. Raises ClientError (code 2) when the tool reports an error.
+        `_timeout` overrides the client's per-call timeout for this call (a large import needs longer, and a
+        status query after a timeout needs shorter).
 
         prmcp mutations can answer with two JSON text blocks: the result, then a change report. The first block
         that parses as JSON is the result; text that is not JSON is returned as a string."""
         if is_denied(tool, self.denied):
             self.call(tool)                       # raises the refusal
-        result = self.request("tools/call", {"name": tool, "arguments": arguments}, label=tool)
+        result = self.request("tools/call", {"name": tool, "arguments": arguments}, timeout=_timeout, label=tool)
         blocks = [c.get("text", "") for c in result.get("content", []) if c.get("type") == "text"]
         self._audit(tool, arguments, "\n".join(blocks), bool(result.get("isError")))
         if result.get("isError"):

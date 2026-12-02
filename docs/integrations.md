@@ -17,6 +17,18 @@ Film Editor installs none of these and grants no permissions. Each one is someth
 
 prmcp is MIT-licensed, by zahediamrei, based on antipaster/Adobe-Premiere-Pro-MCP. It is not bundled or modified here. Some users harden their connector install further, for example by removing tools server-side. The skill's deny list does not depend on that.
 
+## Natural Earth (geography for maps)
+
+| | |
+|---|---|
+| Purpose | Country, coastline, lake, river and populated-place vectors and shaded-relief rasters for `motion_kit.py` maps |
+| Required | Only for map components |
+| Platforms | Any (data files) |
+| Install | `python3 scripts/geodata.py fetch` (SHA-256 pinned downloads into `FILM_EDITOR_HOME/geodata`; about 110 MB with rasters) |
+| Licence | Public domain (naturalearthdata.com); no attribution required, recorded in each graphic's manifest |
+| Status | **Tested** (1:110m, 1:50m vectors; 1:50m relief rasters) |
+| Limits | 1:50m is coarse below city scale: for a city route use a lawful historical or own plan image with the route declared symbolic. OSM tile servers are never used for rendering (their policy forbids bulk use) |
+
 ## ffmpeg and ffprobe
 
 | | |

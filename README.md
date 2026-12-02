@@ -38,6 +38,9 @@ Film Editor is not a language model, a video generator or a replacement for Prem
 | Story and editing | Paper edit, rough and fine cuts, J/L-cuts, pacing passes, alternates on cloned sequences | Verified in Premiere 26.3 |
 | Music-driven editing | Tempo, phrase and section maps; cutting on phrases, not every beat; music edits measured at the splice | Verified (scripts); listening stays with you |
 | Motion graphics and type | Titles, chapter cards and lower thirds rendered as ProRes 4444 with alpha, eased keyframes, safe areas | Verified on macOS (Swift renderer) |
+| Creative intelligence by default | Per-film creative direction and art direction, technique cards chosen by narrative job (and the ones left out), a gate before the paper edit, a style history so films don't repeat a look | New in 1.11 (`creative_direction.py`, `technique_search.py`, `references/techniques/`) |
+| Maps, annotation and archive motion | Globe arrivals, route maps from Natural Earth (actual or declared symbolic), region highlights, map windows onto footage, hand-drawn annotations, document read-alongs, photo cards and stacks, in six distinct style families | New in 1.11 (`motion_kit.py`, `geodata.py`); demonstrated in a plan-rendered film; Premiere build pending |
+| Designed sound for graphics | Original generated SFX placed from each graphic's cue sheet; quiet, spaced, humanised | New in 1.11 (`sfx_synth.py`, `sfx_cues.py`); measured, not heard |
 | Colour | Rec.709 SDR delivery, HLG sources conformed with Premiere's SDR Conform, colour-tag checks | Verified on one production's HLG sources |
 | Sound | Tracks organised by function, designed transitions, passage-by-passage loudness, audio gate | Verified (scripts and FCP XML import) |
 | Platform versions | YouTube 16:9 and Reels 9:16 (native portrait footage first) | Verified; square 1:1 specified and checked by QA, not yet produced |

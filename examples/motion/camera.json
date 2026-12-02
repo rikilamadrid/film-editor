@@ -1,0 +1,96 @@
+{
+ "size": [
+  1920,
+  1080
+ ],
+ "fps": 30,
+ "frames": 90,
+ "background": "#0e141c",
+ "layers": [
+  {
+   "id": "far",
+   "type": "rect",
+   "rect": [
+    0.1,
+    0.6,
+    0.8,
+    0.25
+   ],
+   "color": "#1d2a3a",
+   "z": 0.4
+  },
+  {
+   "id": "mid",
+   "type": "rect",
+   "rect": [
+    0.2,
+    0.5,
+    0.6,
+    0.3
+   ],
+   "color": "#2f4a63",
+   "z": 0.8
+  },
+  {
+   "id": "near",
+   "type": "rect",
+   "rect": [
+    0.3,
+    0.4,
+    0.4,
+    0.4
+   ],
+   "color": "#d9a441",
+   "z": 1.6,
+   "radius": 16
+  },
+  {
+   "id": "hud",
+   "type": "text",
+   "text": "HUD stays put",
+   "font": "Menlo",
+   "size": 36,
+   "color": "#ffffff",
+   "position": [
+    0.5,
+    0.1
+   ],
+   "z": 0
+  }
+ ],
+ "camera": {
+  "animate": {
+   "x": [
+    {
+     "f": 10,
+     "v": 0
+    },
+    {
+     "f": 70,
+     "v": 120,
+     "ease": "inOutCubic"
+    }
+   ],
+   "zoom": [
+    {
+     "f": 10,
+     "v": 1
+    },
+    {
+     "f": 70,
+     "v": 1.15,
+     "ease": "inOutCubic"
+    }
+   ]
+  },
+  "handheld": {
+   "amp": 3,
+   "freq": 1.4,
+   "seed": 4
+  }
+ },
+ "motionBlur": {
+  "samples": 4,
+  "shutter": 0.5
+ }
+}

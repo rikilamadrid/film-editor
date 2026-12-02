@@ -44,6 +44,10 @@ def run(*cmd, env=None, cwd=None):
     return p.returncode, p.stdout + p.stderr
 
 
+def frontmatter_text():
+    return (ROOT / "SKILL.md").read_text().split("---\n", 2)[1]
+
+
 def frontmatter():
     text = (ROOT / "SKILL.md").read_text()
     assert text.startswith("---\n"), "SKILL.md must start with YAML frontmatter"
@@ -70,6 +74,11 @@ def spec_frontmatter_fields_and_limits():
     """Mirrors the agentskills.io specification and the skills-ref validator's checks."""
     f, body = frontmatter()
     allowed = {"name", "description", "license", "allowed-tools", "metadata", "compatibility"}
+    # plain (unquoted) YAML scalars may not contain ": " or " #" (skills-ref parses strict YAML; CI failed on this once)
+    for line in frontmatter_text().splitlines():
+        key, sep, val = line.partition(": ")
+        if sep and key in ("description", "compatibility") and not val.startswith(("'", '"')):
+            assert ": " not in val and " #" not in val, f"{key}: unquoted value contains ': ' or ' #' (invalid YAML)"
     assert set(f) <= allowed, f"fields outside the specification: {set(f) - allowed}"
     name = unicodedata.normalize("NFKC", f["name"])
     assert 1 <= len(name) <= 64 and re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name), f"bad name {name!r}"

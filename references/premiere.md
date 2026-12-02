@@ -55,7 +55,7 @@ project's `.claude/settings.json` and `.claude/settings.local.json` (tool names,
 `mcp__premiere-connector__save_*`, `mcp__premiere-connector__*` or the bare server name): a project can add tools,
 never remove one. A denied tool is refused and never sent; a `call` sequence that contains one is refused whole,
 before anything is sent. Each call has a timeout (`--timeout`, default 90 s); a timeout is reported with the
-modal-dialog diagnosis and exit 4. A sequence of calls stops at the first tool error. If a harness connector is already running,
+modal-dialog diagnosis and exit 4 (after one, nothing is retried: re-read the real state, see §6b *Resume by reconcile*). A sequence of calls stops at the first tool error. If a harness connector is already running,
 prmcp relays the client through it, so there is still one link to the panel. Every rule in this manual applies to
 calls made through the client exactly as to harness tool calls.
 
@@ -287,6 +287,8 @@ locally: `get_project_items recursive:true`, then test every `mediaPath` exists 
   The director reviews them side by side in Premiere's project panel. Verified with three openings of different
   lengths from one base.
 - Approval: `rename_sequence` to append ` APPROVED`. Never mutate an APPROVED sequence; clone it to continue.
+- Surgical revision: `native_build.py --update` is this rule applied to a plan diff: it clones the existing sequence to the next
+  version (`clone_sequence`, §6b) and changes only the clone. It never edits a sequence in place and refuses an APPROVED one.
 - `get_sequences` also lists checkpoint copies (`… · before <tool> HH:MM:SS`, `… · replaced HH:MM:SS`) from the
   `prmcp checkpoints` bin; ignore them when choosing what to edit. The connector keeps the newest 10 per
   sequence. `clear_checkpoints` and `delete_sequence` only on the director's request.
@@ -372,12 +374,75 @@ Lessons they encode, verified on Premiere 26.3 in production:
   0.975 = −2.5 dB and 0.85 = −15 dB (0.85 set by mistake crushed the loudness range from 5.7 to 2.0 LU).
   "Limit True Peak" is property index 7 (set 1). Convert with `premiere_levels.py level|limiter VALUE [--reverse]`.
 
+### Execution safeguards (journal, imports, leases, surgical updates)
+
+Each rule below exists because a real production lost time or work to its absence.
+
+- **Build journal.** Every mutation step (bin, import batch, sequence, track setup and rename, each clip placement, its
+  transform and keyframes, Lumetri, audio levels, Hard Limiter, markers) is appended to
+  `<project>/.film-editor/builds/<sequence name>.jsonl` before it runs (`intent`) and after it (`done`, with the returned
+  ids), and fsynced. A `halt` record says why a run stopped; a final `state` record lists every placed item (plan `id`,
+  source, start, end, track, content hash, clip id) and is what `--update` matches against. A journal whose build
+  finished (it has a `state`) and whose sequence is gone is set aside as `.old`; an unfinished one is never mixed into a
+  new build.
+- **Resume by reconcile.** After any exit 4, 5 or 7 a plain re-run is refused (exit 2, nothing sent): a blind re-run
+  duplicates imports and clips. `native_build.py ... --resume` first reads Premiere's ACTUAL state (project items, the
+  sequence, `get_timeline_clips`), reconciles it with the journal and the plan, skips every step whose effect is verifiably
+  present (a clip is matched by type, track, start, end and source name), repeats a started step only when its effect is
+  verifiably absent, and continues from the first missing one. Steps that cannot be read back and are not idempotent
+  (`apply_effect`: Lumetri and Hard Limiter; `add_markers`) are never repeated blindly: a started, unconfirmed one stops
+  the resume (exit 2) and names itself. Check it in Premiere, then `--resume --redo-unverified`. Idempotent steps
+  (`rename_track`, transforms, keyframes, levels, locks) are simply repeated. Without a journal an existing sequence
+  cannot be reconciled: bump the version.
+- **Imports: reuse, batch, fail fast.** Before importing, the builder looks up each file's project item by name, media
+  path and size and reuses it; a same-named item from another path or of another size stops the build (exit 2) instead of
+  creating a duplicate. The rest is imported before the sequence is created, in batches (`--import-batch`, default 8),
+  each with its own timeout (`--import-timeout`, default 300 s) so one slow batch does not hide behind the 90 s default.
+  On a timeout it queries the project for what arrived, records it (`timeout` journal record), stops with exit 4 and names
+  the likely cause: a modal dialog in Premiere (media offline or unsupported, a codec or save prompt, a warning, a crash
+  report). It never retries. The director dismisses the dialog; `--resume` then imports only what is missing.
+- **Surgical updates.** `native_build.py --update --plan NEW.json --name "SEQ v07"` (plan items need an `id`; graphics
+  layers get one from their file and start) applies the plan diff to the existing sequence per §5's versioning: it
+  verifies the source against its journal, `clone_sequence`s it to the next version (`SEQ v08`, or `--to`), makes a
+  `create_checkpoint`, and then only removes the clips of removed, moved and changed items and places the moved, changed
+  and added ones; unchanged items and the source version are untouched. The report lists `unchanged`, `removed`, `moved`,
+  `changed`, `added`. A marker that is new is added; one that was removed or changed is reported (`markers_not_removed`),
+  not touched. It refuses an APPROVED sequence (as source or target), a sequence with no finished journal, one changed by
+  hand since its build, and an existing target (use `--resume` to continue an interrupted update). The clone uses `clone_sequence {sequence, newName}` and the checkpoint `create_checkpoint {label}`
+  (checked against the connector's tool schemas).
+- **Lease safety in chains.** The Premiere lease is checked at the start (`session.py check --premiere --generation N`, N the
+  project-lease generation read from the lease at start or given with `--generation`), again before every batch import
+  and every `--lease-every` (default 10) mutations. A failed check stops the build immediately with exit 7; nothing further
+  is sent, not even the track unlock (a resume redoes it). `native_finish.py` re-checks before every export, correction
+  and save the same way. A shell or Python chain that drives several builds or finishes must stop at the first non-zero
+  exit, and above all at 7: `native_build.py ... || exit $?` (or `set -e`), never `;` or `|| true`. Exit 7 means another
+  session may be operating Premiere: do not retry or take the lease over without the director.
+- **Cleanup order.** `session.py release` and `check` need the project folder, its markers and `.film-editor/`. Cleanup
+  paths (`storage.py archive-dirs`, `vault.py reclaim-apply`, `lifecycle.py` archiving) call
+  `session.release_before_cleanup` first: this session's leases are released (a dead session's are removed), a lease held by
+  another live session refuses the cleanup, and only then is anything of the project removed. `release` and `handoff` also work
+  on a project whose markers were already removed, and never recreate it.
+
 Limitations: verified on one Premiere version and one production; the fake server in the tests reproduces the
 behaviours above but not Premiere. Keyframes support position, scale, rotation, opacity and the four crops. Looks are
 limited to explicit Lumetri values and the `bw` and `xerox` presets (saturation 0; the xerox preset also contrast
 45, blacks −20); a full photocopier treatment is a package PNG (see `creative-structures.md` §7). Track and clip volume read-back after `set_track_volume` is measured in
-the export, not read from Premiere. A timeout mid-build leaves a partial sequence: re-read it, never re-run the
-build onto the same name (it refuses), and build the next version.
+the export, not read from Premiere. A timeout mid-build leaves a partial sequence: `--resume` reconciles it with Premiere's real state (see
+*Execution safeguards*); if no journal exists, bump the version.
+
+## 6c. FFmpeg plan preview (`scripts/plan_preview.py`), only when Premiere is unavailable
+
+`plan_preview.py OUT/<name>.plan.json OUT.mp4 [--range S E] [--size WxH] [--no-label] [--replace]` renders the resolved
+`edit_build` plan to H.264/AAC with FFmpeg: tracks composited bottom to top at the plan size and fps (fill, fit and
+paper framing, `scale`, `x`/`y`, `crop`, `crop_lr`, `v_delay`, rotation, VFR conformed), ProRes 4444 alpha cards with
+straight alpha, the paper ground, shot sound at `rec_in - a_lead` with `gain_db` and fades, music with the plan's
+ducking keys, optional top-level `sfx` stems (`[{path, rec_in, rec_out, src_in, gain_db}]`, added to the plan after
+`edit_build`; mixed like music but never ducked and never ducking), 48 kHz stereo with a safety limiter (not loudness)
+and an `ebur128` report. Long plans render segment by segment. It is a **labelled sketch, never the edit**: the label
+"PLAN PREVIEW: not a Premiere export" is burned in (`--no-label` drops it; the metadata comment still says so), it
+refuses to overwrite without `--replace`, never writes beside source media, and passes the storage gate. Limits: no
+motion effects, transitions, Lumetri or Premiere audio effects; cards are laid at native size; the loudness is the
+preview's own mix.
 
 ## 7. Known limits of this setup
 

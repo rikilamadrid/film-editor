@@ -1,0 +1,76 @@
+{
+ "size": [
+  1920,
+  1080
+ ],
+ "fps": 30,
+ "frames": 90,
+ "background": "#101418",
+ "layers": [
+  {
+   "id": "map",
+   "type": "geo",
+   "view": [
+    0,
+    5,
+    1.7
+   ],
+   "raster": {
+    "image": "assets/relief.png",
+    "bounds": [
+     -45,
+     -25,
+     45,
+     35
+    ]
+   },
+   "geojson": "assets/fictional-isles.geojson",
+   "fill": "#00000000",
+   "stroke": "#f4f1ea",
+   "highlight": [
+    "Southreach"
+   ],
+   "highlightColor": "#00000000",
+   "highlightStroke": "#ffd37a",
+   "highlightWidth": 4,
+   "graticule": {
+    "step": 10,
+    "color": "#ffffff33",
+    "width": 1,
+    "over": true
+   },
+   "animate": {
+    "rasterOpacity": [
+     {
+      "f": 10,
+      "v": 1
+     },
+     {
+      "f": 50,
+      "v": 0
+     }
+    ],
+    "borderDraw": [
+     {
+      "f": 30,
+      "v": 0
+     },
+     {
+      "f": 70,
+      "v": 1
+     }
+    ],
+    "zoom": [
+     {
+      "f": 0,
+      "v": 1.7
+     },
+     {
+      "f": 89,
+      "v": 2.1
+     }
+    ]
+   }
+  }
+ ]
+}

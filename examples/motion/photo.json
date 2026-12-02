@@ -1,0 +1,115 @@
+{
+ "size": [
+  1920,
+  1080
+ ],
+ "fps": 30,
+ "frames": 90,
+ "background": "#9a8f78",
+ "layers": [
+  {
+   "type": "texture",
+   "kind": "paper",
+   "color": "#d8cdb4",
+   "amount": 0.5,
+   "seed": 3
+  },
+  {
+   "id": "card",
+   "type": "photo",
+   "image": "assets/plate.png",
+   "rect": [
+    0.3,
+    0.12,
+    0.4,
+    0.62
+   ],
+   "border": 26,
+   "borderColor": "#f6f2e8",
+   "caption": "Archive plate, undated",
+   "captionFont": "Georgia",
+   "captionSize": 30,
+   "captionColor": "#3a342a",
+   "fit": "cover",
+   "focus": [
+    0.3,
+    0.5
+   ],
+   "shadow": {
+    "blur": 34,
+    "offset": [
+     10,
+     22
+    ],
+    "opacity": 0.4
+   },
+   "rotation": -4,
+   "z": 1.3,
+   "sfx": {
+    "event": "paper-land",
+    "cue": "impact",
+    "gain": -10,
+    "on": "land"
+   },
+   "animate": {
+    "cardY": [
+     {
+      "f": 0,
+      "v": -900
+     },
+     {
+      "f": 16,
+      "v": 0,
+      "ease": "outBack"
+     }
+    ],
+    "cardScale": [
+     {
+      "f": 0,
+      "v": 1.15
+     },
+     {
+      "f": 16,
+      "v": 1,
+      "ease": "outCubic"
+     }
+    ],
+    "rot": [
+     {
+      "f": 0,
+      "v": -14
+     },
+     {
+      "f": 18,
+      "v": -4,
+      "ease": "outBack"
+     }
+    ],
+    "scale": [
+     {
+      "f": 0,
+      "v": 1
+     },
+     {
+      "f": 89,
+      "v": 1.12
+     }
+    ]
+   }
+  }
+ ],
+ "camera": {
+  "animate": {
+   "x": [
+    {
+     "f": 0,
+     "v": 0
+    },
+    {
+     "f": 89,
+     "v": 30
+    }
+   ]
+  }
+ }
+}

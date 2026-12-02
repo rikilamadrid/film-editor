@@ -13,7 +13,8 @@ Conventions:
 - **Inputs:** the director's intent, the project `CLAUDE.md` (deliverables, constraints), the creative profile.
 - **Steps:** ask only what you can't infer: audience, feeling at the end, the story in one sentence, must-have moments, things to avoid, music direction and licensing context, deliverables and lengths. Propose answers from the profile and context, and let the director correct them.
 - **Start of project: a brief radar pass.** Spend one focused pass (minutes, not hours) on `references/creative-radar.md`: pick two or three principles that suit this footage and this brief, and note in the brief how each will be reinterpreted, not copied. Refresh an entry only if it is stale or missing; never claim to have watched a work you only read about.
-- **Output:** `editing/brief.md`, a new `editing/state.md`, and `editing/creative-continuity.md` from `assets/templates/creative-continuity.md`.
+- **Creative direction (default, minutes not hours):** run `scripts/creative_direction.py init --project <root> --film-type <type>`. Then draft the creative direction from the brief and the first look at the material: promise, protagonist, story spine, visual, musical and sound identity, and where photographs, maps, graphics and history could serve. The director corrects it; nothing is final yet.
+- **Output:** `editing/brief.md`, a new `editing/state.md`, `editing/creative-direction.md` (draft), and `editing/creative-continuity.md` from `assets/templates/creative-continuity.md`.
 - **Gate:** the director approves the brief.
 - **Load:** `references/craft.md` (storytelling, platforms), `references/creative-radar.md`.
 
@@ -42,15 +43,20 @@ Conventions:
 
 - **Purpose:** offer distinct directions before committing.
 - **Inputs:** brief, catalogue, profile, the reference library (`~/.film-editor/library/INDEX.md`), and any reference the director names for this film.
-- **Steps:** if the director gives a reference, fingerprint it first (`references/creative-reference.md`). Write three treatments that differ in kind, not just tempo: give each a different dominant language (`references/creative-languages.md`). Fill every field of `assets/templates/treatments.md`, including reference influences, editing grammar, pacing curve, motion graphics vocabulary and suitability for the footage. Recommend one and say why. Where the director wants to compare directions on screen, build a 10–20 s proof-of-concept sequence for each in Premiere (stage 7 safety rules apply), named `{PROJ} treatment-A poc v01`.
+- **Steps:** if the director gives a reference, fingerprint it first (`references/creative-reference.md`). Write three treatments that differ in kind, not just tempo: give each a different dominant language (`references/creative-languages.md`). Fill every field of `assets/templates/treatments.md`, including reference influences, editing grammar, pacing curve, motion graphics vocabulary and suitability for the footage. Each treatment names the technique cards it would use and the ones it would leave out (`creative_direction.py suggest`, `technique_search.py --ids`), and a seed family for its look. Recommend one and say why. Where the director wants to compare directions on screen, build a 10–20 s proof-of-concept sequence for each in Premiere (stage 7 safety rules apply), named `{PROJ} treatment-A poc v01`.
 - **Output:** `editing/treatments.md`.
-- **Gate:** the director picks a treatment or merges several.
+- **Gate:** the director picks a treatment or merges several. Then fix the film's look with `scripts/motion_kit.py style … --out editing/art-direction.json` and complete `editing/creative-direction.md`.
 - **Load:** `references/craft.md`, `references/creative-languages.md`, `references/creative-reference.md`; `references/motion-design.md` if graphics are part of a treatment.
 
 ## 5. Soundtrack selection and music analysis
 
 - **Purpose:** choose music that serves the treatment, and map its structure for cutting.
-- **Inputs:** chosen treatment and candidate tracks supplied by the director. The agent doesn't download music.
+- **Inputs:** the chosen treatment, the musical identity in `editing/creative-direction.md`, and candidate tracks, either supplied by the director or found by the agent.
+- **Music supervision (`references/techniques/music.md`):**
+  - Write the identity first, then search, with spotting (thinking vs feeling cues, where music stops).
+  - The agent may propose tracks from licence-clear catalogues (CC BY or CC0, verified on each track page; never NC or ND for publication) and download candidates as **temp**, with the licence evidence recorded.
+  - Nothing is **cleared** for publication until the director approves the track and its licence evidence (track page, licence, date snapshot, attribution text) is in `editing/music-cues.md`.
+  - Never default to chamber music or generic library beds.
 - **Steps:** for each candidate, run `scripts/music_analysis.py <track> <project>/.film-editor/music` and note tempo, confidence, phrases, sections and loudness. `scripts/audio_profile.py <track>` adds a cached profile with quiet and energetic passages, timbre shifts and harsh bands, which help choose entry and exit points. Judge fit by arc and phrasing, not BPM alone. Record licensing for the target platforms; flag anything unclear. Listening to audio in the cloud needs the same permission as frames; otherwise rely on the director's ear and the measurements. Confirm the downbeat by ear before cutting to the grid.
 - **Output:** `.film-editor/music/<track>.music.json` and `.markers.json`, with the music choice and licence noted in `editing/decisions.md`.
 - **Confirm the map:** render `scripts/click_track.py` for the chosen track and have the director confirm the bar start and phrases by ear. Until they do, the map is provisional.
@@ -62,13 +68,14 @@ Conventions:
 - **Purpose:** design the cut on paper, where changes are cheap.
 - **Inputs:** treatment, catalogue, music map.
 - **Steps:** split the film into beats or sections aligned with the music phrases. Assign clips with in/out points from the candidate segments, adjusted for story. Note sound for each section (who leads: music, voice, ambience or silence; the place's bed; bridges and J/L-cuts), the transition or vocabulary choice at each important join and why (`references/editorial-vocabulary.md`; a plain cut is often right), and titles. Check total length against the deliverable target. Plan the portrait or square version where native footage serves it better.
-- **Output:** `editing/paper-edit.md`, plus `editing/titles.md` if there are titles.
+- **Creative-direction gate:** `scripts/creative_direction.py check --project <root>` must print READY before the paper edit is presented.
+- **Output:** `editing/paper-edit.md` (with a rhythm line per section, a spotting table and the graphics list by kit component), plus `editing/titles.md` if there are titles.
 - **Gate:** the director approves the paper edit.
 - **Load:** `references/craft.md`.
 
 ## 7. Rough cut in Premiere
 
-- **Purpose:** get the structure on a timeline quickly and faithfully to the paper edit.
+- **Purpose:** get the structure on a timeline quickly and faithfully to the paper edit. **Build early:** the first real timeline should exist in the first editing session (a plan built with `native_build.py`, which journals every step and resumes with `--resume` after an interruption). Prefer visible, incremental progress in Premiere over long preparation outside it; revisions are surgical (`native_build.py --update`), not rebuilds (see "Execution safeguards").
 - **Inputs:** approved paper edit, the open project confirmed by identity check.
 - **Steps:**
   1. Back up the `.prproj` with a dated copy.
@@ -77,7 +84,7 @@ Conventions:
   4. Lock the music and ambience tracks once they're placed, and place the music above the audio tracks that linked clip audio will use.
   5. Place shots section by section. Take a checkpoint before each section and re-read the timeline after it.
   6. Add phrase markers from the music map.
-  7. Use straight cuts first. Transitions come later and only where motivated.
+  7. Use straight cuts first. Transitions come later and only where motivated. Place kit graphics (`motion_kit.py render … --sfx --seq-in`) from their `package.json` with their SFX stem on the SFX track; a graphic's source spec stays editable in `graphics/`.
   8. **Audio loop inside cutting** (`references/audio-aware-editing.md` §6): before inserting, moving or changing a sound, name the passage's focus and measure its context. Design the transition from both sides, never just at the visual cut. Then measure the affected passage in a short local render with `audio_qa.py FILE --start A --end B`, correct and re-measure. A notice (≥ 3 LU local rise) must be designed; an investigate (≥ 6 LU) must be justified or fixed.
 - **Output:** the rough sequence and a log entry in `editing/decisions.md`.
 - **Gate:** the director reviews it in Premiere.
@@ -109,7 +116,7 @@ Conventions:
 - **Steps:**
   1. Clone the locked cut first (`grade v01`), because an approved sequence is never edited.
   2. **Colour:** balance shots first (Lumetri Basic, addressed by property index), then apply the look. Keep skin tones natural. Measure consistency locally (frames saved with `returnImage:false`, then compared with ffmpeg) and test treatments as variants.
-  3. **Sound** (`references/sound-design.md`, `references/sound-mixing.md`): a timeline organised by function (DIA, LOC, AMB, SFX, MUS); continuous beds so cuts are not heard; music that enters, recedes and leaves on phrases; personal moments leading; SFX only with a job; corrective processing per source; gentle automation; loudness last, as a gain change.
+  3. **Sound** (`references/sound-design.md`, `references/sound-mixing.md`, `references/sfx-vocabulary.md`): graphic sounds come from each graphic's cue sheet (`sfx_cues.py`), never hand-sprinkled whooshes; a timeline organised by function (DIA, LOC, AMB, SFX, MUS); continuous beds so cuts are not heard; music that enters, recedes and leaves on phrases; personal moments leading; SFX only with a job; corrective processing per source; gentle automation; loudness last, as a gain change.
   4. **Audio gate (equal to the picture gate):** `audio_qa.py` on the reference mix (with `--stems` for masking) and on the export. Technical findings are corrected automatically; judgement findings are fixed or marked designed with a reason (`references/audio-aware-editing.md` §8); a matched-loudness A/B against the previous version; an independent audio review; the director listens. A film is not finished because its picture is cut and its loudness passes.
 - **Output:** the graded and mixed sequence, with settings logged in `editing/decisions.md`, and the audio QA report.
 - **Gate:** the director approves the look and the mix.
@@ -128,7 +135,12 @@ Conventions:
 
 - **Purpose:** catch problems before delivery, using independent evidence rather than Premiere's own reports.
 - **Inputs:** a candidate export of each deliverable.
-- **Steps:** export to a new versioned file. Run `scripts/verify_export.py` and the pre-delivery audio gate, `scripts/audio_qa.py EXPORT --platform youtube|reel`, against the spec. Correct technical audio findings automatically. Every judgement finding gets a fix or a `designed` reason. Check the result against `~/.film-editor/sonic-profile.md`. Also check the timeline: gaps, offline media, framing and scale, transition durations, title legibility, colour consistency, abrupt audio cuts, clipping, and licensing status. **Continuity check:** compare against the previous delivered version using `editing/creative-continuity.md` and confirm that no approved element (a title card, a sequence, a sound moment, a technique) has disappeared; any removal needs the director's explicit instruction. Report failures with timecodes and fix them on a new version.
+- **Steps:** export to a new versioned file. Run `scripts/verify_export.py` and the pre-delivery audio gate, `scripts/audio_qa.py EXPORT --platform youtube|reel`, against the spec. Correct technical audio findings automatically. Every judgement finding gets a fix or a `designed` reason. Check the result against `~/.film-editor/sonic-profile.md`. Also check the timeline: gaps, offline media, framing and scale, transition durations, title legibility, colour consistency, abrupt audio cuts, clipping, and licensing status. **Continuity check:** compare against the previous delivered version using `editing/creative-continuity.md` and confirm that no approved element (a title card, a sequence, a sound moment, a technique) has disappeared; any removal needs the director's explicit instruction. **Creative QA (`references/creative-review.md`):** confirm in the rendered export, from sampled frames and measurements, that every technique chosen in `editing/creative-direction.md` actually appears, and that nothing was used only because it was available:
+- every graphic passes `motion_render --check --strict` in each delivered orientation;
+- map places and routes match their sources (each manifest's honesty flags);
+- graphic SFX land on their cues;
+- the measured rhythm (`reference_fingerprint.py`) matches the paper edit's rhythm lines.
+Report failures with timecodes and fix them on a new version.
 - **Output:** a report in `.film-editor/qa/` and the QA result recorded in `editing/export-spec.md`.
 - **Gate:** every check passes, or the director accepts the remaining issues in writing.
 - **Load:** `references/delivery-qa.md`.
@@ -140,7 +152,7 @@ Conventions:
 - **Steps:** make the final exports, never overwriting earlier files. Hash them. Save the project only with the director's approval, after a dated backup. List sequences, licences, title specs and open items. Clean up only temporary files the agent created, and only with agreement.
 - **Default cover assets:** every finished video gets one YouTube thumbnail (16:9) and one Instagram cover (vertical), each built on a real frame of the finished film, with the source frame and timecode recorded, verified by local measurement (`references/publication.md` sections 0, 3b, 3c). Skip only if the director has explicitly disabled it; record that in `editing/state.md`.
 - **Publication package:** for each film going public, in addition, make three thumbnail concepts (cinematic, editorial, contemporary) from real footage or photographs, a contact sheet, an independent reviewer's pick, three title options plus a recommendation, the description, and a rights note that keeps creative approval apart from publication rights. Follow `references/publication.md`.
-- **Output:** files in `exports/`, `exports/thumbnails/` (thumbnails, editable sources, `YouTube Metadata.md`), plus `editing/handover.md`.
+- **Output:** files in `exports/`, `exports/thumbnails/` (thumbnails, editable sources, `YouTube Metadata.md`), plus `editing/handover.md`. Record the film's look with `creative_direction.py record --project <root> --film <name>`, so the next film doesn't silently repeat it.
 - **Gate:** the director accepts the delivery, including the two cover assets (or a recorded opt-out). Publication also needs the rights note resolved.
 - **Load:** `references/delivery-qa.md`, `references/publication.md`.
 
@@ -165,6 +177,21 @@ Record backfilled items in `state.md` as "provisional".
 ## Resuming
 
 Read `editing/state.md`, run the identity check, then `get_sequences`, and confirm that the active sequence and its last checkpoint still exist. If Premiere shows changes outside prmcp (the `changedOutsidePrmcp` flag, or timeline differences), describe them and treat the director's manual edits as intended. Restate the stage, the open decisions and the next action in three lines, then continue.
+
+## Execution safeguards
+
+Premiere work is slow, blocks on dialogs and can be interrupted. Each of these exists because a real production lost work without it (mechanics in `premiere.md` §6b):
+
+- **Verify the connector before expensive work.** `session.py preflight` ready, panel connected, no modal dialog, before any analysis or build that depends on Premiere.
+- **Open the canonical project early.** Identity check (name, path, no other project open) at the start, not at the first failure.
+- **Build real timelines early.** A first native build of the rough cut as soon as the paper edit exists; polish an existing sequence rather than planning in the abstract.
+- **Make incremental, visible progress in Premiere.** The director watches the sequence grow; every build writes a journal, and `editing/state.md` names the sequence and the step.
+- **Reuse imports.** Existing project items are reused by name, path and size; imports go in small batches with their own timeout. Never import the same file twice.
+- **Checkpoint.** `create_checkpoint` before every structural edit (`--update` does it itself); a checkpoint restore renumbers every clip.
+- **Resume by reconcile.** After a timeout or an interruption run `--resume`, which reads Premiere's real state and continues; never re-run a build from scratch, never repeat a step that cannot be verified.
+- **Make surgical revisions.** A minor revision is `native_build.py --update` on a clone (only the changed items), not a full rebuild.
+- **Avoid redundant renders.** Do not export, re-export or regenerate stills and graphics whose inputs have not changed; reuse the previous render and say so.
+- **Fail fast on connector unavailability or modal dialogs.** Exit 3, 4, 5 or 7 stops the work: tell the director what to look at (a dialog, the panel, the lease), and do not retry or work around it. Chained commands stop at the first non-zero exit.
 
 ## Direct instructions
 

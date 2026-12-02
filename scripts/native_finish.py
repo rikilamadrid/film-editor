@@ -25,6 +25,10 @@ one clip segment must not be titled differently in two plans (song_manifest.py c
 (exit 2) unless --allow-title-mismatch "REASON" is given on the director's word; the reason goes into the QA file.
 A manifest without --plan is a warning, recorded in the QA file.
 
+The Premiere lease (with the project-lease generation recorded at start) is re-verified before every export, every
+correction and the save; a failed check stops with exit 7 and nothing further is sent. A script that chains several
+builds or finishes must stop at the first exit 7 (premiere.md §6b).
+
 Exit codes: 0 delivered within target, 1 usage, 2 refused or tool failed, 3 connector not configured, 4 timeout,
 5 server/panel failure, 6 exported but loudness or true peak outside target, 7 lease or project check failed.
 """
@@ -42,7 +46,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import premiere_client as prc  # noqa: E402
 import song_manifest  # noqa: E402
 import storage  # noqa: E402
-from native_build import BuildError, check_lease, check_open_project  # noqa: E402
+from native_build import BuildError, assumed_lease, check_lease, check_open_project, read_generation  # noqa: E402
 
 
 def measure(path):
@@ -164,7 +168,9 @@ def main(argv=None):
     ap.add_argument("--allow-probable", action="store_true", help="probable songs may carry titles")
     ap.add_argument("--no-titles", action="store_true", help="the exported film deliberately shows no song titles")
     ap.add_argument("--allow-title-mismatch", metavar="REASON", help="export despite song-title problems (director's word)")
-    ap.add_argument("--assume-lease", action="store_true", help=argparse.SUPPRESS)   # tests against a fake server only
+    ap.add_argument("--generation", type=int, help="the project-lease generation printed by `session.py claim` "
+                    "(default: read from the project's lease at start); every lease re-check passes it")
+    ap.add_argument("--assume-lease", nargs="?", const=True, default=False, help=argparse.SUPPRESS)   # fake server tests only
     storage.add_override(ap)
     a = ap.parse_args(argv)
     out = Path(a.out)
@@ -179,8 +185,10 @@ def main(argv=None):
         music_notes = music_check(a)
         storage.gate_or_exit(out.parent, "export", override=a.storage_override)
         out.parent.mkdir(parents=True, exist_ok=True)
-        if not a.assume_lease:
-            check_lease(a.project)
+        generation = a.generation if a.generation is not None else read_generation(a.project)
+        lease = assumed_lease(a.assume_lease) if a.assume_lease else (lambda: check_lease(a.project, generation))
+        if lease:
+            lease()                           # at the start, and again before every export and every correction
         with prc.open_client(a.project, a.timeout) as s:
             connected, _ = s.status(wait=15)
             if not connected:
@@ -196,6 +204,8 @@ def main(argv=None):
             rounds, notes, applied = [], list(music_notes), 0.0
             for n in range(1, a.rounds + 1):
                 path = round_path(out, n)
+                if lease:
+                    lease()                   # exit 7 stops here: nothing further is sent
                 s.call_json("export_sequence", outputPath=str(path), preset=a.preset, sequence=sq["id"])
                 if not path.is_file():
                     raise BuildError(f"export_sequence reported success but {path} does not exist", 2)
@@ -215,10 +225,14 @@ def main(argv=None):
                     off = round(room, 2)
                 if abs(off) < 0.05:
                     break
+                if lease:
+                    lease()
                 for i, cur in enumerate(current):
                     s.call_json("set_track_volume", trackIndex=i, volumeDb=round(cur + off, 2))
                 applied += off
             if a.save:
+                if lease:
+                    lease()
                 s.call_json("save_project")
         final = rounds[-1]
         deliver(Path(final["file"]), out)

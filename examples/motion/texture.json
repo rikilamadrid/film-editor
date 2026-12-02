@@ -1,0 +1,44 @@
+{
+ "size": [
+  1920,
+  1080
+ ],
+ "fps": 30,
+ "frames": 90,
+ "background": "#000000",
+ "layers": [
+  {
+   "type": "texture",
+   "kind": "paper",
+   "color": "#e9dfc6",
+   "amount": 0.55,
+   "seed": 11
+  },
+  {
+   "type": "text",
+   "text": "Paper, grain and vignette",
+   "font": "Georgia",
+   "size": 92,
+   "color": "#2b2620",
+   "position": [
+    0.5,
+    0.5
+   ]
+  },
+  {
+   "type": "texture",
+   "kind": "grain",
+   "amount": 0.5,
+   "size": 1.6,
+   "blend": "overlay"
+  },
+  {
+   "type": "texture",
+   "kind": "vignette",
+   "amount": 0.55,
+   "softness": 0.7,
+   "color": "#2a1d10",
+   "blend": "multiply"
+  }
+ ]
+}

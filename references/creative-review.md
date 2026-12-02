@@ -59,6 +59,20 @@ Answer each with an observation, its evidence and, where possible, a time in sec
 
 Then two more sections: where the film departs from the brief and the chosen treatment, and whether each departure is an improvement; and the limits of the material, meaning what no edit of this footage and this music could achieve.
 
+## Creative criteria (rendered result, not plans)
+
+Judge the export, not the plan. For each criterion, name the evidence: sampled frames, measurement, or the director's ears.
+- **Narrative:** the opening makes a promise, and the ending pays it off (ST1, ST2, ST6). Sections progress, with no plateau longer than the film can afford.
+- **Rhythm:** the measured shot lengths per section (`reference_fingerprint.py`) match the paper edit's rhythm lines, and contrast is planned (ED6).
+- **Techniques in the render:** every card chosen in `editing/creative-direction.md` is visible or audible at a timecode you can name. A technique missing from the render is a finding. So is one used without a job.
+- **Graphics:** typography hierarchy, legibility at phone size, no clipping (`--check --strict` per orientation), compositional balance and negative space, one idea per beat, and motion that eases and settles rather than presets.
+- **Geography:** places and routes match their sources (graphic manifests: symbolic routes declared). Maps clarify, not decorate (MP1).
+- **Photographs:** each still has a job (PH1). Movement serves the image (PH2). Photo and footage pairs are the same moment or place (PH5).
+- **Music:** the identity holds, and nothing in the film is the default chamber or generic library sound. Cues enter, turn and leave on phrases (MU3). Rights are cleared for everything exported.
+- **Sound:** graphic SFX land on their cues and are tactile, not loud. Ambience is continuous. J- and L-bridges are present where planned. Silence is placed.
+- **Originality:** the look differs from the director's previous film (`style-history.jsonl`) unless the director asked for continuity. Nothing reads as a copied reference style.
+- **Horizontal and vertical:** each version is re-staged for its frame (VT1–VT3), not cropped.
+
 ## Audio review
 
 An independent audio reviewer gets the export, the previous export, the mix plan files (foreground map, sound design, music, processing) and the brief. It writes, in this order:

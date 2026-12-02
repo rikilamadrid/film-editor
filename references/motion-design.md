@@ -47,6 +47,26 @@ Not checked yet:
 
 Limits: no blur, glow, 3D, path animation or tile maps. One line per text layer; stack lines as separate layers. Use one delivery format (ProRes or PNG) per film, because Premiere may treat stills and video differently in colour.
 
+## Maps: the `geo` layer
+
+For geography that carries the story: a country highlighted, a journey drawn across a map, a camera move from world to region. Not for decoration, and not when a still map the director provides says it better.
+
+```json
+{"type":"geo","geojson":"countries.geojson","view":[10,20,1],"fill":"#1c1c1c","stroke":"#333333","highlight":["Chile"],"highlightColor":"#C9A46A",
+ "route":[[-70.6,-33.4],[-43.2,-22.9],[2.3,48.9]],"curve":0.18,"routeColor":"#C9A46A","color":"#F2EDE4","width":3,"dash":[6,6],
+ "markers":[{"at":[-70.6,-33.4],"label":"ORIGIN","sub":"start"},{"at":[2.3,48.9],"label":"DESTINATION","align":"left","f":60}],
+ "labelFont":"Helvetica Neue","labelSize":26,
+ "animate":{"cx":[{"f":0,"v":10},{"f":90,"v":-40,"ease":"inOutCubic"}],"zoom":[{"f":0,"v":1},{"f":90,"v":2.5}],"draw":[{"f":10,"v":0},{"f":80,"v":1}]}}
+```
+
+- **Data.** `geojson` is a file of Polygon or MultiPolygon features (Natural Earth 1:110m or 1:50m countries work), relative to the spec or absolute. Names for `highlight` are read from `ADMIN`, `NAME`, `name` or `admin`. Keep the file with the spec; it must be openly licensed. A missing or non-GeoJSON file stops the render.
+- **Camera.** `view` is `[centre lon, centre lat, zoom]`; zoom 1 puts 100 degrees of latitude in the frame height, so zoom 2 shows 50. Animate `cx`, `cy` and `zoom` for pans and pushes (`inOutCubic` reads as a camera). `opacity` fades the layer.
+- **Route.** Arcs between consecutive `[lon, lat]` points; `curve` lifts them to the left of travel (0 = straight). `draw` 0..1 traces the route by projected length, so the speed on screen is constant whatever the segment lengths; a solid head dot travels with it. `dash` is `[on, off]` in pixels at a 1080 short side. `routeColor` (falls back to `color`).
+- **Markers.** A dot, a ring that settles onto it, a label and an optional smaller `sub` line, with a soft halo in the background colour so labels survive over light land. A marker appears at its own `f` (default 0); it is not tied to the route head, so give each a frame matching the draw. `align` is `right` (default) or `left` of the dot.
+- **Projection.** Equirectangular, longitude scaled by cos(latitude of the view centre), so a regional view keeps its shapes; it is not Mercator or any equal-area projection and distorts near the poles. Longitude wraps the shortest way round, so a Pacific-centred view (`cx` near 180) draws a world, a route or a country that crosses the antimeridian.
+- **Limits.** Rings that still jump more than 0.8 frame widths after wrapping (a polygon that crosses the antimeridian the long way in a view centred far from it) are skipped, not smeared; split such countries at 180 in the data if they must show. Holes depend on ring winding (all rings go into one nonzero-fill path; untested), labels are not kept inside the frame, no tile or satellite maps, no labels for countries. Every marker label needs a font that exists; check the console for a fallback warning.
+- **Titles after a map.** Text layers draw correctly after a geo layer; `tests/test_motion_render.py` guards it (an earlier version left the text position moved by the last marker label, so a following title was missing or offset). Keep that test passing when touching the renderer.
+
 ## Art direction: fix once per film
 
 Write a short style sheet in `editing/titles.md` before making any graphic, then derive every graphic from it:

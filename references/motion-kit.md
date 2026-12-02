@@ -1,0 +1,97 @@
+# Motion kit
+
+`scripts/motion_kit.py` turns one **art direction** per film (a style file) plus a small **content** JSON into a finished, editable graphic: a renderer spec (the editable source), a ProRes 4444 movie with alpha, a cue sheet, an SFX stem, a preview contact sheet and a `native_build` package. Choose a component, give content, and every graphic of the film belongs together; another film gets another look. Never hand-write a 200-line renderer spec for something the kit covers; the property reference for the renderer underneath is `references/motion-vocabulary.md`, and when and why to use graphics is `references/motion-design.md`.
+
+## Choose by narrative job
+
+| Job | Component | One idea per beat |
+|---|---|---|
+| Name the film, a part or an idea | `title` | the title, then (1.6 s later) the sub line |
+| Name a person or thing on screen | `lower_third` (alias `label`) | plate or underline sweep, by family |
+| Say where and when | `location` | place, then date and coordinates; optional locator globe |
+| A running chapter clock | `date_ticker` | steps every 8-12 s, digits roll |
+| A journey or a link between places | `route_map` | base, highlight, markers, route, labels |
+| Arrive at a place from space | `globe_zoom` | globe turns, cross-fades to relief at the region; `region_span_deg` is the degrees visible across the frame's long side when it stops (default 24, 7 for a city; relief softens below about 15); an explicit `highlight: []` means no country fill and no border emphasis |
+| Which countries the story is about | `region_highlight` | borders trace on, fill rises, area names |
+| Point at something in footage or a still | `annotate` | arrow, circle, underline, bracket, box; handwritten notes |
+| The sentence that matters in a scan | `document` | zoom to it, highlighter bars, pen circle, typed label |
+| Hold one photograph | `photo_card` | lands with a settle, slow 5-10 % push |
+| Build a set of photographs | `photo_stack` (alias `contact_sheet`) | one card every 1.5-3 s; optional lift of one |
+| Open a window in a map onto footage | `map_window` | the movie has a transparent hole; footage on the track below shows |
+| Start a part | `chapter` | ghost number, title, rule, sub |
+| Land a number | `counter` | roll with an expo ease, unit, label |
+
+`motion_kit.py components` prints every content schema. Content is small: `{"text": "...", "sub": "..."}` for a title, `{"places": [{"name": "Lima", "lon": -77.04, "lat": -12.05}, {"name": "Cusco"}], "route_kind": "symbolic", "highlight": ["Peru"]}` for a route map, `{"image": "scan.png", "focus_rect": [0.1, 0.3, 0.8, 0.1], "highlight_rects": [[0.12, 0.31, 0.5, 0.03]]}` for a document (rects are fractions of the image). `bg: "ground"` turns an overlay (title, lower third, location, ticker, annotate) into an opaque card; maps, cards, chapters and counters are opaque on the style's ground by default.
+
+## Families and the style file
+
+`motion_kit.py families` lists the starting points; a family is a seed, never a template. `--seed N` swaps fonts (2-3 options per role), moves hues, grain, push and draw time inside the family's constraints, so two films of one family still differ.
+
+| Family | For | Look |
+|---|---|---|
+| `night-atlas` | geopolitics, night, tension | navy ground, graded grey relief, glowing subject, warm counter-party, yellow route, condensed caps |
+| `sand-relief` | travel, deserts, rivers, history of a place | sunlit gold relief, saturated water, serif, haze and tilt-shift |
+| `archive-desk` | family archives, documents | paper, sepia, typewriter and old-style serif, coral highlighter, taped prints |
+| `field-notebook` | personal journeys, slow travel | off-white paper, graphite map, pen annotations with boil, stepped motion |
+| `clean-editorial` | explainers, data, modern cities | flat cream land and cyan water, DIN/Avenir, crisp lines, no texture |
+| `travel-journal` | holidays, family trips, short vertical travel | warm relief, polaroids, hand script, gentle handheld |
+
+```
+motion_kit.py style --family night-atlas --seed 7 --name "Film title" --out editing/art-direction.json
+```
+
+### Layout and motion grammar per family
+
+A family differs in layout and motion, not only in palette and font. These defaults live under `kit` and `motion` in the style file; edit them per film, and `--seed N` swaps some of them for the family's alternatives. Content can override most per graphic (`align`, `reveal`, `ornament`, `style`, `layout`, `from`, `route_style`).
+
+| Family | Title (align / reveal / ornament / sub) | Location | Photo card `from: auto` (rotated by `index`) | Stack | Map: marker / route / camera / labels | Annotate | Timing |
+|---|---|---|---|---|---|---|---|
+| `night-atlas` | centred / tracking settle / none / small tracked caps | inline rule (place, rule, date) | slide, fade-up | contact strip | cross-hair / solid glow / creep / tracked caps | clean vector | fast in, long hold (tempo 0.7, hold 1.35) |
+| `sand-relief` | lower-left / mask-up / long rule / large sentence-case serif sub | stacked block | fade-up, slide, drop | fan | dot+ring / dotted beads / drift / spaced serif | pen | slow, soft (1.3, 1.15) |
+| `archive-desk` | left / typewriter / double rule / small sub | typewriter stamp | tape-on, drop | pile | numbered badge / double line / creep / typed caps | pen/hand | even (1.0, 1.0) |
+| `field-notebook` | left / hand-written / scribble underline / italic sub | tag plate | tape-on, slide | grid | pin / dashed pen / stepped / hand | pen/hand with boil | stepped on 2s |
+| `clean-editorial` | left / stagger-words / accent bar above / tracked caps sub | stacked block | fade-up, slide | grid | numbered badge / solid / creep / plates | clean vector | crisp (0.8, 0.85), sharp ease |
+| `travel-journal` | centred / hand script / three dots / italic sub | typewriter stamp | develop (warm wash), drop, fade-up | fan | pin / dashed / drift / spaced serif | marker | soft, bouncy (outBack, 1.15, 1.1) |
+
+Keys: `kit.title_align` (left, center, lower-left), `title_reveal` (mask-up, tracking, type, stagger-words, hand), `title_ornament` (none, rule, bar, dots, scribble, double), `title_sub_case` and `title_sub_ratio` (case and scale of the sub against the title), `title_scale`; `location_style` (block, inline-rule, plate, stamp); `photo_from` (list for `from: auto`; entrances drop, slide, fade-up, tape, develop); `stack_layout` (pile, grid, strip, fan; also stack, row); `marker` (dot-ring, pin, crosshair, badge); `route_style` (dashed, solid, solid-glow, beads, double); `camera` (creep, drift, stepped); `map.labels` (tracked-caps, serif-spaced, mono-caps, plate, hand); `annotation.style` (pen, clean, marker); `motion.tempo`, `motion.hold`, `enter`/`settle`/`exit`. A film's photo cards pass `index` (0, 1, 2...) so five cards do not all arrive the same way; without it the file name decides. A symbolic route is never drawn as a solid line (solid and double become long dashes) so it cannot read as the path taken.
+
+The style file (`type`, `palette`, `map`, `texture`, `motion`, `annotation`, `photo`, `sound`, `kit`) is plain JSON: edit it, and every later graphic follows. `palette` entries can be used by role name (`subject`, `accent`...). `style` refuses a style whose hash (palette, type, map) equals the previous film's in `FILM_EDITOR_HOME/style-history.jsonl`; `--allow-same` is the director's explicit word. Relief maps are graded per family with `map.rasterAdjust`, never shipped as the raw raster.
+
+## Scrim
+
+Overlay text (title, location, lower third, ticker, annotate) sits on a scrim: a feathered rounded rectangle that hugs the measured text block plus padding (64 x 40 px at 1080), blur 26, fading in and out with the text, never a round pool. Default opacity 0.55: 0.38-0.45 measured 3.3-3.9:1 against a bright facade, short of the 4.5:1 the test requires (`test_ink_pool_makes_overlay_text_legible_over_a_bright_frame`), so it was raised only as far as the test needs. `scrim: false` removes it; `scrim: "ground"` uses the style's ground colour (opacity 0.62) with dark ink, for a light family over dark footage (tested over a dark frame, 4.5:1).
+
+## Render
+
+```
+motion_kit.py render route_map --style editing/art-direction.json --content c.json --out graphics/route_v01 [--vertical | --size 1920x1080] [--sfx] [--seq-in 62.5] [--spec-only]
+motion_kit.py preview graphics/route_v01
+```
+
+Output folder (new each time; bump `_vNN`, a render never replaces a file Premiere may have cached): `spec.json` (the editable source; never edited by the kit afterwards), `route_v01.mov`, `cues.json`, `manifest.json`, `preview.jpg` (six labelled frames), `package.json`, and with `--sfx` `sfx.wav` + `sfx.audio.json`. Originals are copied into `assets/`, never referenced. Every render runs the strict title-safe check first (`--check --strict`); a violation refuses the render. Render horizontal and vertical versions of each graphic: layout is built per orientation (vertical captions sit at 74-80 % height, maps get bigger labels).
+
+The renderer is compiled once into `FILM_EDITOR_HOME/cache/motion_render-<sha>` (macOS with swiftc; `FE_MOTION_BIN` points at a prebuilt one). The storage gate (`storage.py`, job `package`) runs before a movie is written.
+
+## Place the output with `native_build`
+
+`package.json` is a `native_build` package spec: pass it with `--pkg graphics/route_v01/package.json`. Its `graphics_layers` entry has `role: gfx`, `seq_in`/`seq_out` (set `--seq-in` at render time, or edit them) and `src_in`/`src_out`. With `--sfx` the `audio` item (role `secondary sfx`, the SFX track) is in the same file: copy it into the plan's `audio[]`, at a level that sits 12-20 dB under dialogue (`references/sfx-vocabulary.md`). A `map_window` movie carries the hole: put the footage on the track below; the map returns to the same framing when the window closes.
+
+## Timing the kit already applies
+
+Reveal order on maps: base, highlight, markers, route, labels. A new element every 1.5-3 s (`motion.arrival_gap_s`). Eased arrivals use the style's `enter`/`settle`; exits fade. A slow push (`motion.push`, 3-8 %) on anything held; the creep is muted in the SFX stem (a push is felt, not heard), only a real camera move under 4 s gets `air-soft`. Route draw 2.5-6 s, scaled by length. Photos held 4-7 s with a 5-10 % push. Documents: zoom to the sentence in about 1 s, flat highlighter bars, the rest blurred and dimmed, a pen circle.
+
+## Honesty rules
+
+- **Never invent geography.** Every place needs coordinates in the content or a unique match in Natural Earth populated places (`geodata.py place`); an ambiguous name stops the render with the candidates. The manifest records where each coordinate came from.
+- **Routes are symbolic unless you give the path.** `route_kind: symbolic` (the default) draws a dashed arc between the places in order and the manifest flags it; call it "the route", never "the path they took". `route_kind: actual` needs the real points.
+- Borders are Natural Earth's (public domain, de facto lines, disputed areas as it draws them); check any border the story depends on. The manifest carries the attribution.
+- Sounds are designed and generated: never present them as location audio (`references/sfx-vocabulary.md` section 5).
+- The kit does not make photographs or documents: it frames what you give it. Captions and highlighted sentences are the editor's claim; verify them against the source.
+
+## Geodata
+
+`geodata.py fetch` downloads Natural Earth (110m and 50m countries, 50m coastline, lakes, rivers, 10m populated places, the 50m SR and grey relief rasters) into `FILM_EDITOR_HOME/geodata`, each pinned by SHA-256; `status [--verify]` reports what is there; `place "Name" [--country X]` resolves coordinates. 110m is used for world and continent views, 50m for regional ones. Relief is 30 px per degree: beyond roughly 3x zoom it softens (tight city views want a different map source).
+
+## Known limits
+
+No rotated maps (north is always up); map pitch is the tilt-shift and haze only, not a perspective tilt, so labels stay registered. `rounded` and `torn` photo frames are drawn as prints. Label placement estimates text width, so crowded places can still touch the route line: read the preview, and move or shorten a label in the content (`label`, `side`). A counter is many layers (one per displayed value). Fonts are macOS system fonts; a missing font falls back and is reported in the manifest warnings.

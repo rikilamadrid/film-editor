@@ -149,6 +149,17 @@ class Crop(unittest.TestCase):
         self.assertTrue(all(abs(v) < 1e-9 for v in crop.values()))
         self.assertEqual((x, y), (960, 540))
 
+    def test_exact_fit_never_returns_a_negative_crop(self):
+        # 3:2 into 3:2: the unclamped crop is -1.4e-14, and the connector rejects any negative crop
+        scale, crop, x, y = nb.cover_fit(5472, 3648, [0, 0, 1620, 1080])
+        self.assertTrue(all(v >= 0 for v in crop.values()), crop)
+        self.assertTrue(all(v < 1e-9 for v in crop.values()), crop)
+        for sw in range(640, 6001, 16):                      # and across many exact-fit sizes and anchors
+            for bw, bh in ((1280, 720), (1620, 1080), (1080, 1350), (1080, 1080)):
+                for anchor in ((0.5, 0.5), (0.0, 1.0), (0.3, 0.7)):
+                    _, crop, _, _ = nb.cover_fit(sw, sw * bh // bw if sw * bh % bw == 0 else sw, [0, 0, bw, bh], anchor)
+                    self.assertTrue(all(v >= 0 for v in crop.values()), (sw, bw, bh, anchor, crop))
+
     def test_crop_percentages_leave_exactly_the_box_visible(self):
         sw, sh, box = 1920, 1080, [100, 200, 600, 800]
         scale, crop, x, y = nb.cover_fit(sw, sh, box, (0.25, 0.5))
