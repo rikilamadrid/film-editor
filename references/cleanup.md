@@ -100,9 +100,12 @@ a symlink still uses stays. Unknown files always stay.
 **Adobe-generated assets.** An asset made by After Effects, Photoshop, … carries `<output>.splice87.json`
 (`{"kind": "splice87/derived-asset", "version": "v04", "app": …, "editable_sources": [rel], "inputs": [rel],
 "outputs": [rel], "generator": …}`, paths relative to the production root). Its version attributes the outputs
-(which follow their deliverable like any render); the editable sources and inputs are editable material: kept by
-version cleanup, `full` and `final-cut`, removable by `final-products` and `playback` only with
-`--remove-editable-project`, and never when an input is an original without verified preservation.
+(which follow their deliverable like any render). A sidecar never reclassifies an original: the original checks run
+first, and only a recognised editable format (`.aep`, `.psd`, `.ai`, `.mogrt`, …) named in `editable_sources` of a
+sidecar whose output exists, or an input that metadata itself attributes as a derived output, is editable
+material: kept by version cleanup, `full` and `final-cut`, removable by `final-products` and `playback` only with
+`--remove-editable-project`. Anything else a sidecar names keeps its own classification (media without derivation
+metadata stays an original).
 
 Closeout needs the production **Approved** (or in Local cleanup); a production with no lifecycle record is Active
 and is refused. Protected productions are always refused.
@@ -143,10 +146,13 @@ adopting the layout means a new `archive-products` from the production or a rest
 **Reclaim (free the space).** Once the production is in Local cleanup against a final-products archive
 (`references/lifecycle.md`), `cleanup.py reclaim` plans the removal of every local file that archive covers:
 files byte-identical to it, originals whose preservation is verified (vault envelope or recorded second independent
-copy, never Apple Photos alone), and what the applied final-products closeout left out. Exception-kept files, the
-lifecycle state and the cleanup records (needed by `recover`) stay. It is an ordinary plan: same key and token,
+copy, never Apple Photos alone; an original matched only in a same-volume `--to` folder does not count), and
+exactly the files the applied closeout listed and moved, should identical bytes be back. Nothing another production
+uses (its projects are scanned again at plan and at apply), nothing created since, no unknown file, nothing under
+`.film-editor/` (state, records, cleanup journals for `recover`) and no exception-kept file is proposed. It is an ordinary plan: same key and token,
 summary, Trash or quarantine, journal, `verify` (which re-verifies the archive and reports what remains) and
-`recover`. At apply the archive's manifest must be unchanged, every file still covered the same way, and each
+`recover`. At apply the archive's manifest must be unchanged (same SHA-256), no candidate reached through a new
+symlink, every file still covered the same way, and each
 archived copy is re-hashed right before its local file moves: a damaged copy keeps that file (journalled
 `refused`, status "applied, some files kept") while the rest go. Then `lifecycle.py set archived` passes.
 

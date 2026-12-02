@@ -56,17 +56,21 @@ Film Vault (`vault.py`'s UUID and marker check):
 
 1. re-verify the archive: its `.provenance/manifest.json` lists exactly the folder's files and every one is
    re-hashed (on the vault through the same UUID, marker and lock checks);
-2. require every local file to be one of: identical to an archived file; an original whose preservation elsewhere
-   is verified now (a copy in the production's verified vault envelope, or a recorded `second-independent-copy`
-   re-hashed; `photos-verified` alone never counts); covered by the recorded exception; or material the applied
-   final-products closeout intentionally left out of the archive (records, notes, what remains of the editable
-   project). That last case needs the `cleanup.py closeout` (profile `final-products`) applied completely, with
-   `--remove-editable-project` recorded in its journal when the plan removed editable material. Unknown files,
-   links and unpreserved originals are never covered by the plan: exception or keep them Approved.
+2. require the `cleanup.py closeout` (profile `final-products`) applied completely, with `--remove-editable-project`
+   recorded in its journal when the plan removed editable material;
+3. require every local file outside `.film-editor/` (the production's own records, which stay with its state) to be
+   one of: identical to an archived file (for an **original** only when the archive is an independent copy: on
+   the verified vault, or on another volume, outside the production, not a hard link; a same-volume `--to` folder
+   covers deliverables only); an original whose preservation elsewhere is verified now (a copy in the
+   production's verified vault envelope, or a recorded `second-independent-copy` re-hashed; `photos-verified`
+   alone never counts); exactly a file the applied closeout listed and moved (same bytes); or covered by the
+   recorded exception. A file another production (or a link) still uses, a file created since, unknown files,
+   links and unpreserved originals are not covered: keep them with `lifecycle.py exception` or stay Approved.
 
 The removal itself is `cleanup.py reclaim` (plan, token, apply, verify, recover; `references/cleanup.md`), which
-leaves only the state file and the cleanup records; those records are kept (like an exception) when Archived is
-recorded, so `cleanup.py recover` still works until the Trash is emptied.
+leaves only `.film-editor/` (the state, the production's records and the cleanup journals) and exception-kept
+files; those records are kept when Archived is recorded, so `cleanup.py recover` still works until the Trash is
+emptied.
 
 The record says which kind was used (`archive_kind`: `envelope` or `final-products`, plus `products_archive` or
 `products_folder`), and is kept in the archive's `.provenance/lifecycle.json` (outside the products, so the archive

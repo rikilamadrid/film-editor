@@ -721,13 +721,13 @@ def verify_vault_copy(prod, doc, vroot, archive=None, hasher=None, vault=None):
 def verify_final_products(prod, doc, pol=None, vault_config=None, inspector=None, hasher=None, rehash_archive=True):
     """The guard for leaving Approved with a final-products archive (the default policy) instead of a full
     envelope. The archive's .provenance/manifest.json is re-verified (every listed file re-hashed; on the vault
-    through its identity checks, or in the named local folder). Then every local file must be: identical to an
-    archived file; an original whose preservation elsewhere is verified now (the production's verified vault
-    envelope or a recorded second independent copy; Apple Photos evidence never suffices); covered by the recorded
-    cleanup exception; or material the applied final-products closeout intentionally left out of the archive
-    (records, notes, the editable project's remains) — which needs that closeout applied, with
-    --remove-editable-project recorded when it removed editable material. Unknown files and unpreserved originals
-    are never satisfied by the plan. rep["files"] says, per local file, why it is satisfied (cleanup.py reclaim
+    through its identity checks, or in the named local folder), and the final-products closeout must have been
+    applied (its editability confirmation recorded). Then every local file outside .film-editor/ must be:
+    identical to an archived file (an original only when the archive is independent: the vault, or another volume
+    per the record-copy rules); an original verifiably preserved now (vault envelope or recorded second
+    independent copy; never Apple Photos alone); exactly a file the applied closeout listed and moved (same bytes);
+    or covered by the recorded exception. Files another production uses, new files, unknown files and links are
+    not covered (rep["not_covered"]). rep["files"] says why each covered file is covered (cleanup.py reclaim
     removes exactly those). rehash_archive=False reads the manifest without re-hashing the archive (reclaim apply
     re-hashes each archived copy right before its local file moves)."""
     import cleanup as C
@@ -737,7 +737,7 @@ def verify_final_products(prod, doc, pol=None, vault_config=None, inspector=None
     rep = {"archive_kind": "final-products", "products_archive": doc.get("products_archive"),
            "products_folder": doc.get("products_folder"), "problems": problems, "manifest_sha256": None,
            "archived_files": 0, "local_files": 0, "local_matched": 0, "local_preserved": 0, "local_by_plan": 0,
-           "closeout_plan": None, "unique_local": [], "files": {}, "folder": None}
+           "closeout_plan": None, "unique_local": [], "not_covered": [], "files": {}, "folder": None}
 
     def done():
         rep["ok"] = not problems
@@ -793,51 +793,62 @@ def verify_final_products(prod, doc, pol=None, vault_config=None, inspector=None
         problems.append(f"cannot classify the local files: {e}")
         return done()
     photos = C.PV.evidence_map(prod)
-    needs_plan = []
+    moved = closeout["moved_files"] if closeout else {}
+    if closeout is None:
+        problems.append("no final-products closeout was applied (with --remove-editable-project when it removed "
+                        "editable material): run cleanup.py closeout and apply it first")
+    independent_archive = bool(doc.get("products_archive"))      # on the verified, identity-checked vault
+
+    def uncovered(rel, why):
+        rep["unique_local"].append(f"{rel} ({why})")
+        rep["not_covered"].append(rel)
     for fp in walk(prod):
         rel = str(fp.relative_to(prod))
         if rel == STATE_FILE or fp.name in IGNORED_NAMES or any(rel == k or rel.startswith(k + "/") for k in keep):
             continue
-        if any(C._under(rel, x) for x in C.PRUNE):
-            continue                          # cleanup plans and journals: the record of the closeout itself
+        if any(C._under(rel, x) for x in C.PRUNE) or C._under(rel, ".film-editor"):
+            continue                          # the production's own records stay with its lifecycle state
         rep["local_files"] += 1
         if fp.is_symlink() or not fp.is_file():
-            rep["unique_local"].append(f"{rel} (a link: not archived)")
-            continue
-        st = fp.stat()
-        h = hasher(fp) if st.st_size in sizes else None
-        if h is not None and (st.st_size, h) in by_content:
-            rep["local_matched"] += 1
-            rep["files"][rel] = {"kind": "archived", "archive_path": by_content[(st.st_size, h)], "sha256": h}
+            uncovered(rel, "a link: not archived")
             continue
         c = classes.get(rel)
         if c is None:
-            rep["unique_local"].append(f"{rel} (unclassified)")
-        elif c["category"] == "preserved-original":
+            uncovered(rel, "unclassified")
+            continue
+        shared = ctx.referenced(rel)
+        if shared:
+            uncovered(rel, "used by " + ", ".join(shared[:3]))
+            continue
+        original = c["class"] == C.ORIGINAL or c["category"] == "preserved-original"
+        st = fp.stat()
+        h = hasher(fp) if st.st_size in sizes else None
+        if h is not None and (st.st_size, h) in by_content:
+            copy = folder / by_content[(st.st_size, h)]
+            # an original counts as archived only when the archive is an independent copy (the verified vault,
+            # or another volume, outside the production, not a hard link); a same-volume folder covers deliverables
+            if not original or independent_archive or C.independence_problem(prod, fp, copy) is None:
+                rep["local_matched"] += 1
+                rep["files"][rel] = {"kind": "archived", "archive_path": by_content[(st.st_size, h)], "sha256": h}
+                continue
+        if c["category"] == "preserved-original":
             rep["local_preserved"] += 1
             rep["files"][rel] = {"kind": "preserved", "evidence": ctx.preservation.found.get(rel)}
         elif c["class"] == C.ORIGINAL:
             why = " (Apple Photos evidence alone is not enough)" if rel in photos else ""
-            rep["unique_local"].append(f"{rel} (original without verified preservation{why})")
+            uncovered(rel, f"original without verified preservation{why}")
         elif c["class"] == C.UNKNOWN:
-            rep["unique_local"].append(f"{rel} (unknown: {c['reason']})")
+            uncovered(rel, f"unknown: {c['reason']}")
         elif rel in ctx.final_set and c["class"] == C.DELIVERABLE:
-            rep["unique_local"].append(f"{rel} (final product not identical in the archive)")
+            uncovered(rel, "final product not identical in the archive")
+        elif rel in moved and moved[rel] == (h or hasher(fp)):
+            rep["local_by_plan"] += 1         # exactly what the applied closeout listed and moved (same bytes)
+            rep["files"][rel] = {"kind": "left-out-by-closeout", "plan_id": closeout["plan_id"]}
         else:
-            needs_plan.append(rel)
-    if needs_plan:
-        if closeout:
-            rep["local_by_plan"] = len(needs_plan)
-            for rel in needs_plan:
-                rep["files"][rel] = {"kind": "left-out-by-closeout", "plan_id": closeout["plan_id"]}
-        else:
-            problems.append(f"{len(needs_plan)} local files are intentionally not in the final-products archive "
-                            f"({', '.join(needs_plan[:5])}{' ...' if len(needs_plan) > 5 else ''}), but no final-products "
-                            "closeout was applied (with --remove-editable-project when it removed editable material): "
-                            "run cleanup.py closeout and apply it first")
+            uncovered(rel, "kept locally, not archived and not removed by the closeout: record an exception to keep it")
     if rep["unique_local"]:
         problems.append(f"{len(rep['unique_local'])} local files are neither archived, verifiably preserved nor "
-                        "covered by the applied closeout: " + ", ".join(rep["unique_local"][:10])
+                        "removed by the applied closeout: " + ", ".join(rep["unique_local"][:10])
                         + (" ..." if len(rep["unique_local"]) > 10 else ""))
     return done()
 
@@ -859,7 +870,7 @@ def remaining_local(prod, doc):
     they are what `cleanup.py recover` needs until the Trash is emptied."""
     keep = [k.rstrip("/") for k in ((doc.get("cleanup_exception") or {}).get("keep") or [])]
     if final_products_kind(doc):
-        keep += [".film-editor/cleanup", ".film-editor/quarantine"]
+        keep += [".film-editor"]              # the production's records (cleanup journals for recover, versions...)
     left, kept = [], []
     if not Path(prod).is_dir():
         return left, kept

@@ -130,6 +130,8 @@ ARCHIVES = {".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".dmg",
 TEXT = {".md", ".txt", ".json", ".jsonl", ".csv", ".srt", ".vtt", ".yaml", ".yml", ".toml"}
 PROVENANCE_EXT = TEXT | {".pdf", ".rtf", ".html", ".htm"}
 DERIVED_SUFFIX = ".splice87.json"
+EDITABLE_EXT = {".aep", ".aepx", ".psd", ".psb", ".ai", ".indd", ".mogrt", ".prproj", ".drp", ".blend", ".c4d",
+                ".motn", ".fcpbundle", ".xd", ".fig", ".sketch", ".afphoto", ".afdesign", ".kra", ".xcf"}
 DERIVED_KIND = "splice87/derived-asset"
 BUILD_OUTPUTS = (".plan.json", ".native.json", ".edl.md", ".xml")
 PLAN_OUTPUT_KEYS = ("outputs", "produced", "renders", "stills")
@@ -761,13 +763,20 @@ class Context:
             for o in rec["outputs"]:
                 self.attrib.setdefault(o, []).append(rec)
         self.folder_records = [(f, rec) for rec in self.records for f in rec["folders"]]
-        # editable sources (.aep, .psd, ...) of Adobe-generated assets and their inputs, every version
+        # editable sources (.aep, .psd, ...) of Adobe-generated assets and their derived inputs, every version.
+        # Only a recognised editable format named by a sidecar whose output exists, or an input that metadata itself
+        # attributes as a derived output, counts; anything else a sidecar names keeps its own classification (an
+        # original stays an original).
         self.adobe_editable = {}
         for rec in self.records:
+            if rec.get("kind") != "derived asset" or not rec["outputs"]:
+                continue
             for r in rec.get("editable", ()):
-                self.adobe_editable.setdefault(r, f"editable source of {rec['source']}")
+                if Path(r).suffix.lower() in EDITABLE_EXT:
+                    self.adobe_editable.setdefault(r, f"editable source of {rec['source']}")
             for r in rec.get("editable_inputs", ()):
-                self.adobe_editable.setdefault(r, f"input of {rec['source']}")
+                if r in self.attrib:
+                    self.adobe_editable.setdefault(r, f"derived input of {rec['source']}")
 
     # -- versions
     def film_matches(self, text):
@@ -1473,12 +1482,12 @@ def reclaim_pending(root, plan, pol, js, is_excluded, vault_config=None, inspect
     for c in plan["candidates"]:
         if is_excluded(c["path"]) or c["path"] in js["moved"] or not os.path.lexists(root / c["path"]):
             continue
+        if has_symlink_component(root, c["path"]):
+            changed.append(f"{c['path']}: its path now goes through a symlink")
+            continue
         f = rep["files"].get(c["path"])
         if not f or f["kind"] != c["reclaim_kind"]:
             changed.append(f"{c['path']}: no longer covered as {c['reclaim_kind']}")
-            continue
-        if has_symlink_component(root, c["path"]):
-            changed.append(f"{c['path']}: its path now goes through a symlink")
             continue
         st = os.lstat(root / c["path"])
         if not stat.S_ISREG(st.st_mode) or [st.st_size, st.st_mtime_ns, st.st_ino, st.st_dev] != [c["size"], c["mtime_ns"], c["inode"], c["device"]]:
@@ -2234,6 +2243,7 @@ def applied_final_products_plan(root):
         if plan.get("requires_second_confirmation") and not any(e.get("remove_editable_project") for e in starts):
             continue
         found = {"plan_id": plan["plan_id"], "moved": len(js["moved"]),
+                 "moved_files": {rel: e.get("sha256") for rel, e in js["moved"].items()},
                  "editable_confirmed": any(e.get("remove_editable_project") for e in starts)}
     return found
 
