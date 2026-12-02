@@ -1,0 +1,19 @@
+{
+  "id": "ps-editorial-cover",
+  "section": "titles",
+  "title": "Editable editorial cover",
+  "app": "photoshop",
+  "status": "verified",
+  "summary": "A layered type and graphic layout for a cover; bring real production imagery through a later reviewed recipe. Geometric template; superseded by ps-editorial-photo-cover.",
+  "requires": [
+    "macOS",
+    "Installed Adobe application and Automation permission"
+  ],
+  "command": "python3 scripts/adobe_ps.py build --project ROOT --out ROOT/graphics/cover_v01",
+  "evidence": "Photoshop 28 on macOS: six authored layers, seven total on reopen; 1280x720 PSD and PNG verified. Synthetic layout visually inspected.",
+  "preview": {
+    "kind": "image",
+    "path": "assets/adobe/previews/editorial-cover.png"
+  },
+  "editable_source": ".psd"
+}

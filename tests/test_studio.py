@@ -107,7 +107,10 @@ class StudioSite(unittest.TestCase):
             self.assertIn(app, apps)
         for e in s["registry"]:
             if e.get("app") in ("after-effects", "photoshop", "media-encoder", "illustrator"):
-                self.assertEqual(e["status"], "planned", f"{e['id']} must not be shown as working yet")
+                if e["status"] != "planned":   # working or verified only with native evidence on record
+                    self.assertIn(e["status"], ("experimental", "working", "verified"), e["id"])
+                    if e["status"] in ("working", "verified"):
+                        self.assertTrue(e.get("evidence"), f"{e['id']} is not planned and has no evidence")
         h = s["html"]
         for e in planned:
             m = re.search(rf'data-entry="{re.escape(e["id"])}" data-status="planned">(.{{0,600}})', h, re.S)

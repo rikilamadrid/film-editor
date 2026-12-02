@@ -98,3 +98,9 @@ Verification is part of each step, not a separate phase. After a mutation the ag
 | Original media | your footage folder, read-only | never |
 | YouTube archive manifests and analysis proxies | `~/.splice87/archives/youtube/` | never |
 | Acquired and recovered sources for a remaster | `<project>/00 - Source/`, read-only | never |
+
+## Adobe department adapters (Phase 3 candidate)
+
+The existing Premiere connector remains the only timeline bridge. Typed `adobe_ae.py` / `adobe_ps.py` recipes generate fixed JSX from bounded data; their runners regenerate source before execution. `adobe_common.py` invokes the installed app interface, serializes operations with an OS file lock and records the existing session holder format under `<data home>/leases/<app>.json`. `session.application_lease_path()` preserves the legacy Premiere lease path. An uncertain app lease is never stolen by age or dead PID: Adobe may still be working after its caller exits. Inspect and coordinate recovery manually.
+
+`adobe_render.py` uses the saved native render queue and `aerender`, with conservative storage reservation, no overwrite and output decoding. It remains experimental until a native render is observed. `adobe_delivery.py` records externally submitted AME jobs and independent output verification. It does not duplicate Premiere exports or claim host progress. Generated assets use the shared derived-asset dependency sidecar, while Studio reads additive registry entries. No cleanup engine, release or global install changes belong to this adapter.

@@ -1,0 +1,21 @@
+{
+  "id": "ae-type-stagger",
+  "section": "titles",
+  "app": "after-effects",
+  "status": "verified",
+  "title": "Staggered kinetic headline with an accent word",
+  "summary": "**Achieves:** a headline that is read in order: words rise and fade in one after another (text animator, range selector by word), the last word lands large in the accent colour at 2.6x the size of the lead line, then a tracked context line. No rotation, no bounce; one slow linear drift. **Use when:** words carry the idea and there is no voice. **Not when:** speech or busy picture. **Customise:** title (2-6 words, last word is the accent), context line, colours, fonts, size, duration.",
+  "requires": [
+    "After Effects 2027",
+    "macOS Automation permission",
+    "Avenir Next fonts (or set style.font)",
+    "ffmpeg / ffprobe"
+  ],
+  "command": "python3 scripts/adobe_ae.py build type_stagger --project ROOT --out ROOT/graphics/type_v01 --content content.json",
+  "evidence": "After Effects 27.0x78, 2026-12-02: project built by script, saved, queued; 1280x720 24 fps, 96 frames rendered by aerender to QuickTime Animation with alpha, fully decoded; two text animators with animated offset read back natively; ink coverage rose 77 > 332 > 664 > 1944 > 2272 px across the word arrivals (content-qa.json). Premiere round trip not yet tested.",
+  "preview": {
+    "kind": "image",
+    "path": "assets/adobe/previews/ae-type-stagger.jpg"
+  },
+  "editable_source": ".aep"
+}

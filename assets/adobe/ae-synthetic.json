@@ -1,0 +1,11 @@
+{
+  "title": "A DIFFERENT FRAME",
+  "subtitle": "SPLICE 87 / SYNTHETIC MOTION STUDY",
+  "width": 640,
+  "height": 360,
+  "duration": 3,
+  "fps": 24,
+  "version": "v01",
+  "route_kind": "symbolic",
+  "points": [[0.15, 0.65], [0.45, 0.35], [0.82, 0.55]]
+}

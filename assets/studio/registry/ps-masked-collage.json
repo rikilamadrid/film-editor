@@ -1,0 +1,20 @@
+{
+  "id": "ps-masked-collage",
+  "section": "editorial",
+  "title": "Editable image collage with geometric mask",
+  "app": "photoshop",
+  "status": "verified",
+  "summary": "Preserve an input image, compose layered typography and retain a geometric reveal mask in an editable PSD. Superseded by ps-editorial-photo-cover for real photographs; this one only demonstrates a mask on a generated stand-in image.",
+  "requires": [
+    "Photoshop",
+    "macOS Automation permission",
+    "Project-local PNG/JPEG"
+  ],
+  "command": "python3 scripts/adobe_ps_collage.py build --project ROOT --input ROOT/image.png --out ROOT/graphics/collage_v01",
+  "evidence": "Photoshop28 synthetic landscape: six total layers and saved layer mask read back after PSD reopen; output visually inspected. Subject isolation not implemented.",
+  "preview": {
+    "kind": "image",
+    "path": "assets/adobe/previews/masked-collage.png"
+  },
+  "editable_source": ".psd"
+}

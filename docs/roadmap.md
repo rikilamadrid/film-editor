@@ -13,8 +13,9 @@ SPLICE 87 Studio, the local visual catalogue (`scripts/studio.py`), is released 
 Premiere stays the main production environment. Planned, not implemented:
 
 - **After Effects, Illustrator and Photoshop**: native creative assets (map and title templates, cover and thumbnail
-  layouts, photo treatments) produced from the same per-film art direction the motion kit uses, with one connector
-  per application behind the same single-operator lease as Premiere.
+  layouts, photo treatments) produced from the same per-film art direction the motion kit uses, through the simplest supported adapter and a per-application single-operator lease.
+  The [Phase 3 candidate](adobe-continuation.md) has typed AE/PS packages and a native verified synthetic PSD;
+  AE rendering and automatic AME queue control remain unverified/incomplete.
 - **Cross-application workflows**: a graphic designed in Illustrator or animated in After Effects placed in the
   Premiere edit, with its editable source counted as a required dependency by `cleanup.py`.
 

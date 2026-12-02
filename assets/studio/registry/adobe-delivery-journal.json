@@ -1,0 +1,18 @@
+{
+  "id": "adobe-delivery-journal",
+  "section": "delivery",
+  "title": "Delivery verification journal",
+  "app": "media-encoder",
+  "status": "experimental",
+  "summary": "Record externally queued exports, reconcile interruptions and independently measure output; no automatic queue control.",
+  "requires": [
+    "ffmpeg / ffprobe",
+    "An externally submitted Adobe export"
+  ],
+  "command": "python3 scripts/adobe_delivery.py --project ROOT inspect JOB",
+  "evidence": "Synthetic MP4 passes ffprobe, full decode and existing delivery QA; AME submission/progress not implemented.",
+  "preview": {
+    "kind": "none"
+  },
+  "editable_source": null
+}

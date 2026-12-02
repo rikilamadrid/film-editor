@@ -138,3 +138,9 @@ These are being built during a long-form documentary production and are planned 
 | Integration | Intended purpose | Planned shape |
 |---|---|---|
 | Dialogue search over transcripts | Find a phrase, a name or laughter across transcripts and jump to the timecode | `media_catalog.py query` on `segments` works today; a dedicated tool is not built |
+
+## Adobe creative departments (Phase 3 candidate)
+
+[Capability discovery](adobe-capabilities.md) records installed versions and supported interfaces. Bounded AE and Photoshop recipes use a local AppleScript bridge; there is no new resident connector and no changes to the Premiere connector. [Creative routing](../references/adobe-routing.md) explains when to use each department. [Operational evidence](adobe-validation.md) distinguishes offline packages from native files and rendered output.
+
+Photoshop's synthetic layered cover was saved and reopened in Photoshop 28. Three designed After Effects recipes (mask-reveal lower third, staggered type, depth parallax) and an editorial Photoshop photo cover are verified natively; Premiere interoperability and Media Encoder delivery are still being validated. The [delivery journal](../references/adobe-delivery.md) tracks externally submitted jobs and independently verifies outputs; automatic AME queue management remains unavailable. Premiere 26 versus AE/AME 27 prevents assuming Dynamic Link compatibility. No application preference, plugin installation or global skill installation is performed by these tools.
