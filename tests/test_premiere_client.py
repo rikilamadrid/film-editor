@@ -11,7 +11,6 @@ import importlib.util
 import io
 import json
 import os
-os.environ.setdefault("SPLICE87_APP_BOUNDARY", "fake")   # unit tests never launch or drive real apps
 import shutil
 import socket
 import subprocess
@@ -326,6 +325,23 @@ class StartupLease(unittest.TestCase):
         problems = self.S.exclusive_premiere(self.me, self.project.resolve())
         self.assertTrue(any("another project" in p for p in problems), problems)
 
+
+
+_BOUNDARY_SAVED = None
+
+
+def setUpModule():
+    """Unit tests never launch or drive real applications (SPLICE87_APP_BOUNDARY=fake, inherited by subprocesses)."""
+    global _BOUNDARY_SAVED
+    _BOUNDARY_SAVED = os.environ.get("SPLICE87_APP_BOUNDARY")
+    os.environ["SPLICE87_APP_BOUNDARY"] = "fake"
+
+
+def tearDownModule():
+    if _BOUNDARY_SAVED is None:
+        os.environ.pop("SPLICE87_APP_BOUNDARY", None)
+    else:
+        os.environ["SPLICE87_APP_BOUNDARY"] = _BOUNDARY_SAVED
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

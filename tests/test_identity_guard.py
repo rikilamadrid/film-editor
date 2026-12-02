@@ -18,11 +18,11 @@ class Guard(unittest.TestCase):
         self.assertTrue(ig.allowed("6415272+rikilamadrid@users.noreply.github.com"))
         self.assertTrue(ig.allowed("noreply@github.com"))
         self.assertTrue(ig.allowed("49699333+dependabot[bot]@users.noreply.github.com"))
-        for bad in ("someone@corp.example", "person@gmail.com", "999+other@users.noreply.github.com"):
+        for bad in ("someone@example.com", "person@example.org", "999+other@users.noreply.github.com"):
             self.assertFalse(ig.allowed(bad), bad)
 
     def test_violation_found_and_clean_passes(self):
-        self.assertEqual(len(ig.violations("HEAD", repo=self.repo("person@corp.example"))), 1)
+        self.assertEqual(len(ig.violations("HEAD", repo=self.repo("person@example.com"))), 1)
         self.assertEqual(ig.violations("HEAD", repo=self.repo("6415272+rikilamadrid@users.noreply.github.com")), [])
 
 
