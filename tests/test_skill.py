@@ -436,6 +436,8 @@ def install_repairs_links_that_reach_the_repository_through_an_old_path():
 
 @case
 def migrate_home_moves_the_data_folder_and_leaves_a_link():
+    if not shutil.which("lsof"):
+        raise Skip("lsof not available (migrate-home refuses without it)")
     with tempfile.TemporaryDirectory() as t:
         home = Path(t)
         old, new = home / ".film-editor", home / ".splice87"
@@ -463,6 +465,8 @@ def migrate_home_refuses_when_both_exist_or_a_lease_is_held():
         rc, out = install(home, "migrate-home", env={"FILM_EDITOR_HOME": ""})
         assert rc == 2 and "REFUSED" in out and old.is_dir() and not old.is_symlink(), out
         new.rmdir()
+        if not shutil.which("lsof"):
+            return
         (old / "premiere-lease.json").write_text("{}")
         rc, out = install(home, "migrate-home", env={"FILM_EDITOR_HOME": ""})
         assert rc == 2 and "Premiere lease" in out and not new.exists(), out
