@@ -17,8 +17,9 @@ its H.264 preview exists. Renders run one at a time. --quick renders one family;
 
 Capabilities are registered one file each in assets/studio/registry/<id>.json (id, section, title, app, status
 working|verified|experimental|planned, summary, requires, command, evidence, preview {kind, generate, path},
-editable_source); a preview.generate command runs at build time with $OUT set, and a failure shows "preview
-unavailable" without breaking the build. Section data (demo content, when-not-to, planner hints) lives in
+editable_source); a preview command (preview.generate_argv, or a legacy preview.generate shell string) runs at build
+time in a sandboxed throwaway directory with $OUT set, and a failure shows "preview unavailable" without breaking
+the build. Section data (demo content, when-not-to, planner hints) lives in
 assets/studio/catalog/*.json. --catalog DIR adds DIR/*.json and DIR/registry/*.json. See references/studio.md.
 """
 import argparse
@@ -212,8 +213,15 @@ def load_registry(extra=None, problems=None):
             if pv.get("kind", "none") not in ("video", "image", "audio", "none"):
                 flag(p.name, "preview.kind must be video, image, audio or none; preview ignored")
                 pv = {"kind": "none"}
+            argv = pv.get("generate_argv")
             pv = {k: (pv.get(k) if isinstance(pv.get(k), str) else "") for k in ("kind", "generate", "path")}
             pv["kind"] = pv["kind"] or "none"
+            if argv is not None:
+                pv["generate_argv"] = argv
+            why = generate_problem(pv) if pv["kind"] != "none" else ""
+            if why:
+                flag(p.name, f"{why}; preview not generated")
+                pv = dict(pv, generate="", generate_argv=[], blocked=why)
             status = e["status"]
             if status in ("working", "verified") and not (e.get("evidence") or "").strip():
                 if app not in ("premiere", "none"):
@@ -236,8 +244,230 @@ def _confined(path, root):
         return False
 
 
+# ---------------------------------------------------------------------- preview.generate sandbox
+# Known tools a preview command may run, besides repository scripts (scripts/...). Shell strings may also use a few
+# builtins that cannot reach outside the process on their own.
+GEN_TOOLS = ("ffmpeg", "ffprobe", "python3", "swift", "swiftc")
+GEN_BUILTINS = ("[", "test", "printf", "echo", "cd", "pwd", "exit", "true", "false", ":")
+GEN_TIMEOUT = 300               # seconds of wall clock per preview command
+GEN_CPU_S = 300                 # seconds of CPU
+GEN_FILE_MB = 64                # largest single file the command may write
+GEN_TOTAL_MB = 128              # everything the command leaves in its throwaway directory
+SANDBOX_EXEC = "/usr/bin/sandbox-exec" if platform.system() == "Darwin" and Path("/usr/bin/sandbox-exec").is_file() else None
+
+
+def _gen_word_ok(word):
+    if word in GEN_TOOLS or word in GEN_BUILTINS:
+        return True
+    p = Path(word)
+    if p.parts[:1] == ("scripts",) and ".." not in p.parts and len(p.parts) >= 2:
+        f = ROOT / p
+        return f.is_file() and _confined(f, ROOT / "scripts")
+    return False
+
+
+def _shell_words(cmd):
+    """Command words of a shell string (also inside $(...)), or raise ValueError on what cannot be checked."""
+    import shlex
+    if "`" in cmd or "<<" in cmd:
+        raise ValueError("backticks and here-documents are not allowed")
+    subs = []
+
+    def take(m):
+        subs.append(m.group(1))
+        return "SUBST"
+    flat = cmd
+    for _ in range(4):                              # $(...) without nesting, innermost first
+        nxt = re.sub(r"\$\(([^()]*)\)", take, flat)
+        if nxt == flat:
+            break
+        flat = nxt
+    if "$(" in flat:
+        raise ValueError("nested or unbalanced $( ) is not allowed")
+    words = []
+    for part in [flat] + subs:
+        lex = shlex.shlex(part, posix=True, punctuation_chars=";&|()<>")
+        lex.whitespace_split = True
+        at_cmd, after_redirect = True, False
+        for tok in lex:
+            if tok and set(tok) <= set(";&|()"):
+                at_cmd, after_redirect = True, False
+                continue
+            if tok and set(tok) <= set("<>&"):
+                after_redirect = True
+                continue
+            if after_redirect:
+                after_redirect = False
+                continue
+            if at_cmd:
+                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tok):
+                    raise ValueError(f"variable assignment {tok.split('=')[0]}= is not allowed")
+                words.append(tok)
+                at_cmd = False
+    return words
+
+
+def generate_problem(pv):
+    """Why a preview command may not run (text), or "" when it may. argv form: preview.generate_argv, a list whose
+    first item is a repository script (scripts/...) or a known tool; a legacy shell string (preview.generate) may use
+    only those and a few builtins."""
+    argv = pv.get("generate_argv")
+    if argv:
+        if not isinstance(argv, list) or not all(isinstance(x, str) and x for x in argv):
+            return "preview.generate_argv must be a list of non-empty strings"
+        if not _gen_word_ok(argv[0]) or argv[0] in GEN_BUILTINS:
+            return f"preview.generate_argv runs {argv[0]!r}; only scripts/... and {', '.join(GEN_TOOLS)} are allowed"
+        return ""
+    cmd = pv.get("generate") or ""
+    if not cmd:
+        return ""
+    try:
+        words = _shell_words(cmd)
+    except ValueError as err:
+        return f"preview.generate: {err}"
+    bad = [w for w in words if not _gen_word_ok(w)]
+    if bad:
+        return (f"preview.generate runs {', '.join(sorted(set(bad)))}; only scripts/..., {', '.join(GEN_TOOLS)} "
+                "and simple builtins are allowed (prefer preview.generate_argv)")
+    return ""
+
+
+def _sandbox_profile(work):
+    w = str(Path(work).resolve()).replace("\\", "\\\\").replace('"', '\\"')
+    t = re.escape(str(Path(tempfile.gettempdir()).resolve())).replace('"', '\\"')
+    return ("(version 1)(allow default)(deny network*)(deny file-write*)"
+            f'(allow file-write* (subpath "{w}") (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty")'
+            ' (literal "/dev/dtracehelper") (regex #"^/dev/fd/")'
+            f' (regex #"^{t}/xcrun_db"))')         # xcrun's lookup cache, which swift writes outside TMPDIR
+
+
+def _tree_state(root, skip=None, depth=None):
+    """{relative path: (size, mtime_ns, mode)} for root (recursively, or `depth` levels), leaving out `skip`."""
+    state = {}
+    root = Path(root)
+    if not root.is_dir():
+        return state
+    skip = Path(skip).resolve() if skip else None
+    base = len(root.parts)
+    for d, dirs, files in os.walk(root, followlinks=False):
+        dp = Path(d)
+        if skip is not None and (dp.resolve() == skip):
+            dirs[:] = []
+            continue
+        names = dirs + files
+        if depth is not None and len(dp.parts) - base >= depth - 1:
+            dirs[:] = []
+        for name in names:
+            p = dp / name
+            if skip is not None and p.resolve() == skip:
+                continue
+            try:
+                st = p.lstat()
+            except OSError:
+                continue
+            state[p.relative_to(root).as_posix()] = (st.st_size if not p.is_dir() else 0,
+                                                     st.st_mtime_ns if not p.is_dir() else 0, st.st_mode)
+    return state
+
+
+def _snapshot(watch, work):
+    return {str(r): _tree_state(r, skip=work, depth=dep) for r, dep in watch}
+
+
+def _snapshot_diff(before, after):
+    changed = []
+    for root in before:
+        a, b = before[root], after.get(root, {})
+        for k in sorted(set(a) | set(b)):
+            if a.get(k) != b.get(k):
+                changed.append(sanitize(str(Path(root) / k)))
+    return changed
+
+
+def _limits():
+    import resource
+    resource.setrlimit(resource.RLIMIT_FSIZE, (GEN_FILE_MB << 20, GEN_FILE_MB << 20))
+    resource.setrlimit(resource.RLIMIT_CPU, (GEN_CPU_S, GEN_CPU_S))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
+def run_generate(pv, out_root=None, log=print):
+    """Run one preview command in a throwaway directory and return (work_out_dir, workdir) or raise StudioError.
+    The command runs with cwd = $OUT = <work>/out, a read-only empty HOME, TMPDIR inside the work directory, a minimal
+    environment, time, CPU and file-size limits, in its own process group. On macOS it runs under sandbox-exec, which
+    denies all network access and every write outside the work directory. Elsewhere a snapshot of the repository,
+    the Studio output folder, HOME and the temporary folder is compared after the run, and any change fails it."""
+    problem = generate_problem(pv)
+    if problem:
+        raise StudioError(problem, "violation")
+    work = Path(tempfile.mkdtemp(prefix="studio-gen-")).resolve()
+    wout, home, tmp = work / "out", work / "home", work / "tmp"
+    for d in (wout, home, tmp):
+        d.mkdir()
+    home.chmod(0o555)
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home), "TMPDIR": str(tmp) + "/",
+           "XDG_CACHE_HOME": str(tmp / "cache"), "OUT": str(wout), "SPLICE87": str(ROOT), "LANG": "C.UTF-8",
+           "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1"}
+    for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
+        env[k] = "http://127.0.0.1:9"                   # tools that honour proxies fail fast; sandbox-exec enforces
+    if pv.get("generate_argv"):
+        argv = [a.replace("$OUT", str(wout)).replace("$SPLICE87", str(ROOT)) for a in pv["generate_argv"]]
+        if argv[0].startswith("scripts/"):
+            script = str(ROOT / argv[0])
+            argv = [shutil.which("python3", path=env["PATH"]) or sys.executable, script, *argv[1:]] \
+                if script.endswith(".py") else [script, *argv[1:]]
+        else:
+            exe = shutil.which(argv[0], path=env["PATH"])
+            if not exe:
+                shutil.rmtree(work, ignore_errors=True)
+                raise StudioError(f"{argv[0]} is not installed")
+            argv = [exe, *argv[1:]]
+    else:
+        argv = ["/bin/sh", "-c", pv["generate"]]
+    watch = []
+    if not SANDBOX_EXEC:
+        watch = [(ROOT, None), (Path(tempfile.gettempdir()), 1), (Path.home(), 1)]
+        if out_root is not None:
+            watch.append((Path(out_root), None))
+        before = _snapshot(watch, work)
+    else:
+        argv = [SANDBOX_EXEC, "-p", _sandbox_profile(work), *argv]
+    try:
+        p = subprocess.Popen(argv, cwd=wout, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, start_new_session=True, preexec_fn=_limits)
+        try:
+            so, se = p.communicate(timeout=GEN_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, 9)
+            except OSError:
+                pass
+            p.communicate()
+            raise StudioError(f"preview.generate timed out ({GEN_TIMEOUT} s)")
+        if not SANDBOX_EXEC:
+            changed = _snapshot_diff(before, _snapshot(watch, work))
+            if changed:
+                raise StudioError("preview.generate changed files outside its directory: " + ", ".join(changed[:5]),
+                                  "violation")
+        denied = "operation not permitted" in (se or "").lower()
+        if p.returncode or denied:
+            text = (se or so or "").strip()
+            msg = sanitize(text[-300:] or f"exit {p.returncode}")
+            raise StudioError(("blocked by the preview sandbox (write outside $OUT or network): " if denied else "") + msg,
+                              *(["violation"] if denied else []))
+        total = sum(f.lstat().st_size for f in work.rglob("*") if f.is_file() and not f.is_symlink())
+        if total > GEN_TOTAL_MB << 20:
+            raise StudioError(f"preview.generate wrote more than {GEN_TOTAL_MB} MB", "violation")
+        return wout, work
+    except BaseException:
+        home.chmod(0o755)
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+
+
 def registry_preview(e, out, log):
-    """Run an entry's preview.generate in $OUT with a minimal environment; return {kind, src} or {error}. Never raises.
+    """Run an entry's preview command (preview.generate_argv, or a legacy preview.generate shell string) through
+    run_generate and keep what it wrote in $OUT; return {kind, src} or {error[, violation]}. Never raises.
     preview.path must be relative and inside assets/studio/ (a committed small file) or inside $OUT."""
     pv = e.get("preview") or {}
     kind = pv.get("kind", "none")
@@ -250,14 +480,26 @@ def registry_preview(e, out, log):
         rel = pv.get("path") or ""
         if rel and (Path(rel).is_absolute() or ".." in Path(rel).parts):
             return {"error": "preview.path must be relative, without '..'"}
-        if pv.get("generate"):
+        if pv.get("blocked"):
+            return {"error": pv["blocked"], "violation": True}
+        if pv.get("generate") or pv.get("generate_argv"):
             log(f"[registry] {e['id']} preview")
-            with tempfile.TemporaryDirectory(prefix="studio-gen-home-") as th:
-                env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": th, "OUT": str(dest), "SPLICE87": str(ROOT),
-                       "LANG": "C.UTF-8"}
-                r = subprocess.run(["/bin/sh", "-c", pv["generate"]], cwd=dest, env=env, capture_output=True, text=True, timeout=300)
-            if r.returncode:
-                return {"error": sanitize((r.stderr or r.stdout).strip()[-300:] or f"exit {r.returncode}")}
+            try:
+                wout, work = run_generate(pv, out_root=out, log=log)
+            except StudioError as err:
+                r = {"error": sanitize(err.args[0])}
+                if "violation" in err.args[1:]:
+                    r["violation"] = True
+                return r
+            try:
+                for f in sorted(wout.rglob("*")):
+                    if f.is_file() and not f.is_symlink() and _confined(f, wout):
+                        t = dest / f.relative_to(wout)
+                        t.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(f, t)
+            finally:
+                (work / "home").chmod(0o755)
+                shutil.rmtree(work, ignore_errors=True)
         cand = None
         if rel:
             for base in (dest, ASSETS):
@@ -1070,6 +1312,10 @@ def build_site(out, quick=False, no_render=False, families=None, catalog_dirs=No
         r = registry_preview(e, out, log)
         if r.get("error"):
             failures.append(f"registry {e['id']}: preview unavailable ({r['error'][-160:]})")
+            if r.get("violation") and not e["preview"].get("blocked"):
+                reg_problems.append(f"{e['file']}: preview.generate violated the preview sandbox ({r['error'][-200:]}); "
+                                    "preview unavailable")
+                log(f"registry problem: {reg_problems[-1]}")
         cap_previews[e["id"]] = r
 
     # ---------------------------------------------------------------- data + registry
