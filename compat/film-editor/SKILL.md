@@ -4,7 +4,7 @@ description: Former name of SPLICE 87, the autonomous multidisciplinary creative
 license: MIT
 compatibility: Compatibility alias. Needs the SPLICE 87 repository root (two folders up from this file) and the same environment as SPLICE 87.
 metadata:
-  version: "1.11.0"
+  version: "1.12.0"
   author: "Lamadrid Labs"
   repository: "https://github.com/rikilamadrid/splice87"
 ---

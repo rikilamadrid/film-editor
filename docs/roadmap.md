@@ -4,7 +4,24 @@ No dates. Things move up when they have been used in a real production, generali
 
 ## Available today
 
-Everything under "What it can do today" in the [README](../README.md#what-it-can-do-today): the 13-stage workflow, native Premiere editing through prmcp, footage and music analysis, motion graphics on macOS, sound mixing with the audio gate, platform versions and verified exports.
+Everything in [Capabilities](capabilities.md): the 13-stage workflow, native Premiere editing through prmcp, footage and music analysis, motion graphics on macOS, sound mixing with the audio gate, platform versions and verified exports.
+
+## Next: SPLICE 87 Studio and Adobe applications
+
+Premiere stays the main production environment. Planned, not implemented:
+
+- **SPLICE 87 Studio**: a local visual catalogue of the technique cards, motion components, visual families and
+  example renders, built on the brand tokens in `docs/branding/tokens.css`.
+- **After Effects, Illustrator and Photoshop**: native creative assets (map and title templates, cover and thumbnail
+  layouts, photo treatments) produced from the same per-film art direction the motion kit uses, with one connector
+  per application behind the same single-operator lease as Premiere.
+- **Cross-application workflows**: a graphic designed in Illustrator or animated in After Effects placed in the
+  Premiere edit, with its editable source counted as a required dependency by `cleanup.py`.
+
+## Released in 1.12.0
+
+SPLICE 87 identity, safe production cleanup (version approval, closeout with three retention profiles, verify and
+recover) and a short README. See [1.12.0](releases/1.12.0.md).
 
 ## Released in 1.1.0
 
