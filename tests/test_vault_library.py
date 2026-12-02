@@ -313,6 +313,20 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(films[0]['id'], 'historical')
             self.assertTrue((root / films[0]['local_path']).is_file())
 
+    def test_collect_envelope_under_a_folder_named_data(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve(); production = root / '01 - Film Library/data/Fixture'
+            (production / 'data/exports').mkdir(parents=True)
+            media = production / 'data/exports/Fixture_YT.mp4'
+            media.write_bytes(b'fixture')
+            V.write_json(production / 'manifest.json', {'schema_version': 1, 'status': 'verified', 'file_count': 1, 'total_bytes': 7, 'entries': [{'path': 'exports/Fixture_YT.mp4', 'size': 7, 'sha256': V.sha256(media)}]})
+            # a manifest inside the payload (a film's own file) must still be ignored
+            V.write_json(production / 'data/exports/manifest.json', {'schema_version': 1, 'status': 'verified', 'file_count': 0, 'total_bytes': 0, 'entries': []})
+            with patch.object(C.T, 'probe', return_value={'width': 1920, 'height': 1080, 'duration': 1}):
+                films, assets = C.collect(root)
+            self.assertEqual(len(films), 1)
+            self.assertEqual(len(assets), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

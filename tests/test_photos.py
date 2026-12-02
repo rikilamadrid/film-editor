@@ -4,6 +4,7 @@ import contextlib
 import datetime
 import io
 import json
+import time
 import os
 from pathlib import Path
 import subprocess
@@ -224,6 +225,59 @@ class PhotosTests(unittest.TestCase):
         rc, doc, _ = self.run_cli(FakeOsxphotos(LIBRARY[:1]), 'import', *WINDOW)
         self.assertEqual(rc, 0)
         self.assertEqual((dest / 'IMG_0001.MOV').read_bytes(), b'someone else')
+        self.assertEqual(doc['assets'][0]['local_path'], '00 - Source/photos/IMG_0001_AAAA1111.MOV')
+
+    def test_stale_staging_is_cleaned_only_when_name_and_marker_match(self):
+        ingest = self.root / '.film-editor/ingest'
+        stale, no_marker, other = (ingest / 'photos-staging-abcd1234', ingest / 'photos-staging-wxyz5678',
+                                   ingest / 'my-notes')
+        for d in (stale, no_marker, other):
+            d.mkdir(parents=True)
+            (d / 'keep.txt').write_text('x')
+        (stale / P.STAGING_MARKER).write_text('m')
+        (other / P.STAGING_MARKER).write_text('m')
+        old = time.time() - P.STALE_STAGING_SECONDS - 60
+        os.utime(stale / P.STAGING_MARKER, (old, old))
+        recent = ingest / 'photos-staging-live0001'      # a concurrent run's folder: too recent to touch
+        recent.mkdir()
+        (recent / P.STAGING_MARKER).write_text('m')
+        rc, _, _ = self.run_cli(FakeOsxphotos(LIBRARY[:1]), 'import', *WINDOW)
+        self.assertEqual(rc, 0)
+        self.assertFalse(stale.exists())
+        self.assertTrue((no_marker / 'keep.txt').exists())
+        self.assertTrue((other / 'keep.txt').exists())
+        self.assertTrue(recent.exists())
+        self.assertEqual([p.name for p in ingest.glob('photos-staging-*') if p not in (no_marker, recent)], [])
+
+    def test_taken_names_leave_only_that_asset_unresolved(self):
+        dest = self.root / '00 - Source/photos'
+        dest.mkdir(parents=True)
+        (dest / 'IMG_0001.MOV').write_bytes(b'other one')
+        (dest / 'IMG_0001_AAAA1111.MOV').write_bytes(b'other two')
+        rc, doc, _ = self.run_cli(FakeOsxphotos(LIBRARY), 'import', *WINDOW)
+        self.assertEqual(rc, 2)
+        self.assertEqual([u['uuid'] for u in doc['unresolved_assets']], [LIBRARY[0]['uuid']])
+        self.assertIn('refusing overwrite', doc['unresolved_assets'][0]['reason'])
+        self.assertEqual(len(doc['assets']), 2)
+        self.assertEqual((dest / 'IMG_0001.MOV').read_bytes(), b'other one')
+
+    def test_osxphotos_duplicate_rename_gets_a_uuid_suffixed_name(self):
+        class Renaming(FakeOsxphotos):
+            def __call__(self, cmd, **kw):
+                p = super().__call__(cmd, **kw)
+                if cmd[1] == 'export':
+                    rep = Path(cmd[cmd.index('--report') + 1])
+                    rows = json.loads(rep.read_text())
+                    for r in rows:
+                        old = Path(r['filename'])
+                        if old.name == 'IMG_0001.MOV':
+                            new = old.with_name('IMG_0001 (1).MOV')
+                            old.rename(new)
+                            r['filename'] = str(new)
+                    rep.write_text(json.dumps(rows))
+                return p
+        rc, doc, _ = self.run_cli(Renaming(LIBRARY[:1]), 'import', *WINDOW)
+        self.assertEqual(rc, 0)
         self.assertEqual(doc['assets'][0]['local_path'], '00 - Source/photos/IMG_0001_AAAA1111.MOV')
 
     def test_changed_original_blocks_rerun(self):

@@ -1,6 +1,6 @@
 # Storage and asset lifecycle
 
-film-editor manages its own disk footprint, and keeps bulky material on the Film Vault rather than the internal SSD. Housekeeping is part of production, not an emergency for the director. There is no daemon: `scripts/storage.py` runs only at the points below, from any harness (Claude Code or Codex) under any account.
+SPLICE 87 manages its own disk footprint, and keeps bulky material on the Film Vault rather than the internal SSD. Housekeeping is part of production, not an emergency for the director. There is no daemon: `scripts/storage.py` runs only at the points below, from any harness (Claude Code or Codex) under any account.
 
 ## Production start (mandatory)
 
@@ -163,6 +163,10 @@ Temp roots are `/private/tmp/<project-slug>-*` and anything listed in `<project>
 5. Keep useful QA evidence: the `*.qa.md` and `.qa.json` reports, verify reports, and small contact sheets within the 200 MB QA budget.
 
 The plan never contains anything referenced by a `.prproj`, anything in source or exports folders, anything outside the project and its temp roots, harness task or transcript files, or files modified in the last hour (they may be in use, for example by a running agent).
+
+Superseded versions (old exports, build folders, renders of rejected cuts) and the final closeout are not
+housekeeping: they go through `scripts/cleanup.py` with the director's approval (`references/cleanup.md`), which
+also answers "what is taking up space?" per production (`cleanup.py space`).
 
 ## Avoiding accumulation
 

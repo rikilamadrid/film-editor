@@ -7,7 +7,7 @@ separate, token-confirmed reclamation step described below.
 
 ## Requirements and installation
 
-Install or update Film Editor using the [quick start](../README.md#quick-start). Vault scripts use Python 3.11+
+Install or update SPLICE 87 using the [quick start](../README.md#quick-start). Vault scripts use Python 3.11+
 and the standard library. Volume identity requires `diskutil` on macOS or `findmnt` with a reported UUID on Linux.
 Takeout technical inspection, thumbnails and optional browser previews need `ffprobe` / `ffmpeg`. Premiere and its
 connector are needed only when reopening and editing a restored production.
@@ -43,7 +43,7 @@ conflicting files are refused. Choose a new destination name for a changed produ
 archived version. Sources remain where they were.
 
 Safe internal relative symlinks can be preserved without following them. An external harness skill link should be
-excluded explicitly with `--exclude .claude/skills/film-editor`; the exclusion is recorded. Never apply a blanket
+excluded explicitly with `--exclude .claude/skills/splice87`; the exclusion is recorded. Never apply a blanket
 exclusion to original footage, unique stems, graphics, editable covers, rights records or project dependencies.
 
 The dependency command reads Premiere gzip/XML paths offline. Already removed media in historical sequences can

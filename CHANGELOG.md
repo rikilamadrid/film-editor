@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to Film Editor, by Lamadrid Labs. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/):
+All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/):
 
 - **PATCH**: fixes, documentation, branding and non-breaking maintenance.
 - **MINOR**: new backward-compatible capabilities and integrations.
@@ -9,6 +9,31 @@ All notable changes to Film Editor, by Lamadrid Labs. The format follows [Keep a
 ## Unreleased
 
 Nothing yet.
+
+## 1.12.0 — 2026-12-02
+
+SPLICE 87. Film Editor becomes SPLICE 87 ("Cut from a different frame."), an autonomous multidisciplinary creative studio, with a new visual identity, safe production cleanup as a first-class capability, and a short practical README. Every 1.11 creative capability is unchanged.
+
+### Added
+- **Production cleanup** (`scripts/cleanup.py`, `references/cleanup.md`): Inventory → Plan → Approve → Apply → Verify → Recover. `space` (what is taking up space), `approve-version` (remove superseded exports, timelines, failed builds, outdated graphics, audio intermediates, previews and experiments after a version is approved; the project stays active) and `closeout` with three retention profiles: `final-cut` (default), `full` and `playback` (needs a second explicit confirmation; never removes originals). Redundancy needs metadata attribution and no reference from anything retained (sequence graph, every `.prproj` here and in other productions, build plans, delivery package, motion specs); unknown files are kept. Plans are HMAC-bound to their content; apply fails closed on leases, project changes, stale plans, changed files, symlinks out of the project, shared media and vault mismatches; it moves files to the Trash or a same-volume quarantine (never deletes), journals every step, resumes after interruption, and `recover` puts files back. Reusable creative discoveries are copied (text only, private paths removed) to `FILM_EDITOR_HOME/contributions/` before experiments are cleared. Premiere sequence consolidation is a connector step after `cleanup.py checkpoint`, never an offline project edit.
+- **Natural lifecycle** in SKILL.md: "I like this version", "this is the final cut", "archive this production", "show me what is taking up space" map to the lifecycle step and a measured cleanup proposal; cleanup is never offered while a cut is still under review.
+- **Brand identity** (`docs/branding/`): wordmark, symbol, avatar, banners, social preview, palette and type tokens (`tokens.css`, `tokens.json`), motifs, OFL typefaces (Barlow, IBM Plex Mono), editable live-text sources, and a local showcase (`docs/branding/index.html`).
+- `docs/capabilities.md`: the full capability status table and architecture, moved out of the README.
+
+### Changed
+- Renamed to SPLICE 87. The README is rewritten for first-time users (install, make, revise, approve, archive and clean up); detailed material lives in `docs/`.
+- Skill name and folder slug are `splice87` (preferred invocation `/splice87`); the repository moves to `rikilamadrid/splice87` (GitHub redirects the old URL).
+- `install.sh` links `splice87` and keeps `film-editor` working through `compat/film-editor/SKILL.md`, a pointer stub that defers to the root `SKILL.md`. An install made before the rename (a `film-editor` link to this repository) is migrated to the stub; `--no-legacy` skips the legacy links; `uninstall` removes only links that resolve to this repository or its stub.
+- `session.py link` now links the skill into a project as `.claude/skills/splice87`.
+- CI validates both `splice87` and `splice87/compat/film-editor` with `skills-ref`.
+
+### Fixed
+- `vault.py reclaim-apply` re-scans Premiere project references at apply time and refuses a plan when a project changed after planning (#12).
+- `vault_catalogue.py` skips only an envelope's own `data/` payload, not every folder named `data` (#13).
+- `photos_import.py`: stale staging folders from a killed import are cleaned (marker-checked, never younger than 6 h); an asset whose destination names are taken is reported unresolved without stopping the run; osxphotos duplicate renames get a deterministic UUID-suffixed name (#14).
+
+### Unchanged on purpose
+- `FILM_EDITOR_HOME`, `~/.film-editor/`, `<project>/.film-editor/`, JSON `kind` strings, the vault marker `.film-editor-vault.json`, script names and CLI flags keep their names, so existing data and projects need no migration.
 
 ## 1.11.0 — 2026-12-02
 

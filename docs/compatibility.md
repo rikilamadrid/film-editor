@@ -6,7 +6,7 @@ Statuses: **Tested** (exercised on real systems), **Supported by design** (meets
 
 | Agent | Status | Evidence |
 |---|---|---|
-| Claude Code (macOS) | **Tested** | Global discovery from an unrelated folder, `/film-editor` invocation, automatic activation for editing requests and none for unrelated ones, on-demand reference loading, script paths resolved through the install links |
+| Claude Code (macOS) | **Tested** | Global discovery from an unrelated folder, `/splice87` invocation (and the legacy `/film-editor`), automatic activation for editing requests and none for unrelated ones, on-demand reference loading, script paths resolved through the install links |
 | Codex | **Supported by design** | Project adapter (`.codex/config.toml`, `AGENTS.md`) and session leases written for it; global discovery from `~/.agents/skills` not yet verified |
 | Other Agent Skills clients | **Supported by design** | `skills-ref validate` passes in CI; Premiere work needs MCP support and a way to deny tools |
 

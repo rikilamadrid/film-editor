@@ -1,6 +1,6 @@
 # Lisbon Weekend — personal travel film
 
-<!-- Example project instructions for Film Editor. Copy into your film's project folder as CLAUDE.md
+<!-- Example project instructions for SPLICE 87. Copy into your film's project folder as CLAUDE.md
      and edit. Everything here is fictional. The skill reads this file at every session start. -->
 
 I am the director; the agent is the editor and assistant editor.

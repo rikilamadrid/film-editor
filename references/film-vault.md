@@ -90,8 +90,10 @@ gate refuses it; see `storage.md`).
   logical bytes, hard-linked items and APFS caveat. It excludes `.prproj` files, auto-saves and media referenced by
   `.prproj` files under SOURCE; add `--project-root DIR` for every other production that might reuse this footage
   (the scan covers only those roots). `--include-project-media` lifts the exclusion; ask first. Run
-  `reclaim-apply PLAN.json --confirm TOKEN` only after the director approves that plan. It re-verifies each file and
-  moves it to the source volume's Trash (`--trash-dir` to choose one); use `--permanent` only on explicit request.
+  `reclaim-apply PLAN.json --confirm TOKEN` only after the director approves that plan. It reads the `.prproj`
+  references under the plan's scan roots again (a project saved or created after the plan refuses the whole plan; a
+  file referenced now is skipped), re-verifies each file and moves it to the source volume's Trash (`--trash-dir` to
+  choose one); use `--permanent` only on explicit request.
 - Run `vault.py ops` at session start to find interrupted or failed vault operations; rerun the recorded command to resume.
 - For Takeout in a vault envelope use `takeout_batch.py ... --vault-envelope REL`; the part tracker lives in the envelope.
 

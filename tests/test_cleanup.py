@@ -1,0 +1,873 @@
+#!/usr/bin/env python3
+"""Production cleanup (scripts/cleanup.py): inventory, plans, fail-closed apply, verify and recovery. Synthetic
+productions, a synthetic vault volume and synthetic leases in temporary folders; no real disks, no Premiere, never
+the real Trash (every apply here passes --quarantine).
+
+    python3 tests/test_cleanup.py
+"""
+import gzip
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+from xml.sax.saxutils import escape
+
+SKILL = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SKILL / "scripts"))
+sys.path.insert(0, str(SKILL / "tests"))
+from fe_testkit import ModuleEnv  # noqa: E402
+import cleanup as C  # noqa: E402
+import lifecycle as L  # noqa: E402
+import session as SE  # noqa: E402
+import storage as S  # noqa: E402
+import vault as V  # noqa: E402
+
+ENV = ModuleEnv.temp_home(prefix="fe-cleanup-home-", FILM_EDITOR_STORAGE_POLICY=None)
+ENV.install(globals())
+HOME = Path(ENV["FILM_EDITOR_HOME"])
+SLEEPERS = []
+
+
+def tearDownModule():                     # noqa: F811 - also stop the simulated sessions
+    for p in SLEEPERS:
+        p.kill()
+        p.wait()
+    ENV.restore()
+
+
+# ---------------------------------------------------------------- fixtures
+
+def prproj(path, sequences):
+    """A gzip Premiere-like project (the shape test_lifecycle.py uses): Sequence -> track group -> track -> track
+    item -> subclip -> clip -> source -> Media, linked by ObjectRef/ObjectURef. sequences: {name: [media path]}."""
+    parts, n = ['<?xml version="1.0" encoding="UTF-8"?>', '<PremiereData Version="3">'], [0]
+
+    def oid():
+        n[0] += 1
+        return str(n[0])
+    for name, media in sequences.items():
+        tg, tr = oid(), f"track-{oid()}"
+        parts.append(f'<Sequence ObjectUID="seq-{oid()}"><Node Version="1"/><Name>{escape(name)}</Name>'
+                     f'<TrackGroups><TrackGroup><Second ObjectRef="{tg}"/></TrackGroup></TrackGroups></Sequence>')
+        items = []
+        for m in media:
+            ti, sc, cl, so, mu = oid(), oid(), oid(), oid(), f"media-{oid()}"
+            items.append(f'<TrackItem ObjectRef="{ti}"/>')
+            parts.append(f'<VideoClipTrackItem ObjectID="{ti}"><ClipTrackItem><SubClip ObjectRef="{sc}"/></ClipTrackItem></VideoClipTrackItem>')
+            parts.append(f'<SubClip ObjectID="{sc}"><Clip ObjectRef="{cl}"/></SubClip>')
+            parts.append(f'<VideoClip ObjectID="{cl}"><Clip><Source ObjectRef="{so}"/></Clip></VideoClip>')
+            parts.append(f'<VideoMediaSource ObjectID="{so}"><MediaSource><Media ObjectURef="{mu}"/></MediaSource></VideoMediaSource>')
+            parts.append(f'<Media ObjectUID="{mu}"><FilePath>{escape(str(m))}</FilePath>'
+                         f'<ActualMediaFilePath>{escape(str(m))}</ActualMediaFilePath></Media>')
+        parts.append(f'<VideoTrackGroup ObjectID="{tg}"><TrackGroup><Tracks><Track Index="0" ObjectURef="{tr}"/></Tracks></TrackGroup></VideoTrackGroup>')
+        parts.append(f'<VideoClipTrack ObjectUID="{tr}"><ClipTrack><ClipItems><TrackItems>{"".join(items)}</TrackItems></ClipItems></ClipTrack></VideoClipTrack>')
+    parts.append("</PremiereData>")
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_bytes(gzip.compress("\n".join(parts).encode()))
+
+
+_MEDIA = {}
+
+
+def media(path, kind="video", payload=None):
+    """A small real video or JPEG when ffmpeg is available (deliverables are decoded by verify), else bytes."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if payload is not None or not shutil.which("ffmpeg"):
+        path.write_bytes(payload if payload is not None else f"synthetic {kind} {path.name}".encode() * 64)
+        return path
+    if kind not in _MEDIA:
+        cache = Path(tempfile.mkdtemp(prefix="fe-cleanup-media-"))
+        out = cache / ("a.mp4" if kind == "video" else "a.jpg")
+        args = (["-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10:duration=0.5", "-pix_fmt", "yuv420p"]
+                if kind == "video" else ["-f", "lavfi", "-i", "color=c=navy:size=160x90", "-frames:v", "1"])
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", *args, str(out)], check=True)
+        _MEDIA[kind] = out.read_bytes()
+    path.write_bytes(_MEDIA[kind])
+    return path
+
+
+def blob(path, text=None, size=2048):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = (text or f"synthetic {path.name} ").encode()
+    path.write_bytes((data * (size // len(data) + 1))[:size])
+    return path
+
+
+def jwrite(path, doc):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc, indent=1))
+    return path
+
+
+def build_production(base):
+    """A production with four versions of one film, disposable work, protected sources and a second production
+    sharing one file. Returns (production root, production roots folder, outside folder)."""
+    base = Path(base).resolve()
+    roots, outside = base / "Productions", base / "outside"
+    p = roots / "Trip"
+    foot = p / "01 - Footage"
+    a, b = blob(foot / "a.mov", size=8192), blob(foot / "b.mov", size=8192)
+    blob(p / "02 - Photography" / "IMG_0001.jpg", size=4096)
+    blob(p / "02 - Photography" / "IMG_0002.heic", size=4096)
+    blob(p / "downloads" / "takeout-001.zip", size=4096)
+    # graphics: v02 title package (two renders, one shared with another production), v04 title package
+    g2, g4 = p / "graphics" / "title_v02", p / "graphics" / "title_v04"
+    blob(g2 / "title_v02.mov", size=6000)
+    blob(g2 / "title_v02_alt.mov", size=6000)
+    blob(g2 / "shared_v02.mov", size=3000)
+    jwrite(g2 / "package.json", {"version": "v02", "name": "TRIP title",
+                                 "graphics_layers": [{"file": "title_v02.mov"}, {"file": "title_v02_alt.mov"},
+                                                     {"file": "shared_v02.mov"}]})
+    (g2 / "motion-spec.md").write_text(f"Title slides in over 12 frames. Source: {foot}/a.mov\n")
+    blob(g4 / "title_v04.mov", size=6000)
+    jwrite(g4 / "package.json", {"version": "v04", "graphics_layers": [{"file": "title_v04.mov"}]})
+    lower = blob(p / "graphics" / "lower_v01.mov", size=2500)          # obsolete-looking, used by the approved cut
+    # audio
+    blob(p / "audio" / "stem_v03.wav", size=5000)
+    jwrite(p / "audio" / "stem_v03.wav.json", {"version": "v03"})
+    shared_mix = blob(p / "audio" / "mix_shared.wav", size=5000)
+    jwrite(p / "audio" / "mix_shared.wav.json", {"version": "v03"})
+    old_stem = blob(p / "audio" / "old_v02_stem.wav", size=2000)          # name says v02; v04's build plan uses it
+    # build folders
+    b2 = p / "editing" / "build_v02"
+    jwrite(b2 / "TRIP YT fine v02.plan.json", {"name": "TRIP YT fine v02", "shots": [{"path": str(a)}],
+                                               "stills": ["still_01.png"]})
+    for ext in (".xml", ".edl.md", ".native.json"):
+        blob(b2 / f"TRIP YT fine v02{ext}", size=1500)
+    blob(b2 / "still_01.png", size=3000)
+    blob(b2 / "IMG_9999.heic", size=3000)                                # a camera original that wandered in
+    blob(b2 / "bundle.zip", size=3000)
+    b4 = p / "editing" / "build_v04"
+    jwrite(b4 / "TRIP YT fine v04.plan.json", {"name": "TRIP YT fine v04",
+                                               "shots": [{"path": str(a)}, {"path": "../../graphics/lower_v01.mov"}],
+                                               "audio": [{"src": str(old_stem)}]})
+    blob(b4 / "TRIP YT fine v04.xml", size=1500)
+    # experiments of v03 (versions.json names the folder)
+    exp = p / "editing" / "experiments" / "opening-B"
+    blob(exp / "opening-B.mov", size=7000)
+    (exp / "notes.md").write_text(f"Opening B: whip pan into title. Rendered from {base}/Productions/Trip/editing.\n")
+    jwrite(p / ".film-editor" / "versions.json", {
+        "schema": 1, "kind": "film-editor/versions",
+        "films": {"*": {"versions": {"v03": {"artifacts": ["editing/experiments/opening-B"]}}}}})
+    # exports with sidecars, plus two without any metadata
+    ex = p / "exports"
+    for v in ("v02", "v03"):
+        blob(ex / f"Trip_YT_fine_{v}_20261101.mp4", size=9000)
+        jwrite(ex / "qa" / f"Trip_YT_fine_{v}_20261101.qa.json", {"sequence": f"TRIP YT fine {v}", "results": []})
+    master = media(ex / "Trip_YT_fine_v04_20261120.mp4")
+    jwrite(ex / "qa" / "Trip_YT_fine_v04_20261120.qa.json", {"sequence": "TRIP YT fine v04", "results": []})
+    blob(ex / "old_cut.mp4", size=4000)
+    blob(ex / "Trip_v01_draft.mp4", size=4000)
+    thumb = media(ex / "thumbnails" / "Cover A.jpg", kind="image")
+    (ex / "publication").mkdir(parents=True)
+    (ex / "publication" / "title.txt").write_text("Trip\n")
+    jwrite(ex / "delivery.json", {"schema": 1, "kind": "film-editor/delivery-package", "production": "Trip",
+                                  "master": "exports/Trip_YT_fine_v04_20261120.mp4",
+                                  "youtube_thumbnail": {"file": "exports/thumbnails/Cover A.jpg"},
+                                  "metadata": {"title": "exports/publication/title.txt"},
+                                  "premiere_project": "Trip.prproj"})
+    # caches and discovery
+    blob(p / ".film-editor" / "tmp" / "preview_0001.mp4", size=3000)
+    blob(p / ".film-editor" / "analysis" / "a.json", size=1000)
+    # the Premiere project: four cuts; v04 is the approved one
+    prproj(p / "Trip.prproj", {
+        "TRIP YT rough v02": [a, g2 / "title_v02.mov"],
+        "TRIP YT fine v03": [a, b, shared_mix],
+        "TRIP YT fine v04": [a, b, g4 / "title_v04.mov", lower, shared_mix],
+        "TRIP Selects": [a, b]})
+    auto = p / "Adobe Premiere Pro Auto-Save"
+    prproj(auto / "Trip-2026-11-01.prproj", {"TRIP YT fine v04": [a]})
+    prproj(auto / "Trip-2026-11-02.prproj", {"TRIP YT fine v04": [a]})
+    os.utime(auto / "Trip-2026-11-01.prproj", (time.time() - 3600, time.time() - 3600))
+    # a symlink to a file outside the production
+    blob(outside / "target.mov", size=2000)
+    (p / "editing" / "linked").mkdir(parents=True)
+    (p / "editing" / "linked" / "outside_v02.mov").symlink_to(outside / "target.mov")
+    (p / "editing" / "build_v02" / "linked-folder").symlink_to(outside)
+    # another production that reuses one of Trip's files
+    other = roots / "Other"
+    prproj(other / "Other.prproj", {"OTHER YT v01": [g2 / "shared_v02.mov"]})
+    return p, roots, outside
+
+
+def tree_hash(root, skip=(C.CLEANUP_DIR,)):
+    h = hashlib.sha256()
+    for d, dirs, files in os.walk(root):
+        rel_d = os.path.relpath(d, root)
+        dirs[:] = sorted(x for x in dirs if os.path.normpath(os.path.join(rel_d, x)) not in skip)
+        for f in sorted(files):
+            p = os.path.join(d, f)
+            st = os.lstat(p)
+            h.update(os.path.normpath(os.path.relpath(p, root)).encode())
+            h.update(str((st.st_size, st.st_mtime_ns, st.st_mode)).encode())
+            if os.path.islink(p):
+                h.update(os.readlink(p).encode())
+            else:
+                h.update(Path(p).read_bytes())
+    return h.hexdigest()
+
+
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def sleeper():
+    proc = subprocess.Popen(["sleep", "900"])
+    SLEEPERS.append(proc)
+    info = None
+    for _ in range(50):
+        info = SE.proc(proc.pid)
+        if info:
+            break
+        time.sleep(0.05)
+    return {"harness": "claude-code", "config_dir": "~/.claude-other", "account": "0ther0account",
+            "pid": proc.pid, "pid_started": info[1], "harness_overridden": False}
+
+
+# ---------------------------------------------------------------- tests
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        ENV.apply()          # also when these classes run from another module: never the real FILM_EDITOR_HOME
+        assert Path(os.environ["FILM_EDITOR_HOME"]) == HOME
+        self.tmp = Path(tempfile.mkdtemp(prefix="fe-cleanup-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.prod, self.roots, self.outside = build_production(self.tmp)
+        self.pol = {**S.load_policy(), "production_roots": [str(self.roots)], "protected_productions": []}
+        self.quarantine = self.tmp / "quarantine"
+        self.quarantine.mkdir()
+
+    def plan(self, op="approve-version", **kw):
+        kw.setdefault("version", "v04" if op == "approve-version" else None)
+        plan, d = C.make_plan(self.prod, op, pol=self.pol, **kw)
+        return plan
+
+    def apply(self, plan, **kw):
+        kw.setdefault("quarantine", self.quarantine)
+        return C.apply_plan(self.prod, plan["plan_id"], plan["token"], pol=self.pol, **kw)
+
+    def candidates(self, plan):
+        return {c["path"] for c in plan["candidates"]}
+
+    def approve_lifecycle(self, archive=None, **kw):
+        stub = lambda prod: {"ok": True, "problems": [], "verified": ["stub"], "package": "stub"}  # noqa: E731
+        for to in ("editing", "review"):
+            L.transition(self.prod, to, "test agent", self.pol)
+        L.transition(self.prod, "approved", "test agent", self.pol, approved_by="director",
+                     deliverables=["TRIP YT fine v04"], archive=archive, delivery=stub, **kw)
+
+
+class VersionCleanup(Base):
+    APPROVE = {
+        "exports/Trip_YT_fine_v02_20261101.mp4", "exports/Trip_YT_fine_v03_20261101.mp4",
+        "editing/build_v02/TRIP YT fine v02.plan.json", "editing/build_v02/TRIP YT fine v02.xml",
+        "editing/build_v02/TRIP YT fine v02.edl.md", "editing/build_v02/TRIP YT fine v02.native.json",
+        "editing/build_v02/still_01.png", "graphics/title_v02/title_v02_alt.mov", "audio/stem_v03.wav",
+        "editing/experiments/opening-B/opening-B.mov", ".film-editor/tmp/preview_0001.mp4"}
+
+    def test_plan_proposes_only_verified_redundant_files_and_changes_nothing(self):
+        before = tree_hash(self.prod)
+        other_before = tree_hash(self.roots / "Other")
+        plan = self.plan(by="director")
+        self.assertEqual(tree_hash(self.prod), before)                       # planning modified nothing
+        self.assertEqual(tree_hash(self.roots / "Other"), other_before)
+        self.assertEqual(self.candidates(plan), self.APPROVE)
+        d = self.prod / C.CLEANUP_DIR / plan["plan_id"]
+        self.assertTrue((d / "plan.json").is_file() and (d / "summary.md").is_file())
+        summary = (d / "summary.md").read_text()
+        self.assertIn("Older exports of superseded versions", summary)
+        self.assertIn(plan["token"], summary)
+        self.assertNotIn("still_01.png", summary)                            # grouped, not a file list
+        self.assertTrue(all(c["sha256"] and c["reason"] for c in plan["candidates"]))
+        self.assertEqual(plan["estimate"]["logical_bytes"], sum(c["size"] for c in plan["candidates"]))
+        self.assertIn("Trash", plan["estimate"]["trash_note"])
+        self.assertIn("APFS", plan["estimate"]["apfs_caveat"])
+
+    def test_protected_files_with_their_reasons(self):
+        plan = self.plan()
+        ctx_classes = C.Context(self.prod, self.pol, "approve-version", None, {4}, set(), None,
+                                L.load(self.prod), C.load_versions(self.prod)).classify_all()
+        cls = {k: v["class"] for k, v in ctx_classes.items()}
+        why = {k: v["reason"] for k, v in ctx_classes.items()}
+        self.assertEqual(cls["01 - Footage/a.mov"], C.ORIGINAL)
+        self.assertEqual(cls["02 - Photography/IMG_0001.jpg"], C.ORIGINAL)  # unique original photo
+        self.assertEqual(cls["editing/build_v02/IMG_9999.heic"], C.ORIGINAL)  # in a superseded build folder
+        self.assertEqual(cls["editing/build_v02/bundle.zip"], C.ORIGINAL)
+        self.assertEqual(cls["downloads/takeout-001.zip"], C.ORIGINAL)
+        # a retained sequence and the retained build plan keep obsolete-looking files
+        self.assertEqual(cls["graphics/lower_v01.mov"], C.REQUIRED)
+        self.assertEqual(cls["audio/old_v02_stem.wav"], C.REQUIRED)
+        self.assertIn("retained metadata", why["audio/old_v02_stem.wav"])
+        # shared between the v03 and v04 sequences, and attributed to v03: the retained sequence keeps it
+        self.assertEqual(cls["audio/mix_shared.wav"], C.REQUIRED)
+        # used by another production
+        self.assertEqual(cls["graphics/title_v02/shared_v02.mov"], C.REQUIRED)
+        self.assertIn("another production", why["graphics/title_v02/shared_v02.mov"])
+        # no metadata: unknown, kept (a name token alone never makes a file redundant)
+        self.assertEqual(cls["exports/old_cut.mp4"], C.UNKNOWN)
+        self.assertEqual(cls["exports/Trip_v01_draft.mp4"], C.UNKNOWN)
+        self.assertIn("name suggests v01", why["exports/Trip_v01_draft.mp4"])
+        self.assertEqual(cls["exports/Trip_YT_fine_v04_20261120.mp4"], C.DELIVERABLE)
+        self.assertEqual(cls["Trip.prproj"], C.REQUIRED)
+        self.assertEqual(cls["editing/experiments/opening-B/notes.md"], C.CONTRIBUTION)
+        self.assertNotIn("editing/linked/outside_v02.mov", cls)              # symlinks are never items
+        self.assertEqual(plan["symlinks"]["pointing_outside"], 2)
+        self.assertGreaterEqual(plan["unknown_count"], 2)
+
+    def test_premiere_consolidation_is_listed_not_done(self):
+        plan = self.plan()
+        removed = {a["sequence"] for a in plan["premiere_actions"]}
+        self.assertEqual(removed, {"TRIP YT rough v02", "TRIP YT fine v03"})
+        # title_v02.mov is used only by the v02 sequence: kept until Premiere removes it, then a new plan finds it
+        self.assertNotIn("graphics/title_v02/title_v02.mov", self.candidates(plan))
+        self.assertEqual(plan["after_consolidation"]["files"], 1)
+        self.assertIn("TRIP Selects", plan["retained_sequences"]["Trip.prproj"])
+        self.assertTrue(any("TRIP Selects" in u for u in plan["uncertainties"]))
+        before = sha(self.prod / "Trip.prproj")
+        r = C.checkpoint(self.prod, plan["plan_id"], pol=self.pol)
+        self.assertEqual(r["checkpoint"][0]["sha256"], before)
+        self.assertEqual(sha(self.prod / "Trip.prproj"), before)
+        # after the sequence is removed in Premiere (simulated), a new plan proposes its exclusive media
+        g2, foot = self.prod / "graphics" / "title_v02", self.prod / "01 - Footage"
+        prproj(self.prod / "Trip.prproj", {"TRIP YT fine v04": [foot / "a.mov", foot / "b.mov",
+                                                                self.prod / "graphics/title_v04/title_v04.mov",
+                                                                self.prod / "graphics/lower_v01.mov",
+                                                                self.prod / "audio/mix_shared.wav"]})
+        again = self.plan()
+        self.assertIn("graphics/title_v02/title_v02.mov", self.candidates(again))
+        self.assertNotIn("graphics/title_v02/shared_v02.mov", self.candidates(again))   # still another production's
+        self.assertNotIn("audio/mix_shared.wav", self.candidates(again))
+        self.assertTrue((g2 / "title_v02.mov").exists())
+
+    def test_apply_moves_to_quarantine_records_approval_and_verifies(self):
+        plan = self.plan(keep=())
+        result = self.apply(plan)
+        self.assertEqual(result["status"], "applied")
+        self.assertEqual(result["moved"], len(self.APPROVE))
+        bucket = self.quarantine / f"SPLICE 87 cleanup {plan['plan_id']}"
+        for rel in self.APPROVE:
+            self.assertFalse(os.path.lexists(self.prod / rel), rel)
+            self.assertTrue((bucket / rel).is_file(), rel)
+        for rel in ("01 - Footage/a.mov", "graphics/lower_v01.mov", "audio/old_v02_stem.wav", "exports/old_cut.mp4",
+                    "editing/build_v02/IMG_9999.heic", "editing/build_v02/bundle.zip", "Trip.prproj"):
+            self.assertTrue((self.prod / rel).is_file(), rel)
+        versions = json.loads((self.prod / C.VERSIONS_FILE).read_text())
+        self.assertEqual(versions["films"]["*"]["approved"], "v04")
+        self.assertEqual(versions["films"]["*"]["history"][-1]["plan_id"], plan["plan_id"])
+        self.assertEqual(L.load(self.prod)["state"], "active")               # lifecycle unchanged
+        # estimate and measurement are reported separately
+        self.assertIn("estimate", result)
+        self.assertIn("measured_free_change_bytes", result)
+        v = C.verify_plan(self.prod, plan["plan_id"], pol=self.pol)
+        self.assertTrue(v["ok"], v["problems"])
+        self.assertEqual(v["moved"], len(self.APPROVE))
+        self.assertEqual(v["logical_bytes_in_trash"], plan["estimate"]["logical_bytes"])
+        self.assertIn("measured_free_change_bytes", v)
+        self.assertNotEqual(v["estimated_recoverable_bytes"], None)
+        manifest = json.loads(Path(v["recovery_manifest"]).read_text())
+        self.assertEqual(len(manifest["items"]), len(self.APPROVE))
+        self.assertTrue(all(i["in_bucket"] and i["sha256"] for i in manifest["items"]))
+        # re-applying a completed plan is a no-op
+        again = self.apply(plan)
+        self.assertEqual(again["status"], "already-done")
+        self.assertEqual(C.plan_list(self.prod, pol=self.pol)[0]["state"], "applied")
+
+    def test_recover_restores_the_exact_bytes(self):
+        plan = self.plan()
+        want = {c["path"]: c["sha256"] for c in plan["candidates"]}
+        self.apply(plan)
+        r = C.recover(self.prod, plan["plan_id"], ["audio/stem_v03.wav"], pol=self.pol)
+        self.assertEqual(r["recovered"], ["audio/stem_v03.wav"])
+        self.assertEqual(sha(self.prod / "audio/stem_v03.wav"), want["audio/stem_v03.wav"])
+        # a destination that exists again is never overwritten
+        blob(self.prod / "exports/Trip_YT_fine_v02_20261101.mp4", text="new work", size=100)
+        r = C.recover(self.prod, plan["plan_id"], pol=self.pol)
+        self.assertEqual(len(r["refused"]), 1)
+        self.assertIn("already at the original path", r["refused"][0])
+        self.assertEqual((self.prod / "exports/Trip_YT_fine_v02_20261101.mp4").read_bytes(), b"new work" * 12 + b"new ")
+        for rel in want:
+            if rel != "exports/Trip_YT_fine_v02_20261101.mp4":
+                self.assertEqual(sha(self.prod / rel), want[rel], rel)
+
+    def test_exclude_keeps_items_and_never_adds(self):
+        plan = self.plan()
+        with self.assertRaisesRegex(C.Refused, "names nothing.*\n.*01 - footage/a.mov"):
+            self.apply(plan, exclude=["editing/build_v02", "01 - Footage/a.mov"])
+        self.assertTrue((self.prod / "exports/Trip_YT_fine_v02_20261101.mp4").exists())       # nothing moved
+        r = self.apply(plan, exclude=["editing/build_v02", "audio/stem_v03.wav"])
+        self.assertEqual(r["excluded"], 6)
+        self.assertTrue((self.prod / "editing/build_v02/still_01.png").exists())
+        self.assertTrue((self.prod / "audio/stem_v03.wav").exists())
+        self.assertTrue((self.prod / "01 - Footage/a.mov").exists())
+        self.assertFalse((self.prod / "exports/Trip_YT_fine_v02_20261101.mp4").exists())
+
+    def test_exclude_matches_like_references_case_and_unicode(self):
+        # review 1: APFS is case-insensitive; an exclude spelled differently still keeps the file
+        plan = self.plan()
+        r = self.apply(plan, exclude=["Exports/TRIP_YT_fine_v02_20261101.mp4",
+                                      str(self.prod).replace("/Trip", "/TRIP") + "/audio/stem_v03.wav"])
+        self.assertEqual(r["excluded"], 2)
+        self.assertTrue((self.prod / "exports/Trip_YT_fine_v02_20261101.mp4").exists())
+        self.assertTrue((self.prod / "audio/stem_v03.wav").exists())
+
+    def test_hard_links_are_excluded_from_the_recoverable_estimate(self):
+        os.link(self.prod / "audio/stem_v03.wav", self.tmp / "elsewhere.wav")
+        plan = self.plan()
+        e = plan["estimate"]
+        self.assertEqual(e["hard_linked_count"], 1)
+        self.assertLess(e["recoverable_estimate_bytes"], e["allocated_bytes"])
+
+
+class FailClosed(Base):
+    def assertNothingMoved(self, plan):
+        for c in plan["candidates"]:
+            self.assertTrue((self.prod / c["path"]).is_file(), c["path"])
+
+    def test_project_saved_after_the_plan_refuses_the_whole_plan(self):
+        plan = self.plan()
+        data = (self.prod / "Trip.prproj").read_bytes()
+        (self.prod / "Trip.prproj").write_bytes(data)                       # opened and saved: same bytes, new mtime
+        with self.assertRaisesRegex(C.Refused, "stale"):
+            self.apply(plan)
+        self.assertNothingMoved(plan)
+
+    def test_media_reference_added_after_approval(self):
+        plan = self.plan()
+        # a new graphics spec for the approved version now uses the v03 stem
+        jwrite(self.prod / "graphics/end_v04/package.json",
+               {"version": "v04", "graphics_layers": [{"file": "end.mov"}], "audio": "../../audio/stem_v03.wav"})
+        with self.assertRaisesRegex(C.Refused, "changed since the plan.*\n.*stem_v03"):
+            self.apply(plan)
+        self.assertNothingMoved(plan)
+
+    def test_another_production_starts_using_a_candidate(self):
+        plan = self.plan()
+        prproj(self.roots / "Other" / "Other.prproj",
+               {"OTHER YT v01": [self.prod / "graphics/title_v02/shared_v02.mov", self.prod / "audio/stem_v03.wav"]})
+        with self.assertRaisesRegex(C.Refused, "another production"):
+            self.apply(plan)
+        self.assertNothingMoved(plan)
+
+    def test_edited_plan_and_wrong_token_are_refused(self):
+        plan = self.plan()
+        with self.assertRaisesRegex(C.Refused, "token"):
+            C.apply_plan(self.prod, plan["plan_id"], "wrong", pol=self.pol, quarantine=self.quarantine)
+        p = self.prod / C.CLEANUP_DIR / plan["plan_id"] / "plan.json"
+        doc = json.loads(p.read_text())
+        doc["candidates"].append(dict(doc["candidates"][0], path="01 - Footage/a.mov"))
+        p.write_text(json.dumps(doc))
+        with self.assertRaisesRegex(C.Refused, "edited"):
+            self.apply(plan)
+        self.assertTrue((self.prod / "01 - Footage/a.mov").exists())
+
+    def test_lease_held_by_another_live_session(self):
+        plan = self.plan()
+        lease = self.prod / ".film-editor" / "lease.json"
+        lease.write_text(json.dumps({"holder": sleeper(), "project": str(self.prod), "claimed_at": "2026-12-01T10:00:00"}))
+        with self.assertRaisesRegex(C.Refused, "held by another live session"):
+            self.apply(plan)
+        self.assertNothingMoved(plan)
+        self.assertTrue(lease.exists())
+        lease.unlink()
+        premiere = HOME / "premiere-lease.json"
+        premiere.write_text(json.dumps({"holder": sleeper(), "project": str(self.prod)}))
+        self.addCleanup(premiere.unlink, missing_ok=True)
+        with self.assertRaisesRegex(C.Refused, "Premiere lease"):
+            self.apply(plan)
+        self.assertNothingMoved(plan)
+
+    def test_interrupted_apply_resumes_idempotently(self):
+        plan = self.plan()
+        moved = []
+
+        def crash(c):
+            moved.append(c["path"])
+            if len(moved) == 3:
+                raise KeyboardInterrupt("simulated crash")
+        with mock.patch.object(C, "AFTER_MOVE", crash), self.assertRaises(KeyboardInterrupt):
+            self.apply(plan)
+        self.assertEqual(sum(not (self.prod / c["path"]).exists() for c in plan["candidates"]), 3)
+        self.assertEqual(C.plan_list(self.prod, pol=self.pol)[0]["state"], "partly applied")
+        # a crash between the link and the unlink of the fourth file
+        fourth = plan["candidates"][3]
+        bucket = self.quarantine / f"SPLICE 87 cleanup {plan['plan_id']}"
+        (bucket / fourth["path"]).parent.mkdir(parents=True, exist_ok=True)
+        os.link(self.prod / fourth["path"], bucket / fourth["path"])
+        r = self.apply(plan)
+        self.assertEqual(r["status"], "applied")
+        self.assertEqual(r["already_done"], 3)
+        self.assertEqual(r["moved"], len(plan["candidates"]) - 3)
+        for c in plan["candidates"]:
+            self.assertFalse((self.prod / c["path"]).exists())
+            self.assertEqual(sha(bucket / c["path"]), c["sha256"])
+        self.assertEqual(self.apply(plan)["status"], "already-done")
+
+    def test_a_file_changed_after_the_plan_refuses(self):
+        plan = self.plan()
+        blob(self.prod / "audio/stem_v03.wav", text="re-rendered", size=5000)
+        with self.assertRaisesRegex(C.Refused, "stem_v03.wav: changed since the plan"):
+            self.apply(plan)
+        self.assertNothingMoved(plan)
+
+    def test_symlink_outside_is_never_touched(self):
+        target = self.outside / "target.mov"
+        before = sha(target)
+        plan = self.plan()
+        self.assertFalse(any("linked" in c["path"] for c in plan["candidates"]))
+        self.apply(plan)
+        self.assertEqual(sha(target), before)
+        self.assertTrue((self.prod / "editing/linked/outside_v02.mov").is_symlink())
+        self.assertTrue((self.prod / "editing/build_v02/linked-folder").is_symlink())
+        self.assertEqual(sorted(os.listdir(self.outside)), ["target.mov"])
+
+    def test_a_candidate_reached_through_a_new_symlink_is_refused(self):
+        plan = self.plan()
+        exp = self.prod / "editing/experiments/opening-B"
+        moved = self.tmp / "moved-away"
+        exp.rename(moved)
+        exp.symlink_to(moved)
+        with self.assertRaises(C.Refused):
+            self.apply(plan)
+        self.assertTrue((moved / "opening-B.mov").exists())
+
+    def test_quarantine_on_another_volume_or_inside_the_production_is_refused(self):
+        plan = self.plan()
+        with self.assertRaisesRegex(C.Refused, "inside the production"):
+            self.apply(plan, quarantine=self.prod / "editing")
+        real = os.stat
+
+        def other_device(path, *a, **k):
+            st = real(path, *a, **k)
+            if str(path).startswith(str(self.quarantine)):
+                return os.stat_result((st.st_mode, st.st_ino, st.st_dev + 1, *tuple(st)[3:]))
+            return st
+        with mock.patch.object(C.Path, "stat", lambda self_, **k: other_device(self_, **k)):
+            with self.assertRaisesRegex(C.Refused, "another volume"):
+                self.apply(plan)
+        self.assertNothingMoved(plan)
+
+
+class ReviewRegressions(Base):
+    """Independent review findings: each case failed before its fix."""
+
+    def test_quarantine_inside_any_production_is_refused(self):
+        plan = self.plan()
+        for q in (self.prod / ".film-editor" / "tmp", Path(str(self.prod).replace("/Trip", "/TRIP")) / "exports",
+                  self.roots / "Other"):
+            q.mkdir(parents=True, exist_ok=True)
+            with self.assertRaisesRegex(C.Refused, "inside the production", msg=str(q)):
+                self.apply(plan, quarantine=q)
+        for c in plan["candidates"]:
+            self.assertTrue((self.prod / c["path"]).is_file(), c["path"])
+
+    def test_parked_files_are_never_proposed_again(self):
+        plan = self.plan()
+        with mock.patch.object(C.V, "default_trash", return_value=None):
+            r = self.apply(plan, quarantine=None)
+        self.assertIn(".film-editor/quarantine", r["bucket"])
+        again = self.plan()
+        self.assertFalse([c for c in again["candidates"] if "quarantine" in c["path"]])
+
+    def test_a_forged_journal_bucket_or_bucket_named_folder_hides_nothing(self):
+        # re-review: an unsigned journal line (or a folder named like a bucket) must not hide a project from the scan
+        target = self.prod / "exports" / "Trip_YT_fine_v02_20261101.mp4"
+        baseline = {c["path"] for c in self.plan()["candidates"]}
+        for hidden in (self.prod / "editing" / "proj", self.prod / "editing" / "SPLICE 87 cleanup 20260101T000000Z-abcdef"):
+            prproj(hidden / "Alt.prproj", {"ALT v02": [target]})
+            j = self.prod / C.CLEANUP_DIR / "20260101T000000Z-forged" / "journal.jsonl"
+            j.parent.mkdir(parents=True, exist_ok=True)
+            j.write_text(json.dumps({"event": "apply-started", "bucket": str(hidden)}) + "\n")
+            names = {c["path"] for c in self.plan()["candidates"]}
+            self.assertNotIn(target.relative_to(self.prod).as_posix(), names, str(hidden))
+            self.assertNotIn("Alt.prproj", " ".join(names))
+        self.assertIn(target.relative_to(self.prod).as_posix(), baseline)   # it was a candidate before
+
+    def test_playback_keeps_media_without_derivation_metadata(self):
+        self.approve_lifecycle()
+        blob(self.prod / "editing/music/licensed_song.mp3", size=3000)
+        blob(self.prod / "graphics/photos/grandma_1962.jpg", size=3000)
+        blob(self.prod / "graphics/footage_copy.mov", size=3000)
+        plan = self.plan("closeout", profile="playback")
+        got = self.candidates(plan)
+        for kept in ("editing/music/licensed_song.mp3", "graphics/photos/grandma_1962.jpg", "graphics/footage_copy.mov",
+                     "graphics/lower_v01.mov", "audio/old_v02_stem.wav"):    # last two: inputs of the retained plan
+            self.assertNotIn(kept, got)
+        self.assertIn("graphics/title_v04/title_v04.mov", got)              # a render its spec declares
+
+    def test_a_folder_named_build_attributes_nothing(self):
+        d = self.prod / "build-interviews"
+        jwrite(d / "x v02.plan.json", {"name": "x v02", "audio": ["interview_take.wav"]})
+        blob(d / "interview_grandpa.wav", size=3000)
+        blob(d / "interview_take.wav", size=3000)
+        jwrite(self.prod / "editing/build_v02/y v02.plan.json",
+               {"name": "y v02", "outputs": ["../../audio/old_v02_stem.wav"], "audio": ["../../audio/old_v02_stem.wav"]})
+        got = self.candidates(self.plan())
+        self.assertEqual([c for c in got if c.startswith("build-interviews/")], ["build-interviews/x v02.plan.json"])
+        self.assertNotIn("audio/old_v02_stem.wav", got)                     # an input is never an output
+
+    def test_recover_trusts_only_the_keyed_bucket_and_safe_paths(self):
+        plan = self.plan()
+        d = self.prod / C.CLEANUP_DIR / plan["plan_id"]
+        victim = self.tmp / "victim.txt"
+        victim.write_text("precious")
+        C.append_jsonl(d / "journal.jsonl", {"event": "apply-started", "bucket": str(self.tmp)})   # no keyed mark
+        for path in ("../../escaped.txt", "victim.txt"):
+            C.append_jsonl(d / "journal.jsonl", {"event": "moved", "path": path, "parked": str(victim),
+                                                 "sha256": sha(victim), "size": 8})
+        r = C.recover(self.prod, plan["plan_id"], pol=self.pol)
+        self.assertEqual(r["recovered"], [])
+        self.assertTrue(r["refused"])
+        self.assertEqual(victim.read_text(), "precious")
+        self.assertFalse((self.prod / "../../escaped.txt").exists())
+        self.assertFalse((self.prod / "victim.txt").exists())
+        with self.assertRaisesRegex(C.Refused, "journal does not verify"):
+            self.apply(plan)
+
+    def test_an_error_while_resuming_is_journalled_and_resumable(self):
+        plan = self.plan()
+        first = plan["candidates"][0]
+        bucket = self.quarantine / f"SPLICE 87 cleanup {plan['plan_id']}"
+        with mock.patch.object(C, "AFTER_MOVE", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.apply(plan)
+        second = plan["candidates"][1]
+        (bucket / second["path"]).parent.mkdir(parents=True, exist_ok=True)
+        os.link(self.prod / second["path"], bucket / second["path"])        # crash between link and unlink
+        real = os.unlink
+
+        def failing(path, *a, **k):
+            if str(path) == str(self.prod / second["path"]):
+                raise PermissionError(13, "Operation not permitted", str(path))
+            return real(path, *a, **k)
+        with mock.patch.object(C.os, "unlink", failing), self.assertRaisesRegex(C.Refused, "stopped"):
+            self.apply(plan)
+        events = C.read_jsonl(self.prod / C.CLEANUP_DIR / plan["plan_id"] / "journal.jsonl")
+        self.assertEqual(events[-1]["event"], "stopped")
+        self.assertFalse((self.prod / first["path"]).exists())
+        self.assertEqual(self.apply(plan)["status"], "applied")             # resumes once the error is gone
+        for c in plan["candidates"]:
+            self.assertEqual(sha(bucket / c["path"]), c["sha256"])
+
+
+class MissingMetadata(Base):
+    def setUp(self):
+        super().setUp()
+        # strip every piece of version metadata
+        for p in self.prod.rglob("*.json"):
+            if C.CLEANUP_DIR not in str(p):
+                p.unlink()
+
+    def test_without_metadata_only_caches_are_proposed(self):
+        self.assertFalse((self.prod / L.STATE_FILE).exists())
+        self.assertFalse((self.prod / C.VERSIONS_FILE).exists())
+        before = tree_hash(self.prod)
+        plan = self.plan()
+        self.assertEqual(self.candidates(plan), {".film-editor/tmp/preview_0001.mp4"})
+        self.assertEqual(tree_hash(self.prod), before)
+        self.assertGreater(plan["unknown_count"], 5)
+        self.assertFalse(plan["lifecycle_recorded"])
+        self.assertFalse(plan["versions_recorded"])
+
+    def test_closeout_needs_an_approved_production(self):
+        with self.assertRaisesRegex(C.Refused, "Active"):
+            self.plan("closeout")
+        self.assertFalse((self.prod / C.CLEANUP_DIR).exists())
+
+    def test_inventory_answers_what_takes_space_read_only(self):
+        before = tree_hash(self.prod)
+        r = C.inventory(self.prod, pol=self.pol)
+        self.assertEqual(tree_hash(self.prod), before)
+        self.assertEqual(r["files"], sum(b["count"] for b in r["by_class"].values()))
+        self.assertIn(C.ORIGINAL, r["by_class"])
+        self.assertEqual(r["approved_version"], None)
+        self.assertEqual(set(r["reclaimable_by_category"]), {"cache-temp"})
+
+
+class Closeout(Base):
+    def setUp(self):
+        super().setUp()
+        self.approve_lifecycle()
+
+    def test_full_profile_removes_only_caches(self):
+        plan = self.plan("closeout", profile="full")
+        self.assertEqual(self.candidates(plan), {".film-editor/tmp/preview_0001.mp4"})
+        self.assertEqual(plan["premiere_actions"], [])
+        self.assertEqual(plan["approved_versions"], ["v04"])
+        self.assertEqual(plan["vault"]["status"], "no Film Vault configured (not needed)")
+
+    def test_final_cut_profile(self):
+        before = tree_hash(self.prod)
+        plan = self.plan("closeout")                                          # final-cut is the default
+        self.assertEqual(tree_hash(self.prod), before)
+        got = self.candidates(plan)
+        self.assertTrue(VersionCleanup.APPROVE <= got)
+        self.assertIn(".film-editor/analysis/a.json", got)                    # discovery
+        self.assertIn("Adobe Premiere Pro Auto-Save/Trip-2026-11-01.prproj", got)
+        self.assertNotIn("Adobe Premiere Pro Auto-Save/Trip-2026-11-02.prproj", got)   # newest backup kept
+        for kept in ("Trip.prproj", "01 - Footage/a.mov", "exports/Trip_YT_fine_v04_20261120.mp4",
+                     "exports/thumbnails/Cover A.jpg", "exports/publication/title.txt", "graphics/title_v04/title_v04.mov",
+                     "graphics/title_v04/package.json", "editing/build_v04/TRIP YT fine v04.xml",
+                     "downloads/takeout-001.zip", "02 - Photography/IMG_0001.jpg"):
+            self.assertNotIn(kept, got)
+        self.assertEqual({a["sequence"] for a in plan["premiere_actions"]}, {"TRIP YT rough v02", "TRIP YT fine v03"})
+        contributions = {c["path"] for c in plan["contributions"]}
+        self.assertIn("graphics/title_v02/motion-spec.md", contributions)
+        self.assertIn("editing/experiments/opening-B/notes.md", contributions)
+        r = self.apply(plan)
+        self.assertEqual(r["status"], "applied")
+        self.assertGreaterEqual(r["contributions_copied"], 2)
+        out = HOME / "contributions" / "trip"
+        index = json.loads((out / "index.json").read_text())
+        self.assertTrue(any(i["source"] == "graphics/title_v02/motion-spec.md" for i in index["items"]))
+        for f in out.iterdir():
+            text = f.read_text()
+            self.assertNotIn(str(self.tmp), text)
+            self.assertNotIn("/Users/", text)
+        self.assertIn("<production>", (out / "graphics__title_v02__motion-spec.md").read_text())
+        v = C.verify_plan(self.prod, plan["plan_id"], pol=self.pol)
+        self.assertTrue(v["ok"], v["problems"])
+        self.assertEqual(json.loads((self.prod / C.VERSIONS_FILE).read_text())["films"]["*"]["final"], "v04")
+        self.assertEqual(L.load(self.prod)["state"], "approved")
+
+    def test_playback_profile_needs_a_second_confirmation(self):
+        plan = self.plan("closeout", profile="playback")
+        self.assertTrue(plan["requires_second_confirmation"])
+        summary = (self.prod / C.CLEANUP_DIR / plan["plan_id"] / "summary.md").read_text()
+        self.assertIn("can no longer be re-edited", summary)
+        got = self.candidates(plan)
+        self.assertIn("Trip.prproj", got)
+        self.assertIn("graphics/title_v04/title_v04.mov", got)                # project-specific working media
+        self.assertIn("editing/build_v04/TRIP YT fine v04.xml", got)
+        for kept in ("01 - Footage/a.mov", "01 - Footage/b.mov", "02 - Photography/IMG_0002.heic",
+                     "downloads/takeout-001.zip", "exports/Trip_YT_fine_v04_20261120.mp4", "exports/thumbnails/Cover A.jpg",
+                     "exports/publication/title.txt", "exports/delivery.json", "graphics/title_v02/shared_v02.mov",
+                     "editing/build_v02/IMG_9999.heic"):
+            self.assertNotIn(kept, got)
+        with self.assertRaisesRegex(C.Refused, "--remove-editable-project"):
+            self.apply(plan)
+        self.assertTrue((self.prod / "Trip.prproj").exists())
+        r = self.apply(plan, remove_editable_project=True)
+        self.assertEqual(r["status"], "applied")
+        self.assertFalse((self.prod / "Trip.prproj").exists())
+        self.assertTrue((self.prod / "01 - Footage/a.mov").exists())
+        v = C.verify_plan(self.prod, plan["plan_id"], pol=self.pol)
+        self.assertTrue(v["ok"], v["problems"])
+
+    def test_the_cli_runs_the_whole_cycle(self):
+        out = subprocess.run([sys.executable, str(SKILL / "scripts/cleanup.py"), "space", "--project", str(self.prod)],
+                             capture_output=True, text=True, env={**os.environ,
+                                                                  "FILM_EDITOR_STORAGE_POLICY": str(self.write_policy())})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("protected-original", out.stdout)
+        with mock.patch.object(S, "load_policy", return_value=self.pol), mock.patch("sys.stdout"):
+            self.assertEqual(C.main(["closeout", "--project", str(self.prod), "--profile", "full"]), 0)
+        plan = json.loads(next((self.prod / C.CLEANUP_DIR).glob("*/plan.json")).read_text())
+        with mock.patch.object(S, "load_policy", return_value=self.pol), mock.patch("sys.stdout"), \
+                mock.patch("sys.stderr"):
+            self.assertEqual(C.main(["apply", "--project", str(self.prod), "--plan", plan["plan_id"],
+                                     "--confirm", "nope", "--quarantine", str(self.quarantine)]), 2)
+            self.assertEqual(C.main(["apply", "--project", str(self.prod), "--plan", plan["plan_id"],
+                                     "--confirm", plan["token"], "--quarantine", str(self.quarantine)]), 0)
+            self.assertEqual(C.main(["verify", "--project", str(self.prod), "--plan", plan["plan_id"]]), 0)
+            self.assertEqual(C.main(["list", "--project", str(self.prod)]), 0)
+
+    def write_policy(self):
+        p = self.tmp / "policy.json"
+        p.write_text(json.dumps({"production_roots": [str(self.roots)]}))
+        return p
+
+
+class Vaulted(Base):
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(V.os.path, "ismount", return_value=True)
+        p.start()
+        self.addCleanup(p.stop)
+        self.volume = self.tmp / "volume"
+        self.volume.mkdir()
+        self.identity = {"mount_point": str(self.volume), "volume_uuid": "synthetic-volume"}
+        self.inspector = lambda path: dict(self.identity)
+        self.vcfg = self.tmp / "config" / "vault.json"
+        self.vault = V.Vault(self.vcfg, inspector=self.inspector)
+        self.vault.register(self.volume)
+        self.approve_lifecycle(archive="Productions/Trip")
+        with mock.patch.object(V, "lifecycle_gate", return_value=None):
+            self.vault.archive(self.prod, "Productions/Trip",
+                               exclude=["editing/linked/outside_v02.mov", "editing/build_v02/linked-folder"])
+        self.data = self.volume / "Productions/Trip/data"
+
+    def plan_v(self):
+        return self.plan("closeout", vault_config=self.vcfg, inspector=self.inspector)
+
+    def apply_v(self, plan):
+        return self.apply(plan, vault_config=self.vcfg, inspector=self.inspector)
+
+    def test_verified_archive_is_recorded_and_rechecked(self):
+        plan = self.plan_v()
+        self.assertEqual(plan["vault"]["status"], "verified")
+        self.assertTrue(plan["vault"]["used"])
+        r = self.apply_v(plan)
+        self.assertEqual(r["status"], "applied")
+        self.assertTrue(C.verify_plan(self.prod, plan["plan_id"], pol=self.pol, vault_config=self.vcfg,
+                                      inspector=self.inspector)["ok"])
+
+    def test_checksum_mismatch_on_the_archive_refuses(self):
+        plan = self.plan_v()
+        (self.data / "01 - Footage/a.mov").write_bytes(b"x" * 8192)            # same size, other bytes
+        with self.assertRaisesRegex(C.Refused, "no longer verifies"):
+            self.apply_v(plan)
+        self.assertTrue((self.prod / "audio/stem_v03.wav").exists())
+
+    def test_missing_archive_copy_refuses(self):
+        plan = self.plan_v()
+        (self.data / "02 - Photography/IMG_0001.jpg").unlink()
+        with self.assertRaisesRegex(C.Refused, "no longer verifies"):
+            self.apply_v(plan)
+        self.assertTrue((self.prod / "audio/stem_v03.wav").exists())
+
+    def test_unverifiable_archive_is_an_uncertainty_not_a_dependency(self):
+        (self.data / "01 - Footage/b.mov").write_bytes(b"y" * 8192)
+        plan = self.plan_v()
+        self.assertFalse(plan["vault"]["used"])
+        self.assertTrue(any("vault" in u for u in plan["uncertainties"]))
+        self.assertEqual(self.apply_v(plan)["status"], "applied")
+        self.assertTrue((self.prod / "01 - Footage/b.mov").exists())         # originals never removed
+
+
+class Protection(Base):
+    def test_protected_production_is_refused(self):
+        pol = dict(self.pol, protected_productions=["Trip"])
+        with self.assertRaisesRegex(C.Refused, "protected"):
+            C.make_plan(self.prod, "approve-version", version="v04", pol=pol)
+
+    def test_a_subfolder_is_not_a_production(self):
+        with self.assertRaisesRegex(C.Refused, "production"):
+            C.make_plan(self.prod / "editing", "approve-version", version="v04", pol=self.pol)
+
+    def test_a_symlinked_production_sharing_media_is_read(self):
+        elsewhere = self.tmp / "elsewhere" / "Linked"
+        prproj(elsewhere / "Linked.prproj", {"LINKED v01": [self.prod / "audio/stem_v03.wav"]})
+        (self.roots / "Linked").symlink_to(elsewhere)
+        plan = self.plan()
+        self.assertNotIn("audio/stem_v03.wav", self.candidates(plan))
+
+    def test_unreadable_project_blocks_apply(self):
+        (self.prod / "Broken.prproj").write_bytes(b"\x1f\x8bnot really gzip")
+        plan = self.plan()
+        self.assertTrue(plan["blockers"])
+        with self.assertRaisesRegex(C.Refused, "blockers"):
+            self.apply(plan)
+
+
+if __name__ == "__main__":
+    ENV.apply()
+    unittest.main()

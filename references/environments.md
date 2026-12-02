@@ -6,7 +6,7 @@ The director may use several accounts and two harnesses (Claude Code and Codex):
 
 | What | Location | Notes |
 |---|---|---|
-| Skill (one copy) | the git clone of this repository | `install.sh` links `~/.agents/skills/film-editor` to the clone and `~/.claude/skills/film-editor` (plus any `--claude-dir` profile) to `~/.agents/skills/film-editor`. Never keep a second copy: update with `install.sh update`. Codex is expected to discover `~/.agents/skills`; that has not been tried. |
+| Skill (one copy) | the git clone of this repository | `install.sh` links `~/.agents/skills/splice87` to the clone and `~/.claude/skills/splice87` (plus any `--claude-dir` profile) to `~/.agents/skills/splice87`. The legacy name `film-editor` is kept as links to `compat/film-editor`, a stub that defers to the main skill. Never keep a second copy: update with `install.sh update`. Codex is expected to discover `~/.agents/skills`; that has not been tried. |
 | Personal data | `~/.film-editor/` (override with `FILM_EDITOR_HOME`) | `creative-profile.md`, `working-preferences.md`, `research/`, `library/`, `environments.json`, `premiere-lease.json`, `connector.json` |
 | Project state | `<project root>/editing/` and `<project root>/.film-editor/` | Resume point is `editing/state.md`. Leases and the handoff log are in `.film-editor/`. |
 | Connector | prmcp ([github.com/zahediamrei/prmcp](https://github.com/zahediamrei/prmcp), MCP server `premiere-connector`): its server (`dist/server.js`), the CEP panel, key in `~/Library/Application Support/Premiere Connector/` | One install per machine, shared by every environment. Never reinstall it for a new account. Its paths are recorded in `~/.film-editor/connector.json`. |
@@ -19,7 +19,7 @@ Keep film state, preferences and research in those places, never in a harness's 
 
 | In the project | Made from | Kind | Used by |
 |---|---|---|---|
-| `.claude/skills/film-editor` | the skill folder | link | Claude Code, any profile |
+| `.claude/skills/splice87` | the skill folder | link | Claude Code, any profile |
 | `.mcp.json` | `assets/harness/mcp.json` | rendered | Claude Code (it asks once per profile to approve the server) |
 | `.claude/settings.json` | `assets/harness/claude-settings.json` | copy | Claude Code: the ten denied connector tools |
 | `.codex/config.toml` | `assets/harness/codex-config.toml` | rendered | Codex, once the project is trusted: server plus the same ten tools in `disabled_tools` |

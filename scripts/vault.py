@@ -910,7 +910,7 @@ def relink(project, old_root, new_root, output, vault_root=None):
 
 
 def lifecycle_gate(path, allowed, action):
-    """film-editor production lifecycle: archival, cleanup and relocation only for productions in an allowed state,
+    """SPLICE 87 production lifecycle: archival, cleanup and relocation only for productions in an allowed state,
     never for protected ones (lifecycle.gate). Paths outside every production pass."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import lifecycle as L
@@ -1207,6 +1207,37 @@ def _signature(st):
     return (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_dev)
 
 
+def _project_files(root):
+    for folder, dirs, files in os.walk(root, followlinks=False, onerror=walk_error):
+        dirs[:] = [d for d in dirs if not (Path(folder) / d).is_symlink()]
+        for name in files:
+            if name.lower().endswith('.prproj') and not (Path(folder) / name).is_symlink():
+                yield Path(folder) / name
+
+
+def _references_at_apply(plan, source):
+    """Fresh Premiere references for reclaim-apply: {reference_key: {project, ...}}. Refuses the whole plan when a
+    project under the scanned roots was saved or created after the plan, or cannot be read (fail closed)."""
+    created = dt.datetime.fromisoformat(plan['created_at']).timestamp()
+    roots = (plan.get('reference_scan') or {}).get('roots') or [str(source)]
+    references = {}
+    for scan in roots:
+        scan = Path(scan)
+        if not scan.is_dir():
+            raise VaultError(f'reference scan root {scan} is missing; generate a new plan. Nothing removed')
+        for project in _project_files(scan):
+            if project.stat().st_mtime > created:
+                raise VaultError(f'{project} was saved or created after the plan; generate a new plan. Nothing removed')
+        report = dependencies(scan)
+        for item in report['projects']:
+            if item['errors']:
+                raise VaultError(f'cannot read {item["project"]} to check its references; nothing removed')
+            for d in item['dependencies']:
+                if d.get('resolved_path'):
+                    references.setdefault(reference_key(d['resolved_path']), set()).add(item['project'])
+    return references
+
+
 def _reclaim_apply(vault, plan_path, confirm, permanent, trash_dir, op):
     plan = read_json(Path(plan_path).expanduser())
     if plan.get('kind') != 'film-vault-reclaim-plan' or plan.get('schema_version') != SCHEMA or not plan.get('plan_id'):
@@ -1222,6 +1253,10 @@ def _reclaim_apply(vault, plan_path, confirm, permanent, trash_dir, op):
     source = Path(plan['source'])
     if source.is_symlink() or not source.is_dir():
         raise VaultError('plan source is missing or a symlink')
+    # Premiere references are read again now, not taken from the plan: a project saved or created after the plan
+    # was made may reference files the plan lists (issue #12). Checked before anything is released or moved.
+    vault.connected()         # a disconnected vault is reported first
+    referenced_now = {} if plan.get('include_project_media') else _references_at_apply(plan, source)
     bucket = None
     if not permanent:
         trash = Path(trash_dir).expanduser() if trash_dir else default_trash(source)
@@ -1277,6 +1312,10 @@ def _reclaim_apply(vault, plan_path, confirm, permanent, trash_dir, op):
             planned = (c['size'], c['mtime_ns'], c.get('ctime_ns', st.st_ctime_ns), c['inode'], c['device'])
             if p.is_symlink() or not p.is_file():
                 skip('no longer a regular file')
+                continue
+            if referenced_now.get(reference_key(p)):
+                skip('referenced by a Premiere project at apply time: '
+                     + ', '.join(sorted(referenced_now[reference_key(p)])))
                 continue
             if _signature(st) != planned:
                 skip('changed since the plan')

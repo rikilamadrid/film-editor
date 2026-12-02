@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Structure, safety and installation tests for the film-editor skill. Standard library only.
+"""Structure, safety and installation tests for the SPLICE 87 skill. Standard library only.
 
 Runs anywhere (CI included): needs no harness session, no Premiere and no ffmpeg. Every write goes
 to a temporary folder; nothing in the real HOME, FILM_EDITOR_HOME or any project is touched.
@@ -82,11 +82,11 @@ def spec_frontmatter_fields_and_limits():
     assert set(f) <= allowed, f"fields outside the specification: {set(f) - allowed}"
     name = unicodedata.normalize("NFKC", f["name"])
     assert 1 <= len(name) <= 64 and re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name), f"bad name {name!r}"
-    # the installed folder must carry the skill's name (install.sh and CI check out into film-editor/); a checkout
-    # under another folder name (a worktree) still checks the name itself
-    assert name == "film-editor", f"name {name!r} must be 'film-editor'"
-    expected_dir = os.environ.get("FILM_EDITOR_EXPECT_DIR")
-    if expected_dir or ROOT.name == "film-editor":
+    # the installed folder must carry the skill's name (install.sh and CI check out into splice87/); a checkout
+    # under another folder name (a worktree, the pre-rename clone) still checks the name itself
+    assert name == "splice87", f"name {name!r} must be 'splice87'"
+    expected_dir = os.environ.get("SPLICE87_EXPECT_DIR")
+    if expected_dir or ROOT.name == "splice87":
         assert name == (expected_dir or ROOT.name), f"name {name!r} must match the folder name {expected_dir or ROOT.name!r}"
     assert 1 <= len(f["description"]) <= 1024, f"description is {len(f['description'])} chars"
     assert len(f.get("compatibility", "x")) <= 500
@@ -100,10 +100,23 @@ def spec_official_validator_if_installed():
     if not exe:
         raise Skip("skills-ref not installed (CI installs it from agentskills/agentskills)")
     with tempfile.TemporaryDirectory() as t:     # validate a copy named after the skill, wherever the repo is cloned
-        copy = Path(t) / "film-editor"
+        copy = Path(t) / "splice87"
         shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".git"))
         rc, out = run(exe, "validate", copy)
+        assert rc == 0, out
+        rc, out = run(exe, "validate", copy / "compat" / "film-editor")
     assert rc == 0, out
+
+
+@case
+def compat_stub_defers_to_the_root_skill():
+    """The legacy /film-editor stub carries no instructions of its own: it names the old skill and points at the root."""
+    text = (ROOT / "compat" / "film-editor" / "SKILL.md").read_text()
+    raw = text.split("---\n", 2)[1]
+    assert re.search(r"^name: film-editor$", raw, re.M) and "ormer name of SPLICE 87" in raw
+    body = text.split("---\n", 2)[2]
+    assert "../../SKILL.md" in body and len(body.splitlines()) < 25, "the stub must stay a pointer"
+    assert (ROOT / "compat" / "film-editor" / ".." / ".." / "SKILL.md").resolve() == ROOT / "SKILL.md"
 
 
 # ---------------------------------------------------------------- references and progressive disclosure
@@ -277,7 +290,7 @@ def connector_missing_is_reported_not_guessed():
         assert rc == 3 and "NOT SET" in out, out
         assert not (proj / ".mcp.json").exists() and not (proj / ".codex" / "config.toml").exists()
         assert (proj / ".claude" / "settings.json").is_file()            # the deny list is written regardless
-        assert (proj / ".claude" / "skills" / "film-editor").resolve() == ROOT
+        assert (proj / ".claude" / "skills" / "splice87").resolve() == ROOT
 
 
 @case
@@ -348,23 +361,67 @@ def install(home, *args, env=None):
                env={"HOME": str(home), "FILM_EDITOR_HOME": str(Path(home) / ".film-editor"), **(env or {})})
 
 
+COMPAT = ROOT / "compat" / "film-editor"
+
+
 @case
 def install_reinstall_uninstall_roundtrip():
     with tempfile.TemporaryDirectory() as t:
         home = Path(t)
         rc, out = install(home)
         assert rc == 0, out
-        agents, claude = home / ".agents/skills/film-editor", home / ".claude/skills/film-editor"
+        agents, claude = home / ".agents/skills/splice87", home / ".claude/skills/splice87"
+        lagents, lclaude = home / ".agents/skills/film-editor", home / ".claude/skills/film-editor"
         assert agents.is_symlink() and agents.resolve() == ROOT and (agents / "SKILL.md").is_file()
         assert claude.is_symlink() and claude.resolve() == ROOT
         assert (claude / "scripts" / "session.py").is_file()           # scripts resolve through the link
+        assert lagents.resolve() == COMPAT and lclaude.resolve() == COMPAT       # legacy /film-editor
+        assert (lclaude / ".." / ".." / "SKILL.md").resolve() != (lclaude / "SKILL.md").resolve()
         rc, out = install(home)
-        assert rc == 0 and "linked" not in out and out.count("ok") == 2, out
+        assert rc == 0 and "linked" not in out and out.count("ok") == 4, out
+        alt = home / ".claude-alt/skills"
         rc, out = install(home, "--claude-dir", home / ".claude-alt")
-        assert rc == 0 and (home / ".claude-alt/skills/film-editor").resolve() == ROOT, out
+        assert rc == 0 and (alt / "splice87").resolve() == ROOT and (alt / "film-editor").resolve() == COMPAT, out
+        rc, out = install(home, "status", "--claude-dir", home / ".claude-alt")
+        assert "splice87" in out and "film-editor" in out, out
         rc, out = install(home, "uninstall", "--claude-dir", home / ".claude", "--claude-dir", home / ".claude-alt")
         assert rc == 0, out
-        assert not any(p.exists() or p.is_symlink() for p in (agents, claude, home / ".claude-alt/skills/film-editor"))
+        assert not any(p.exists() or p.is_symlink() for p in (agents, claude, lagents, lclaude, alt / "splice87", alt / "film-editor"))
+
+
+@case
+def install_no_legacy_skips_compat_links():
+    with tempfile.TemporaryDirectory() as t:
+        home = Path(t)
+        rc, out = install(home, "--no-legacy")
+        assert rc == 0 and (home / ".claude/skills/splice87").resolve() == ROOT, out
+        assert not (home / ".agents/skills/film-editor").is_symlink() and not (home / ".claude/skills/film-editor").is_symlink()
+
+
+@case
+def install_migrates_an_old_style_install():
+    """A film-editor link that resolves to this repository (the pre-rename layout) is retargeted to the stub."""
+    with tempfile.TemporaryDirectory() as t:
+        home = Path(t)
+        (home / ".agents/skills").mkdir(parents=True)
+        (home / ".claude/skills").mkdir(parents=True)
+        (home / ".agents/skills/film-editor").symlink_to(ROOT)
+        (home / ".claude/skills/film-editor").symlink_to(home / ".agents/skills/film-editor")
+        rc, out = install(home)
+        assert rc == 0 and "IN THE WAY" not in out and out.count("migrated") >= 1, out
+        assert (home / ".agents/skills/film-editor").resolve() == COMPAT
+        assert (home / ".claude/skills/film-editor").resolve() == COMPAT
+        assert (home / ".agents/skills/splice87").resolve() == ROOT and (home / ".claude/skills/splice87").resolve() == ROOT
+        rc, out = install(home)
+        assert rc == 0 and "migrated" not in out and "linked" not in out, out        # idempotent afterwards
+
+
+@case
+def install_dry_run_changes_nothing():
+    with tempfile.TemporaryDirectory() as t:
+        home = Path(t)
+        rc, out = install(home, "--dry-run")
+        assert rc == 0 and "would:" in out and not (home / ".agents").exists() and not (home / ".claude").exists(), out
 
 
 @case
@@ -376,8 +433,9 @@ def install_preserves_existing_real_folder():
         (old / "SKILL.md").write_text("old copy")
         rc, out = install(home, "--no-claude")
         assert rc == 2 and "IN THE WAY" in out and (old / "SKILL.md").read_text() == "old copy", out
+        assert (home / ".agents/skills/splice87").resolve() == ROOT          # the primary link is still made
         rc, out = install(home, "--no-claude", "--replace-existing")
-        assert rc == 0 and old.resolve() == ROOT, out
+        assert rc == 0 and old.resolve() == COMPAT, out
         moved = list((home / ".film-editor" / "backups").glob("film-editor-skill-*"))
         assert len(moved) == 1 and (moved[0] / "SKILL.md").read_text() == "old copy"
         assert not list((home / ".agents/skills").glob("film-editor?*")), "backups must not sit in a skills folder"
@@ -391,8 +449,10 @@ def uninstall_leaves_foreign_links_and_folders():
         other.mkdir()
         (home / ".claude/skills").mkdir(parents=True)
         (home / ".claude/skills/film-editor").symlink_to(other)
+        (home / ".claude/skills/splice87").symlink_to(other)
         rc, out = install(home, "uninstall")
         assert rc == 0 and (home / ".claude/skills/film-editor").is_symlink() and other.is_dir(), out
+        assert (home / ".claude/skills/splice87").is_symlink(), out
 
 
 # ---------------------------------------------------------------- publication safety
@@ -431,6 +491,8 @@ def publication_no_secrets_private_paths_or_media():
                 continue                               # original brand artwork, made for this repository
             found.append(f"{rel}: media or project file")
             continue
+        if rel.parts[:3] == ("docs", "branding", "fonts") and p.suffix.lower() in {".ttf", ".otf", ".woff2"}:
+            continue                                   # SIL OFL brand typefaces, licence kept alongside
         try:
             text = p.read_text()
         except (UnicodeDecodeError, OSError):
