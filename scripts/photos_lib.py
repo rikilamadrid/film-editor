@@ -297,9 +297,41 @@ class Matcher:
 
 # ---------------------------------------------------------------- export (media_catalog.py fetch)
 
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(4 * 1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def hash_original(exe, photos_id, size, timeout=0, run=None):
+    """Stream ONE original from Photos into SHA-256 (photos_kit hash; network allowed, no file written).
+    Returns ('ok', sha256, bytes) | ('error', reason) | ('not-found', reason) | ('no-access', reason)."""
+    cmd = [exe, "hash", "--id", photos_id, "--size", str(int(size))]
+    if timeout:
+        cmd += ["--timeout", str(int(timeout))]
+    try:
+        r = (run or subprocess.run)(cmd, capture_output=True, text=True, timeout=(timeout + 60) if timeout else None)
+    except subprocess.TimeoutExpired:
+        return ("error", "timed out")
+    msg = (r.stderr or r.stdout or "").strip()[-300:]
+    if r.returncode == EXIT_OK:
+        parts = (r.stdout or "").split()
+        if len(parts) >= 2 and len(parts[0]) == 64 and parts[1].isdigit():
+            return ("ok", parts[0].lower(), int(parts[1]))
+        return ("error", f"unreadable output: {(r.stdout or '').strip()[:120]}")
+    if r.returncode == EXIT_NOT_FOUND:
+        return ("not-found", msg or "asset or resource of that size not found")
+    if r.returncode == EXIT_NO_ACCESS:
+        return ("no-access", msg or "no Photos access")
+    return ("error", msg or f"exit {r.returncode}")
+
+
 def export_original(exe, photos_id, size, out_dir, name, timeout=0, run=None):
     """Export ONE original resource through photos_kit (network allowed: iCloud-only originals are downloaded).
-    The helper writes a temporary name, checks the size, makes the file read-only and renames it atomically.
+    The helper writes a temporary name, checks the size, makes the file read-only and publishes it exclusively
+    (link(2)): an existing name is never replaced or accepted (an 'error'); verify such a file with hash_original.
     Returns ('ok', path, bytes) | ('error', reason) | ('not-found', reason) | ('no-access', reason)."""
     out_dir = refuse_photos_library(out_dir)
     cmd = [exe, "export", "--id", photos_id, "--size", str(int(size)), "--out", str(out_dir), "--name", name]
