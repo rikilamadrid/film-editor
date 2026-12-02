@@ -162,6 +162,54 @@ def inspect(folder):
             'scope': 'Recorded host observations, possibly stale. No independent output verification or current host contact'}
 
 
+def qa(folder):
+    """File-job output QA: inputs unchanged since authorization, output decodes, codec/size/duration sane."""
+    import subprocess
+    root = workspace(folder)
+    request = validate_for_qa(root)
+    out = root / request['output']
+    if out.is_symlink() or not out.is_file() or out.stat().st_size == 0:
+        raise AdobeError('Output missing or empty; no completion claim')
+    probe = subprocess.run(['ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json', str(out)],
+                           capture_output=True, text=True, timeout=60)
+    if probe.returncode:
+        raise AdobeError('ffprobe failed: ' + probe.stderr[-300:])
+    info = json.loads(probe.stdout)
+    video = next((s for s in info['streams'] if s.get('codec_type') == 'video'), None)
+    if not video or video.get('codec_name') != 'h264':
+        raise AdobeError('Output has no H.264 video stream')
+    src = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json',
+                                     str(root / request['source'])], capture_output=True, text=True, timeout=60, check=True).stdout)
+    sv = next(s for s in src['streams'] if s.get('codec_type') == 'video')
+    if (video['width'], video['height']) != (sv['width'], sv['height']):
+        raise AdobeError('Output dimensions differ from the source')
+    d_out, d_src = float(info['format']['duration']), float(src['format']['duration'])
+    if abs(d_out - d_src) > 0.25:
+        raise AdobeError('Output duration %.2f s differs from source %.2f s' % (d_out, d_src))
+    decode = subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-i', str(out), '-f', 'null', '-'],
+                            capture_output=True, text=True, timeout=600)
+    if decode.returncode:
+        raise AdobeError('Output full decode failed: ' + decode.stderr[-300:])
+    result = {'state': 'qa-passed', 'output': request['output'], 'sha256': digest(out), 'size_bytes': out.stat().st_size,
+              'codec': video['codec_name'], 'width': video['width'], 'height': video['height'],
+              'duration': d_out, 'inputs_unchanged': True,
+              'scope': 'technical measurements of this file only; not proof of how the host ran'}
+    atomic_json(root / 'ame-output-qa.json', result)
+    return result
+
+
+def validate_for_qa(root):
+    """Re-validate the request bytes and re-hash inputs, but allow the finished output to exist."""
+    request = json.loads((root / 'ame-request.json').read_text())
+    if not isinstance(request, dict) or set(request) != KEYS or request['kind'] != 'splice87/ame-file-job':
+        raise AdobeError('Unrecognized file request')
+    for key, suffix in (('source', '.mov'), ('preset', '.epr')):
+        path = regular(root, request[key], suffix)
+        if path.stat().st_size != request[key + '_size'] or digest(path) != request[key + '_sha256']:
+            raise AdobeError(key + ' changed since preparation; the output cannot be attributed to it')
+    return request
+
+
 def package(out):
     target = Path(out).resolve()
     if target.exists() or target.is_symlink():
@@ -181,7 +229,7 @@ def main():
     p = sub.add_parser('package'); p.add_argument('--out', required=True)
     p = sub.add_parser('prepare'); p.add_argument('--folder', required=True); p.add_argument('--id', required=True)
     p.add_argument('--source', required=True); p.add_argument('--preset', required=True)
-    for name in ['arm', 'inspect']:
+    for name in ['arm', 'inspect', 'qa']:
         sub.add_parser(name).add_argument('--folder', required=True)
     args = parser.parse_args()
     try:
