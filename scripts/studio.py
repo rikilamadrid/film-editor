@@ -156,66 +156,131 @@ def load_catalog(extra=None):
     return out
 
 
-def load_registry(extra=None):
+def load_registry(extra=None, problems=None):
     """Capability files (one per capability): assets/studio/registry/<id>.json plus <dir>/registry/*.json of --catalog.
     Fields: id, section, title, app, status, summary, requires, command, evidence, preview {kind, generate, path},
-    editable_source. A planned entry never claims the application does it."""
+    editable_source. A malformed file is skipped and recorded in `problems` (never fatal); a working or verified
+    entry for an Adobe application without evidence is downgraded to experimental. Registry files arrive through
+    reviewed pull requests: they are trusted code, not user input."""
+    problems = problems if problems is not None else []
     dirs = [REGISTRY] + [Path(d) / "registry" for d in (extra or [])]
-    out = []
+    out, seen = [], set()
+
+    def flag(name, msg):
+        problems.append(f"{name}: {msg}")
+
     for d in dirs:
         for p in sorted(Path(d).glob("*.json")):
             try:
                 e = json.loads(p.read_text(encoding="utf-8"))
-            except ValueError as err:
-                raise StudioError(f"registry {p.name}: {err}")
-            if not isinstance(e, dict) or not e.get("id"):
-                raise StudioError(f"registry {p.name}: needs an object with an id")
+            except (OSError, ValueError) as err:
+                flag(p.name, f"not valid JSON ({sanitize(err)[:120]}); skipped")
+                continue
+            if not isinstance(e, dict):
+                flag(p.name, "not a JSON object; skipped")
+                continue
+            eid = e.get("id")
+            if not isinstance(eid, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}", eid):
+                flag(p.name, "missing or invalid id; skipped")
+                continue
+            if eid in seen:
+                flag(p.name, f"duplicate id {eid!r}; the first file wins, this one is skipped")
+                continue
             if e.get("status") not in STATUSES:
-                raise StudioError(f"registry {p.name}: status must be one of {', '.join(STATUSES)}")
+                flag(p.name, f"status must be one of {', '.join(STATUSES)}; skipped")
+                continue
             if e.get("section") not in REG_SECTIONS:
-                raise StudioError(f"registry {p.name}: section must be one of {', '.join(REG_SECTIONS)}")
-            if e.get("app", "none") not in REG_APPS:
-                raise StudioError(f"registry {p.name}: app must be one of {', '.join(REG_APPS)}")
-            e = dict(e, registry_section=e["section"], section=REG_PLACE[e["section"]], file=p.name)
-            e.setdefault("requires", [])
-            e.setdefault("preview", {"kind": "none"})
-            out.append(e)
+                flag(p.name, f"section must be one of {', '.join(REG_SECTIONS)}; skipped")
+                continue
+            app = e.get("app") or "none"
+            if app not in REG_APPS:
+                flag(p.name, f"app must be one of {', '.join(REG_APPS)}; skipped")
+                continue
+            bad = [k for k in ("title", "summary", "command", "evidence", "editable_source")
+                   if e.get(k) is not None and not isinstance(e.get(k), str)]
+            if bad:
+                flag(p.name, f"field(s) {', '.join(bad)} must be text; skipped")
+                continue
+            if not (e.get("summary") or "").strip():
+                flag(p.name, "summary is required; skipped")
+                continue
+            req = e.get("requires")
+            req = [req] if isinstance(req, str) else [str(x) for x in req] if isinstance(req, list) else []
+            pv = e.get("preview") if isinstance(e.get("preview"), dict) else {"kind": "none"}
+            if "preview" in e and not isinstance(e.get("preview"), (dict, type(None))):
+                flag(p.name, "preview must be an object; preview ignored")
+            if pv.get("kind", "none") not in ("video", "image", "audio", "none"):
+                flag(p.name, "preview.kind must be video, image, audio or none; preview ignored")
+                pv = {"kind": "none"}
+            pv = {k: (pv.get(k) if isinstance(pv.get(k), str) else "") for k in ("kind", "generate", "path")}
+            pv["kind"] = pv["kind"] or "none"
+            status = e["status"]
+            if status in ("working", "verified") and not (e.get("evidence") or "").strip():
+                if app not in ("premiere", "none"):
+                    flag(p.name, f"{app} marked {status} without evidence; shown as experimental")
+                    status = "experimental"
+                else:
+                    flag(p.name, f"{status} needs evidence; skipped")
+                    continue
+            seen.add(eid)
+            out.append(dict(e, id=eid, app=app, status=status, requires=req, preview=pv, title=e.get("title") or eid,
+                            registry_section=e["section"], section=REG_PLACE[e["section"]], file=p.name))
     return out
 
 
+def _confined(path, root):
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+
 def registry_preview(e, out, log):
-    """Run an entry's preview.generate with $OUT set; return {kind, src} or {error}. Never raises."""
+    """Run an entry's preview.generate in $OUT with a minimal environment; return {kind, src} or {error}. Never raises.
+    preview.path must be relative and inside assets/studio/ (a committed small file) or inside $OUT."""
     pv = e.get("preview") or {}
     kind = pv.get("kind", "none")
     if kind == "none":
         return {}
     dest = out / "media" / "registry" / slug(e["id"])
+    shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True, exist_ok=True)
     try:
+        rel = pv.get("path") or ""
+        if rel and (Path(rel).is_absolute() or ".." in Path(rel).parts):
+            return {"error": "preview.path must be relative, without '..'"}
         if pv.get("generate"):
             log(f"[registry] {e['id']} preview")
-            r = subprocess.run(["/bin/sh", "-c", pv["generate"]], cwd=ROOT, env=dict(os.environ, OUT=str(dest)),
-                               capture_output=True, text=True, timeout=600)
+            with tempfile.TemporaryDirectory(prefix="studio-gen-home-") as th:
+                env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": th, "OUT": str(dest), "SPLICE87": str(ROOT),
+                       "LANG": "C.UTF-8"}
+                r = subprocess.run(["/bin/sh", "-c", pv["generate"]], cwd=dest, env=env, capture_output=True, text=True, timeout=300)
             if r.returncode:
                 return {"error": sanitize((r.stderr or r.stdout).strip()[-300:] or f"exit {r.returncode}")}
         cand = None
-        if pv.get("path"):
-            for base in (dest, ROOT):
-                if (base / pv["path"]).is_file():
-                    cand = base / pv["path"]
+        if rel:
+            for base in (dest, ASSETS):
+                f = base / rel
+                if f.is_file() and _confined(f, base):
+                    cand = f
                     break
-        if cand is None:
-            files = sorted(f for f in dest.rglob("*") if f.is_file())
+            if cand is None:
+                return {"error": "preview.path not found inside $OUT or assets/studio/"}
+        else:
+            files = sorted(f for f in dest.rglob("*") if f.is_file() and not f.is_symlink() and _confined(f, dest))
             cand = files[0] if files else None
         if cand is None:
-            return {"error": "no preview file was written"}
+            return {"error": "no preview file was written into $OUT"}
         if cand.stat().st_size > 2_000_000:
             return {"error": "preview larger than 2 MB"}
-        if not str(cand.resolve()).startswith(str(dest.resolve())):
+        if not _confined(cand, dest):
             target = dest / cand.name
             shutil.copy2(cand, target)
             cand = target
         return {"kind": kind, "src": cand.relative_to(out).as_posix()}
+    except subprocess.TimeoutExpired:
+        return {"error": "preview.generate timed out (300 s)"}
     except Exception as err:
         return {"error": sanitize(f"{type(err).__name__}: {err}")}
 
@@ -874,7 +939,10 @@ def build_site(out, quick=False, no_render=False, families=None, catalog_dirs=No
     shutil.rmtree(cache / "tmp", ignore_errors=True)
 
     catalog = load_catalog(catalog_dirs)
-    caps = load_registry(catalog_dirs)
+    reg_problems = []
+    caps = load_registry(catalog_dirs, reg_problems)
+    for rp in reg_problems:
+        log(f"registry problem: {rp}")
     samples = samples or os.environ.get("SPLICE87_STUDIO_SAMPLES")
     imgs = None
     if samples and have("ffmpeg"):
@@ -1057,7 +1125,7 @@ def build_site(out, quick=False, no_render=False, families=None, catalog_dirs=No
 
     ctx = {"catalog": catalog, "families": fam_data, "fams": fams, "featured": featured, "previews": previews,
            "map_media": map_media, "sounds": sounds, "palettes": palettes, "techniques": techniques, "plan": plan,
-           "matrix": matrix, "road": road, "vocab": vocab, "notes": notes, "registry": registry, "mk": mk, "geo": geo,
+           "matrix": matrix, "road": road, "vocab": vocab, "notes": notes, "registry": registry, "mk": mk, "geo": geo, "reg_problems": reg_problems,
            "pal_defs": sfx_cues.PALETTES, "syn": syn,
            "caps": caps, "cap_previews": cap_previews, "imgs": imgs}
     page = render_page(ctx, build_s=None)
@@ -1066,7 +1134,7 @@ def build_site(out, quick=False, no_render=False, families=None, catalog_dirs=No
     media_mb = media.bytes / 1e6
     site_kb = sum(p.stat().st_size for p in out.rglob("*") if p.is_file() and "media" not in p.relative_to(out).parts) / 1e3
     summary = {"index": str(out / "index.html"), "build_s": round(elapsed, 1), "media_mb": round(media_mb, 1),
-               "site_kb": round(site_kb, 1), "failures": failures, "families": fams, "notes": notes,
+               "site_kb": round(site_kb, 1), "failures": failures, "families": fams, "notes": notes, "registry_problems": reg_problems,
                "registry": {s: sum(1 for e in registry if e["status"] == s) for s in STATUSES}}
     (out / "build.json").write_text(json.dumps(dict(summary, index="index.html", failures=failures), indent=1) + "\n")
     return summary
@@ -1168,7 +1236,11 @@ def render_page(c, build_s=None):
         '<div><dt>' + badge("planned") + '</dt><dd>not available today</dd></div></dl>'
         f'<p class="meta mono">Built {esc(today)} · kit {esc(mk.KIT_VERSION)} · registry: '
         + " · ".join(f"{counts[s]} {s}" for s in STATUSES) + '</p>'
-        + (f'<ul class="notes">{notes}</ul>' if notes else "") + '</section>')
+        + (f'<ul class="notes">{notes}</ul>' if notes else "")
+        + (('<div class="notice" id="registry-problems" role="status"><strong>Registry problems</strong> '
+            f'({len(c["reg_problems"])}): these files were skipped or corrected.<ul class="small">'
+            + "".join(f"<li><code>{esc(x)}</code></li>" for x in c["reg_problems"]) + "</ul></div>") if c.get("reg_problems") else "")
+        + '</section>')
 
     # ---------------------------------------------------------------- families
     p = [section_head("families", "Visual families & art direction", "Six starting looks, never templates",
@@ -1440,6 +1512,8 @@ def cmd_build(a):
         print(f"  note: {n}", file=sys.stderr)
     for f in s["failures"]:
         print(f"  not rendered: {f}", file=sys.stderr)
+    for f in s["registry_problems"]:
+        print(f"  registry problem: {f}", file=sys.stderr)
     print(s["index"])
     return 0
 
@@ -1461,7 +1535,10 @@ def cmd_open(a):
 def cmd_registry(a):
     try:
         cat = load_catalog(a.catalog)
-        caps = load_registry(a.catalog)
+        problems = []
+        caps = load_registry(a.catalog, problems)
+        for pr in problems:
+            print(f"registry problem: {pr}", file=sys.stderr)
     except StudioError as e:
         print(f"studio: {e}", file=sys.stderr)
         return 2

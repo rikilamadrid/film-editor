@@ -34,7 +34,8 @@ Each capability is one file, `assets/studio/registry/<id>.json`. The generator r
 ```
 
 - **Status.** A `planned` entry is shown as not working yet, and its command is not offered. Only `working` and `verified` may claim that an application does something. Move an entry to `working` only when you have the evidence.
-- **Preview.** `preview.generate` runs at build time from the skill root, with `$OUT` set to the entry's media folder. If it fails or writes more than 2 MB, the page shows "preview unavailable" and the build carries on.
+- **Trust.** Registry files arrive through reviewed pull requests. They are trusted code, not user input. Still, a malformed file never stops the build: bad JSON, an unknown status, section or app, a missing id, a missing summary, wrong field types and duplicate ids are skipped and listed under "Registry problems" on the page and in `build.json`. A `working` or `verified` entry needs `evidence`. For an Adobe application (`app` other than `premiere` or `none`) without evidence, the entry is shown as `experimental` and flagged.
+- **Preview.** `preview.generate` runs at build time inside `$OUT` (the entry's media folder), with a minimal environment: `PATH`, a temporary `HOME`, `OUT` and `SPLICE87` (the skill root). It has a 300 s timeout. Only files written inside `$OUT` are used. `preview.path` must be relative, without `..`, and inside `$OUT` or `assets/studio/`. If anything fails, or the preview is over 2 MB, the page shows "preview unavailable" and the build carries on.
 - **Section data.** Demo content, when-not-to notes, evidence for the built-in components and the planner hints live in `assets/studio/catalog/<section>.json`.
 - **Outside the repository.** `--catalog DIR` adds `DIR/*.json` and `DIR/registry/*.json`.
 

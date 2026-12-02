@@ -172,7 +172,7 @@ class StudioSite(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertTrue((d / "keep.txt").is_file())
 
-    def test_bad_registry_entry_is_refused_and_extra_catalog_loads(self):
+    def test_extra_catalog_loads(self):
         d = Path(tempfile.mkdtemp(prefix="studio-cat-"))
         (d / "registry").mkdir()
         good = {"id": "x-test", "section": "motion", "title": "Test capability", "app": "none", "status": "experimental",
@@ -182,10 +182,109 @@ class StudioSite(unittest.TestCase):
         r, out = build("--catalog", str(d), "--families", "night-atlas", "--quick", "--no-render")
         self.assertEqual(r.returncode, 0, r.stderr[-800:])
         self.assertIn('data-entry="x-test" data-status="experimental"', (out / "index.html").read_text())
-        (d / "registry" / "x-test.json").write_text(json.dumps(dict(good, status="done")))
-        r, _ = build("--catalog", str(d), "--no-render")
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("status must be one of", r.stderr)
+
+
+def entry(**kw):
+    e = {"id": "ok-entry", "section": "motion", "title": "T", "app": "none", "status": "experimental", "summary": "one sentence",
+         "requires": [], "command": "", "evidence": "", "preview": {"kind": "none", "generate": "", "path": ""}, "editable_source": None}
+    e.update(kw)
+    return e
+
+
+class StudioRegistryHardening(unittest.TestCase):
+    def write(self, files):
+        d = Path(tempfile.mkdtemp(prefix="studio-reg-"))
+        (d / "registry").mkdir()
+        for name, body in files.items():
+            (d / "registry" / name).write_text(body if isinstance(body, str) else json.dumps(body))
+        return d
+
+    def test_malformed_files_are_skipped_and_reported_never_fatal(self):
+        import studio
+        d = self.write({
+            "a-badjson.json": "{not json",
+            "b-list.json": [1, 2],
+            "c-noid.json": entry(id=None),
+            "d-status.json": entry(id="d-status", status="done"),
+            "e-section.json": entry(id="e-section", section="nowhere"),
+            "f-app.json": entry(id="f-app", app="final-cut"),
+            "g-types.json": entry(id="g-types", title=42),
+            "h-nosummary.json": entry(id="h-nosummary", summary=""),
+            "i-coerce.json": entry(id="i-coerce", requires="After Effects", preview="video.mp4"),
+            "j-dup.json": entry(id="i-coerce"),
+            "k-adobe.json": entry(id="k-adobe", app="after-effects", status="working", evidence=""),
+            "l-none-working.json": entry(id="l-none-working", status="verified", evidence=""),
+        })
+        problems = []
+        caps = studio.load_registry([d], problems)
+        mine = {p.name for p in (d / "registry").iterdir()}
+        got = {e["id"]: e for e in caps if e["file"] in mine}
+        self.assertEqual(sorted(got), ["i-coerce", "k-adobe"])
+        self.assertEqual(got["i-coerce"]["requires"], ["After Effects"])
+        self.assertEqual(got["i-coerce"]["preview"]["kind"], "none")
+        self.assertEqual(got["k-adobe"]["status"], "experimental", "Adobe without evidence is not working")
+        text = "\n".join(problems)
+        for name in ("a-badjson", "b-list", "c-noid", "d-status", "e-section", "f-app", "g-types", "h-nosummary", "j-dup",
+                     "k-adobe", "l-none-working", "i-coerce"):
+            self.assertIn(name, text, f"{name} not reported")
+        r, out = build("--catalog", str(d), "--quick", "--no-render")
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        self.assertNotIn("Traceback", r.stderr)
+        h = (out / "index.html").read_text()
+        self.assertIn('id="registry-problems"', h)
+        self.assertIn("a-badjson.json", h)
+        self.assertTrue(json.loads((out / "build.json").read_text())["registry_problems"])
+        r2 = subprocess.run([sys.executable, str(ROOT / "scripts" / "studio.py"), "registry", "--catalog", str(d)],
+                            capture_output=True, text=True)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertIn("registry problem", r2.stderr)
+
+    def test_shipped_registry_is_clean(self):
+        import studio
+        problems = []
+        studio.load_registry(None, problems)
+        self.assertEqual(problems, [])
+
+    def test_preview_path_is_confined(self):
+        import studio
+        out = Path(tempfile.mkdtemp(prefix="studio-pv-"))
+        for bad in ("../../etc/hosts", "/etc/hosts", "catalog/../../../SKILL.md"):
+            r = studio.registry_preview(entry(id="pv", preview={"kind": "image", "generate": "", "path": bad}), out, print)
+            self.assertIn("error", r, bad)
+        ok = studio.registry_preview(entry(id="pv2", preview={"kind": "image", "generate": "", "path": "studio.css"}), out, print)
+        self.assertTrue(ok.get("src", "").startswith("media/registry/"), ok)
+
+    def test_generate_runs_in_out_with_a_minimal_environment(self):
+        import studio
+        out = Path(tempfile.mkdtemp(prefix="studio-gen-"))
+        cmd = ('[ "$(pwd -P)" = "$(cd "$OUT" && pwd -P)" ] && [ -z "$FILM_EDITOR_HOME" ] && [ -n "$SPLICE87" ] && '
+               '[ "$HOME" != "%s" ] && printf x > preview.png' % str(Path.home()))
+        r = studio.registry_preview(entry(id="gen", preview={"kind": "image", "generate": cmd, "path": ""}), out, print)
+        self.assertNotIn("error", r, r.get("error"))
+        self.assertTrue((out / r["src"]).is_file())
+        outside = Path(tempfile.mkdtemp(prefix="studio-outside-")) / "leak.png"
+        r = studio.registry_preview(entry(id="gen2", preview={"kind": "image", "generate": f"printf x > '{outside}'", "path": ""}), out, print)
+        self.assertIn("error", r, "a file written outside $OUT is not used")
+        r = studio.registry_preview(entry(id="gen3", preview={"kind": "image", "generate": "exit 4", "path": ""}), out, print)
+        self.assertIn("error", r)
+
+
+CHROME = next((c for c in ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", shutil.which("google-chrome") or "",
+                           shutil.which("chromium") or "") if c and Path(c).exists()), None)
+
+
+@unittest.skipUnless(CHROME and shutil.which("node"), "the phone-width check needs Chrome and node")
+class StudioPhoneWidth(unittest.TestCase):
+    def test_nothing_overflows_at_360_and_390_css_px(self):
+        idx = site()["out"] / "index.html"
+        r = subprocess.run(["node", str(ROOT / "tests" / "studio_layout_probe.mjs"), idx.resolve().as_uri()], capture_output=True,
+                           text=True, timeout=120, env=dict(os.environ, CHROME=CHROME))
+        self.assertEqual(r.returncode, 0, r.stderr[-600:])
+        res = json.loads(r.stdout.strip().splitlines()[-1])
+        for w, v in res.items():
+            self.assertEqual(v["W"], int(w), "emulated at the real CSS width")
+            self.assertLessEqual(v["scrollWidth"], int(w), f"page scrolls sideways at {w}px")
+            self.assertEqual(v["offenders"], [], f"overflow at {w}px")
 
 
 class StudioRecipes(unittest.TestCase):
