@@ -106,8 +106,9 @@ def parallax(movie, config):
     sun0, sun1 = centroid_x(a, w, h, (0xF1, 0xEC, 0xE1), 10, sun_region), centroid_x(b, w, h, (0xF1, 0xEC, 0xE1), 10, sun_region)
     layers['sun'] = None if sun0 is None or sun1 is None else round(sun1 - sun0, 1)
     bar = (0, int(w * .45), int(h * .3), int(h * .41))  # the bracket's top arm; the title starts lower
-    fg0 = centroid_x(a, w, h, (0xE0, 0x65, 0x4A), 16, bar, 'right')
-    fg1 = centroid_x(b, w, h, (0xE0, 0x65, 0x4A), 16, bar, 'right')
+    accent = tuple(round(v * 255) for v in config['accent'])  # the bracket takes the film's accent colour
+    fg0 = centroid_x(a, w, h, accent, 16, bar, 'right')
+    fg1 = centroid_x(b, w, h, accent, 16, bar, 'right')
     layers['foreground bracket'] = None if fg0 is None or fg1 is None else round(fg1 - fg0, 1)
     values = [layers['far ridge'], layers['mid ridge'], layers['near ridge']]
     fg = layers['foreground bracket']

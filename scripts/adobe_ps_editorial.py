@@ -20,7 +20,7 @@ from adobe_ps_collage import digest, image_dimensions
 VERSION = '0.1'
 DEFAULT = {'width': 1280, 'height': 720, 'title': 'THE SAME CANAL', 'label': 'VENICE / THEN AND NOW',
            'credit': '', 'background': '15130F', 'ink': 'F1ECE1', 'accent': 'E0654A', 'wash_opacity': 35,
-           'focus_x': 0.5, 'font': 'AvenirNextCondensed-DemiBold', 'font_text': 'AvenirNext-Medium',
+           'focus_x': 0.5, 'focus_y': 0.5, 'font': 'AvenirNextCondensed-DemiBold', 'font_text': 'AvenirNext-Medium',
            'font_label': 'AvenirNextCondensed-Medium', 'version': 'v01'}
 SIZES = {(1280, 720), (1920, 1080), (1080, 1350), (1080, 1920), (1280, 1280)}
 
@@ -40,7 +40,7 @@ def validate(content):
             raise ValueError(key + ' must be bounded text without control characters')
     if not 2 <= len(spec['title'].split()) <= 5:
         raise ValueError('title needs 2-5 words: the last one becomes the accent word')
-    for key, low, high in (('wash_opacity', 0, 100), ('focus_x', 0, 1)):
+    for key, low, high in (('wash_opacity', 0, 100), ('focus_x', 0, 1), ('focus_y', 0, 1)):
         if isinstance(spec[key], bool) or not isinstance(spec[key], (int, float)) or not low <= spec[key] <= high:
             raise ValueError('%s must be %s..%s' % (key, low, high))
     if not re.fullmatch(r'v\d{2,4}', spec['version']):
@@ -84,7 +84,7 @@ try {
  if(iw<=0||ih<=0)throw Error('Photograph has empty visible bounds');
  var s=Math.max(pw/iw,ph/ih)*106;  // 6% overscan crops the scan's paper borderphoto.resize(s,s,AnchorPosition.TOPLEFT);b=photo.bounds;
  var fw=b[2].as('px')-b[0].as('px'),fh=b[3].as('px')-b[1].as('px');
- photo.translate(UnitValue(px-b[0].as('px')-(fw-pw)*C.focus_x,'px'),UnitValue(py-b[1].as('px')-(fh-ph)*.5,'px'));
+ photo.translate(UnitValue(px-b[0].as('px')-(fw-pw)*C.focus_x,'px'),UnitValue(py-b[1].as('px')-(fh-ph)*C.focus_y,'px'));
  stage='photograph mask';
  doc.selection.select([[px,py],[W,py],[W,H],[px,H]]);
  var d=new ActionDescriptor(),r=new ActionReference();
