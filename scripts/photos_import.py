@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 INSTALL = ('missing dependency: osxphotos. Apple Photos import needs osxphotos on macOS, which this skill never '
            'installs. If you want it: `uv tool install osxphotos` or `python3 -m pip install --user osxphotos` '
@@ -35,6 +36,7 @@ SIDECARS = {'.json', '.xmp', '.aae'}
 STAGING_PREFIX = 'photos-staging-'
 STAGING_MARKER = '.film-editor-photos-staging'
 STAGING_NAME = re.compile(r'^photos-staging-[A-Za-z0-9_]{8}$')
+STALE_STAGING_SECONDS = 6 * 3600
 DUPLICATE_SUFFIX = re.compile(r' \(\d+\)$')
 RUN = subprocess.run  # injectable: tests replace it with a fake osxphotos
 
@@ -280,7 +282,8 @@ def clean_stale_staging(ingest_dir):
     for path in sorted(ingest_dir.glob(STAGING_PREFIX + '*')):
         marker = path / STAGING_MARKER
         if (STAGING_NAME.match(path.name) and path.is_dir() and not path.is_symlink()
-                and marker.is_file() and not marker.is_symlink()):
+                and marker.is_file() and not marker.is_symlink()
+                and time.time() - marker.stat().st_mtime > STALE_STAGING_SECONDS):   # never a concurrent run's folder
             shutil.rmtree(path, ignore_errors=True)
             removed.append(path.name)
     return removed

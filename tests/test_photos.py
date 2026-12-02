@@ -4,6 +4,7 @@ import contextlib
 import datetime
 import io
 import json
+import time
 import os
 from pathlib import Path
 import subprocess
@@ -235,12 +236,18 @@ class PhotosTests(unittest.TestCase):
             (d / 'keep.txt').write_text('x')
         (stale / P.STAGING_MARKER).write_text('m')
         (other / P.STAGING_MARKER).write_text('m')
+        old = time.time() - P.STALE_STAGING_SECONDS - 60
+        os.utime(stale / P.STAGING_MARKER, (old, old))
+        recent = ingest / 'photos-staging-live0001'      # a concurrent run's folder: too recent to touch
+        recent.mkdir()
+        (recent / P.STAGING_MARKER).write_text('m')
         rc, _, _ = self.run_cli(FakeOsxphotos(LIBRARY[:1]), 'import', *WINDOW)
         self.assertEqual(rc, 0)
         self.assertFalse(stale.exists())
         self.assertTrue((no_marker / 'keep.txt').exists())
         self.assertTrue((other / 'keep.txt').exists())
-        self.assertEqual([p.name for p in ingest.glob('photos-staging-*') if p != no_marker], [])
+        self.assertTrue(recent.exists())
+        self.assertEqual([p.name for p in ingest.glob('photos-staging-*') if p not in (no_marker, recent)], [])
 
     def test_taken_names_leave_only_that_asset_unresolved(self):
         dest = self.root / '00 - Source/photos'
