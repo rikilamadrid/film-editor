@@ -16,7 +16,7 @@ project was open). See references/app-lifecycle.md.
 Exit codes: 0 ok · 2 refused (unrelated or unknown state, lease) · 3 connector not configured · 4 timeout ·
 5 connector/agent failure (escalate) · 6 identity mismatch after open/create.
 """
-import argparse, json, os, plistlib, shutil, subprocess, sys, tempfile, time
+import argparse, json, os, plistlib, shutil, subprocess, sys, tempfile, time, unicodedata
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -85,7 +85,7 @@ def _ver(v):
 
 
 def running(rec):
-    r = subprocess.run(["pgrep", "-f", rec["executable"]], capture_output=True, text=True)
+    r = subprocess.run(["pgrep", "-x", Path(rec["executable"]).name], capture_output=True, text=True)  # exact name: -f matched shells quoting the path
     return [int(p) for p in r.stdout.split()]
 
 
@@ -115,41 +115,62 @@ def agent_installed(ext=CEP_EXT):
     return m.is_file() and AGENT_ID in m.read_text(errors="replace")
 
 
+def norm(p):
+    """Canonical comparable path: realpath + Unicode NFC (Premiere and HFS may report NFD)."""
+    return unicodedata.normalize("NFC", os.path.realpath(str(p)))
+
+
 class Connector:
     """Thin wrapper over premiere_client for lifecycle calls (tests replace it with a fake)."""
 
-    def __init__(self, project=None, timeout=60.0):
-        self.project, self.timeout = project, timeout
+    def __init__(self, project=None, timeout=60.0, connect_wait=45.0):
+        self.project, self.timeout, self.connect_wait = project, timeout, connect_wait
 
     def state(self, wait=0.0):
-        """(connected, info) — info is get_project_info's dict when connected."""
+        """(connected, info). info is the project block of get_status; at the Home screen the connector says
+        {"noProject": true, "openProjects": []}. Any other read failure is UNKNOWN and refuses (never 'empty')."""
         with pc.open_client(self.project, timeout=self.timeout) as c:
             connected, text = c.status(wait=wait)
             if not connected:
                 return False, None
-            try:                              # get_status carries the project block; null at the Home screen
+            try:
                 proj = json.loads(text).get("project")
             except (ValueError, AttributeError):
                 proj = None
-            return True, proj if isinstance(proj, dict) else {"openProjects": []}
+            return True, project_block(proj)
 
     def call(self, tool, **args):
         with pc.open_client(self.project, timeout=self.timeout) as c:
-            connected, text = c.status(wait=45.0)   # each server is new: let the agent's reconnect loop find it
+            if tool == "quit_app":                 # agents are denied quit_app; only this module's guarded path uses it
+                c.denied = {d for d in c.denied if not d.endswith("quit_app")}
+            connected, text = c.status(wait=self.connect_wait)   # each server is new: let the agent find it
             if not connected:
                 raise Refused(f"connector not connected for {tool}: {text.strip()[:160]}", 5)
             return c.call_json(tool, **args)
 
 
+def project_block(proj):
+    if isinstance(proj, dict) and proj.get("noProject"):
+        return {"openProjects": []}
+    if isinstance(proj, dict) and "error" not in proj and isinstance(proj.get("openProjects"), list):
+        return proj
+    raise Refused("open projects unknown (connector could not read them: "
+                  f"{(proj or {}).get('error', 'no project block') if isinstance(proj, dict) else 'no project block'}); refusing")
+
+
 def open_paths(info):
     projs = (info or {}).get("openProjects") or []
-    return [os.path.realpath(p.get("path", "")) for p in projs if p.get("path")]
+    return [norm(p.get("path", "")) for p in projs if p.get("path")]
+
+
+def reported_paths(info):
+    return {norm(p.get("path", "")): p.get("path") for p in (info or {}).get("openProjects") or [] if p.get("path")}
 
 
 # ---------------------------------------------------------------- leases (session.py owns them)
 
 def lease_gate(state_fn=None):
-    """Refuse when another live harness holds the machine's Premiere lease. free/stale/mine pass (startup claims)."""
+    """Refuse when another live harness holds the machine's Premiere lease. free/stale/mine pass."""
     if state_fn is None:
         import session
         state_fn = lambda: session.lease_state(session.PREMIERE_LEASE, session.environment(None))
@@ -161,31 +182,53 @@ def lease_gate(state_fn=None):
     return state
 
 
+def claim_premiere(root):
+    """Take the project + Premiere leases BEFORE launching or opening (closes the gate/claim race)."""
+    import argparse as _a, contextlib, io, session
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = session.cmd_claim(_a.Namespace(project=str(root), premiere=True, note="app_lifecycle",
+                                            outstanding_cleared=False, harness=None))
+    if rc:
+        raise Refused("could not take the Premiere lease: " + buf.getvalue().strip()[-200:])
+
+
 # ---------------------------------------------------------------- ownership
 
 def own_file(root):
     return Path(root) / ".film-editor" / OWN_LOG
 
 
+def inside(root, path):
+    return norm(path).startswith(norm(root) + os.sep)
+
+
 def own_projects(root):
+    """Recorded own projects that still exist and lie inside ROOT (anything else is ignored, never trusted)."""
     try:
-        return set(json.loads(own_file(root).read_text()).get("own", []))
+        raw = json.loads(own_file(root).read_text()).get("own", [])
     except (OSError, ValueError):
         return set()
+    return {norm(p) for p in raw if isinstance(p, str) and Path(p).is_file() and inside(root, p)}
 
 
 def record_own(root, path):
+    if not inside(root, path):
+        raise Refused("refusing to record a project outside the production root as owned")
     f = own_file(root)
     f.parent.mkdir(parents=True, exist_ok=True)
-    own = own_projects(root) | {os.path.realpath(path)}
-    f.write_text(json.dumps({"own": sorted(own)}, indent=1))
+    f.write_text(json.dumps({"own": sorted(own_projects(root) | {norm(path)})}, indent=1))
 
 
 def resolve_project(root, expect):
-    """The production's .prproj named `expect`: an existing one under ROOT (3 levels), else ROOT/expect."""
+    """The production's .prproj named `expect` (a bare file name): an existing one under ROOT (3 levels, symlinks
+    leaving ROOT ignored), else ROOT/expect."""
+    if not expect or Path(expect).name != expect or not expect.lower().endswith(".prproj"):
+        raise Refused(f"--expect-project must be a bare .prproj file name, not {expect!r}")
     root = Path(root)
     for depth in ("", "*/", "*/*/"):
-        hits = [p for p in root.glob(depth + expect) if "Auto-Save" not in str(p) and "backups" not in str(p)]
+        hits = [p for p in root.glob(depth + expect)
+                if "Auto-Save" not in str(p) and "backups" not in str(p) and inside(root, p)]
         if hits:
             return hits[0]
     return root / expect
@@ -196,15 +239,16 @@ def resolve_project(root, expect):
 def ensure_project(root, expect, conn, rec, create=True, wait=180.0, is_running=None, do_launch=None):
     """Bring Premiere up with the production's own project active, never disturbing anything else.
 
-    Rules: launch if needed (opening the project document directly when it exists); wait for the connector by
-    polling (no fixed delays); when the expected project is already active, nothing else happens; when NO project
-    is open (Home screen), open it, or create it inside ROOT when missing; when ANY other project is open, refuse
-    (an unrelated project and its unsaved changes are never closed, switched or saved). Identity is re-read after
-    every open/create."""
+    Launch if needed (with the project document when it exists, so Premiere never reopens some other last project
+    first); wait for the connector by polling; when the expected project is already active, nothing else happens;
+    when NO project is open (Home screen, reported explicitly), open it, or create it inside ROOT; when ANY other
+    project is open, or the open projects cannot be read, refuse. Identity is re-read after every open/create."""
     is_running = is_running or (lambda: bool(running(rec)))
     do_launch = do_launch or (lambda doc: launch(rec, doc))
     target = resolve_project(root, expect)
-    real = os.path.realpath(target)
+    real = norm(target)
+    if not inside(root, target):
+        raise Refused("the production project must be inside the production root")
     if not is_running():
         do_launch(target if target.exists() else None)
         if not wait_until(is_running, 60):
@@ -216,8 +260,9 @@ def ensure_project(root, expect, conn, rec, create=True, wait=180.0, is_running=
         raise Refused(f"connector not connected after {wait:.0f} s: {hint}", 5)
     _, info = st
     opened = open_paths(info)
-    active = os.path.realpath((info or {}).get("path", "")) if (info or {}).get("path") else None
+    active = norm(info["path"]) if info.get("path") else None
     if active == real:
+        record_own(root, real)
         return {"action": "already-active", "project": real}
     others = [p for p in opened if p != real]
     if others:
@@ -231,53 +276,60 @@ def ensure_project(root, expect, conn, rec, create=True, wait=180.0, is_running=
     else:
         if not create:
             raise Refused(f"{target} does not exist and --no-create was given")
-        if not str(real).startswith(os.path.realpath(root) + os.sep):
-            raise Refused("refusing to create a project outside the production root")
         target.parent.mkdir(parents=True, exist_ok=True)
         conn.call("new_project", path=str(target))
         action = "created"
-    st = wait_until(lambda: (lambda s: s if s[0] and os.path.realpath((s[1] or {}).get("path", "") or "x") == real else None)(conn.state(wait=10.0)), 60)
-    if not st:
+
+    def active_is_target():
+        ok, inf = conn.state(wait=10.0)
+        return (ok, inf) if ok and inf.get("path") and norm(inf["path"]) == real else None
+    if not wait_until(active_is_target, 60):
         raise Refused(f"after {action}, the active project is not {target.name}: stop before any mutation", 6)
     record_own(root, real)
     return {"action": action, "project": real}
 
 
-def quit_premiere(root, conn, rec, is_running=None, send_quit=None):
-    """Quit only when Premiere is provably holding nothing but this production's own projects. Without a working
-    connector the open documents are unknown, so the quit is refused (never inferred). No keystrokes, no signals."""
+def quit_premiere(root, conn, rec, is_running=None):
+    """Quit only when Premiere provably holds nothing but this production's own projects, through the connector's
+    quit_app (ExtendScript app.quit() behind an allow-list of the paths Premiere itself reported). Unknown state,
+    a refusal or a missing quit_app all refuse. No Apple-event fallback, no keystrokes, no signals."""
+    if fake_boundary():
+        raise Refused("test boundary: refusing to quit a real application", 2)
     is_running = is_running or (lambda: bool(running(rec)))
-    send_quit = send_quit or (lambda: subprocess.run(
-        ["osascript", "-e", "with timeout of 20 seconds", "-e", f'tell application "{rec["name"]}" to quit',
-         "-e", "end timeout"], capture_output=True, text=True).returncode == 0)
     if not is_running():
         return {"action": "not-running"}
     try:
-        connected, info = conn.state(wait=3.0)
+        connected, info = conn.state(wait=15.0)
     except pc.ClientError as e:
         raise Refused(f"open documents unknown (connector error: {e}); refusing to quit")
     if not connected:
         raise Refused("open documents unknown (connector not connected); refusing to quit — ask the director")
     mine = own_projects(root)
-    foreign = [p for p in open_paths(info) if p not in mine]
+    reported = reported_paths(info)
+    foreign = [p for p in reported if p not in mine]
     if foreign:
         raise Refused("refusing to quit: unrelated project(s) open: " + ", ".join(Path(p).name for p in foreign))
-    if open_paths(info):
+    if reported:
         conn.call("save_project")
-    try:                                      # supported route: ExtendScript app.quit() behind an allow-list
-        conn.call("quit_app", allowedPaths=sorted(mine))
-    except Exception:                         # older connector (no quit_app) or the expected drop as Premiere exits
-        pass
-    if wait_until(lambda: not is_running(), 45):
-        return {"action": "quit"}
-    if not send_quit() or not wait_until(lambda: not is_running(), 30):
-        raise Refused("Premiere did not quit through its supported quit request; ask the director (no force)", 4)
+    try:
+        r = conn.call("quit_app", allowedPaths=sorted(reported.values()))
+    except pc.ClientError as e:
+        msg = str(e)
+        if "disconnected" not in msg.lower():   # only the expected drop as Premiere exits is tolerated
+            raise Refused(f"quit_app refused or unavailable: {msg[:200]}")
+        r = None
+    if isinstance(r, dict) and r.get("error"):
+        raise Refused(f"quit_app refused: {r['error']}")
+    if not wait_until(lambda: not is_running(), 60):
+        raise Refused("Premiere did not exit after quit_app (a save prompt may be open): ask the director", 4)
     return {"action": "quit"}
 
 
 def agent_install(zxp, kit=Path.home() / "Developer/prmcp-install", ext=CEP_EXT, is_running=None):
     """Install a signed connector bundle that contains the auto-start agent. Premiere must be closed. The current
     install is kept as a dated backup; the signature is verified with the install kit's ZXPSignCmd (offline)."""
+    if fake_boundary():
+        raise Refused("test boundary: refusing to touch the real CEP extensions folder", 2)
     rec = discover().get("premiere")
     is_running = is_running or (lambda: bool(rec and running(rec)))
     if is_running():
@@ -327,6 +379,7 @@ def main(argv=None):
             conn = Connector(a.project)
             if a.cmd in ("ensure", "quit"):
                 lease_gate()
+                claim_premiere(a.project)
             if a.cmd == "status":
                 up = bool(running(rec))
                 connected, info = conn.state(wait=15.0) if up else (False, None)
@@ -341,7 +394,10 @@ def main(argv=None):
         return r.code
     except pc.ClientError as c:
         print(json.dumps({"refused": str(c)}))
-        return c.code
+        return 5 if c.code == 2 else c.code       # a server-side error is a connector failure, not a refusal
+    except (subprocess.CalledProcessError, OSError) as e:
+        print(json.dumps({"refused": f"launch or tool failure: {e}"}))
+        return 5
     print(json.dumps(out, indent=1))
     return 0
 

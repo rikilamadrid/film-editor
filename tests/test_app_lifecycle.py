@@ -22,8 +22,9 @@ REC = {"name": "Adobe Premiere Pro 2026", "app": "/Applications/X.app", "version
 
 
 class FakeConn:
-    def __init__(self, open_paths=(), active=None, connected=True, after=None):
+    def __init__(self, open_paths=(), active=None, connected=True, after=None, on_quit=None, quit_error=None):
         self.open, self.active, self.connected, self.after, self.calls = list(open_paths), active, connected, after, []
+        self.on_quit, self.quit_error = on_quit, quit_error
 
     def _info(self):
         return {"path": self.active, "openProjects": [{"path": p, "name": Path(p).name} for p in self.open]}
@@ -33,6 +34,11 @@ class FakeConn:
 
     def call(self, tool, **args):
         self.calls.append((tool, args))
+        if tool == "quit_app":
+            if self.quit_error:
+                return {"error": self.quit_error}
+            if self.on_quit:
+                self.on_quit()
         if tool in ("open_project", "new_project"):
             p = self.after if self.after is not None else os.path.realpath(args["path"])
             if tool == "new_project":
@@ -40,6 +46,15 @@ class FakeConn:
             self.open.append(p)
             self.active = p
         return {"success": True}
+
+
+class NoBoundary:
+    """Quit tests use a fake connector and an injected process probe; lift the boundary only inside them."""
+    def __enter__(self):
+        self.saved = os.environ.pop("SPLICE87_APP_BOUNDARY", None)
+    def __exit__(self, *a):
+        if self.saved is not None:
+            os.environ["SPLICE87_APP_BOUNDARY"] = self.saved
 
 
 class Lifecycle(unittest.TestCase):
@@ -116,28 +131,61 @@ class Lifecycle(unittest.TestCase):
     def test_quit_refused_with_unrelated_project_open(self):
         al.record_own(self.root, self.target)
         other = "/Users/x/Movies/Home Videos/Personal/Personal.prproj"
-        sent = []
+        Path(self.target).write_text("x")
         c = FakeConn(open_paths=[self.target, other], active=other)
-        with self.assertRaises(al.Refused):
-            al.quit_premiere(self.root, c, REC, is_running=lambda: True, send_quit=lambda: sent.append(1) or True)
-        self.assertEqual(sent, [], "quit must never be sent while an unrelated project is open")
-        self.assertNotIn("save_project", [t for t, _ in c.calls])
+        with NoBoundary(), self.assertRaises(al.Refused):
+            al.quit_premiere(self.root, c, REC, is_running=lambda: True)
+        self.assertEqual(c.calls, [], "nothing (no save, no quit) may be sent while an unrelated project is open")
 
     def test_quit_refused_when_documents_unknown(self):
-        sent = []
-        with self.assertRaises(al.Refused):
-            al.quit_premiere(self.root, FakeConn(connected=False), REC, is_running=lambda: True,
-                             send_quit=lambda: sent.append(1) or True)
-        self.assertEqual(sent, [])
+        c = FakeConn(connected=False)
+        with NoBoundary(), self.assertRaises(al.Refused):
+            al.quit_premiere(self.root, c, REC, is_running=lambda: True)
+        self.assertEqual(c.calls, [])
 
     def test_quit_own_project_saves_then_quits(self):
+        Path(self.target).write_text("x")
         al.record_own(self.root, self.target)
         state = {"up": True}
-        c = FakeConn(open_paths=[self.target], active=self.target)
-        r = al.quit_premiere(self.root, c, REC, is_running=lambda: state["up"],
-                             send_quit=lambda: state.update(up=False) or True)
+        c = FakeConn(open_paths=[self.target], active=self.target, on_quit=lambda: state.update(up=False))
+        with NoBoundary():
+            r = al.quit_premiere(self.root, c, REC, is_running=lambda: state["up"])
         self.assertEqual(r["action"], "quit")
-        self.assertEqual(c.calls[0][0], "save_project")
+        self.assertEqual([t for t, _ in c.calls], ["save_project", "quit_app"])
+        self.assertEqual(c.calls[1][1]["allowedPaths"], [self.target], "allow-list carries Premiere's reported paths")
+
+    def test_quit_app_refusal_is_never_swallowed(self):
+        Path(self.target).write_text("x")
+        al.record_own(self.root, self.target)
+        c = FakeConn(open_paths=[self.target], active=self.target, quit_error="Refusing to quit: unrelated project(s) open: X")
+        with NoBoundary(), self.assertRaises(al.Refused):
+            al.quit_premiere(self.root, c, REC, is_running=lambda: True)
+
+    def test_unreadable_project_state_is_unknown_not_empty(self):
+        with self.assertRaises(al.Refused):
+            al.project_block({"error": "null is not an object (line 9)"})
+        with self.assertRaises(al.Refused):
+            al.project_block(None)
+        self.assertEqual(al.project_block({"noProject": True, "openProjects": []}), {"openProjects": []})
+
+    def test_expect_project_must_be_bare_name(self):
+        for bad in ("../Escape.prproj", "/abs/Film.prproj", "sub/Film.prproj", "Film.txt"):
+            with self.assertRaises(al.Refused):
+                al.resolve_project(self.root, bad)
+
+    def test_ownership_ignores_outside_or_missing(self):
+        outside = self.tmp / "Elsewhere.prproj"; outside.write_text("x")
+        al.own_file(self.root).parent.mkdir(parents=True, exist_ok=True)
+        al.own_file(self.root).write_text(json.dumps({"own": [str(outside), str(self.root / "gone.prproj")]}))
+        self.assertEqual(al.own_projects(self.root), set())
+        with self.assertRaises(al.Refused):
+            al.record_own(self.root, outside)
+
+    def test_boundary_blocks_quit_and_agent_install(self):
+        with self.assertRaises(al.Refused):
+            al.quit_premiere(self.root, FakeConn(), REC, is_running=lambda: True)
+        with self.assertRaises(al.Refused):
+            al.agent_install(self.tmp / "x.zxp")
 
     def test_never_keystrokes_or_signals(self):
         src = (ROOT / "scripts" / "app_lifecycle.py").read_text()
