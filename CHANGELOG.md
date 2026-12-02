@@ -8,6 +8,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+Nothing yet.
+
+## 1.13.0 — 2026-12-02
+
+Media intelligence and final-products archiving. Apple Photos becomes one subsystem (native PhotoKit index, selective iCloud originals, streaming SHA-256 verification, catalogue, triage, transcription), and a finished film is now archived as its final products only.
+
 ### Added
 - `scripts/photos_verify.py` and `scripts/photos_kit.swift`: verify local originals against Apple Photos with PhotoKit. `status` (reads authorization, never prompts), `index` (private, cached metadata index; staleness visible), `match` (strong name+size, weak size-only candidates; no network), `verify` (streams one original at a time into SHA-256, writes no file; resumable results, a free-space floor re-checked before every file, download and Photos-cache estimate up front, errors kept apart from mismatches, `--dry-run`). Verified files carry the `photos-verified` evidence class: another accessible copy on the same account, not an independent backup.
 - `cleanup.py` inventory and plans show how many protected originals are also verified in Apple Photos; `photos_verify.photos_evidence()` exposes that evidence to other tools. Originals stay protected: the evidence never makes them removable.
@@ -16,7 +22,13 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - `photos_kit.swift export`: writes one original (network allowed) to a temporary name, checks its size, makes it read-only and renames it atomically; refuses `.photoslibrary` destinations; the same exit codes as `hash`.
 - `media_catalog.py fetch`: up-front estimate, storage gate, a free-space floor re-checked before every file, progress with ETA, resume (managed copies of the right size are adopted), iCloud failures recorded and retried, never marked missing.
 
+- **Final-products archiving** (`scripts/cleanup.py`, `scripts/lifecycle.py`, `references/cleanup.md`, `references/lifecycle.md`): the default closeout profile is `final-products` (final YouTube and Instagram videos, approved thumbnails and covers, approved extras). `archive-products` writes one folder per film (no `data/` wrapper, identical deliverables stored once, provenance, licences and QA in a hidden `.provenance/` sidecar), copy-first and verified, to the Film Vault or a folder you name. `reclaim` frees the local copies once the archive verifies, so a production reaches Archived without manual removal. `record-copy` records a second independent copy of an original; `migration-proposal` reports (read-only) how an existing envelope would map to the new layout.
+- Editable-source sidecars (`<output>.splice87.json`) let assets made in other applications (After Effects, Photoshop) declare their version, editable sources and inputs; cleanup treats those sources as editable-project material.
+
 ### Changed
+- `closeout` defaults to `final-products`. Removing editable project material (project, auto-saves, graphic sources, build plans) needs a second, separate confirmation (`--remove-editable-project`), and the summary says it ends timeline re-editing. `final-cut`, `full` and `playback` keep working.
+- Originals are removed only when their preservation is verified (a vault envelope copy or a recorded second independent copy, re-hashed at apply); Apple Photos/iCloud verification alone never counts.
+- Lifecycle Local cleanup and Archived accept a verified final-products archive as well as a full envelope.
 - One Apple Photos subsystem: `scripts/photos_lib.py` holds the PhotoKit helper, index, matching and export used by `photos_verify.py`, `photos_import.py` and `media_catalog.py`; Photos discovery reads the shared index (osxphotos becomes optional enrichment) and fetch uses `photos_kit export` instead of osxphotos' export. `photos_verify.py` and `photos_import.py` behave as before.
 - `scripts/swift_tools.py` compiles and caches Swift helpers in the data folder (`photos_kit`, `contact_sheet`); `scripts/whisper_local.py` is the one whisper.cpp model and binary discovery for `song_manifest.py` and `transcribe.py`.
 
