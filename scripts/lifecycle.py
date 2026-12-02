@@ -772,6 +772,15 @@ def transition(prod, to, by, pol, note=None, approved_by=None, deliverables=(), 
     return archive_record(prod, doc, vault_config, inspector)
 
 
+def release_leases_first(prod):
+    """Cleanup order: session leases are released before the project's metadata is removed (session.py)."""
+    import session
+    try:
+        return session.release_before_cleanup(prod)
+    except session.CleanupBlocked as e:
+        raise Refused(f"Archived refused — {e}")
+
+
 def archive_record(prod, doc, vault_config=None, inspector=None):
     """Write the Archived record beside the vault envelope and into the index; then remove the local state file
     and empty folders unless an exception keeps files there."""
@@ -793,6 +802,7 @@ def archive_record(prod, doc, vault_config=None, inspector=None):
     if not Path(prod).is_dir():
         update_index(prod, doc, local_present=False)
         return doc, removed
+    release_leases_first(prod)                 # before any of the project's metadata goes
     sp = state_path(prod)
     if sp.is_file() and not sp.is_symlink():
         sp.unlink()

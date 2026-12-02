@@ -1163,6 +1163,21 @@ def hygiene_candidates(age_days, clone_glob=CHROME_CLONE_GLOB, scratch_glob="/pr
     return out
 
 
+def _release_leases_first(folder):
+    """Release this session's leases on any project inside `folder` before the folder is removed."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import session
+    folder = Path(folder)
+    roots = [folder] + [p.parent for p in folder.rglob(".film-editor") if p.is_dir() and not p.is_symlink()]
+    try:
+        for root in dict.fromkeys(roots):
+            session.release_before_cleanup(root)
+    except session.CleanupBlocked as e:
+        raise StorageRefused(str(e))
+
+
 def archive_dirs(dirs, dest_root, recent_hours=12, open_files=None, hasher=None, now=None, base=None):
     """Archive whole folders (stale agent scratch) to `dest_root` on the vault: refuse a folder with an open file
     or a write in the last `recent_hours`; copy every file, compare SHA-256 per file, stop on a mismatch; remove
@@ -1211,6 +1226,12 @@ def archive_dirs(dirs, dest_root, recent_hours=12, open_files=None, hasher=None,
             t.parent.mkdir(parents=True, exist_ok=True)
             if not os.path.lexists(t):
                 os.symlink(os.readlink(l), t)
+        try:
+            _release_leases_first(d)                          # leases first: `release` needs the folder's metadata
+        except StorageRefused as e:
+            shutil.rmtree(dst, ignore_errors=True)
+            results.append({"dir": str(d), "state": "refused", "why": str(e)})
+            continue
         shutil.rmtree(d)
         rec = {"at": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "op": "archived-dir",
                "src": str(d), "dest": str(dst), "files": n, "bytes": b}

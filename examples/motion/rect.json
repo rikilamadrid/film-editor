@@ -1,0 +1,77 @@
+{
+ "size": [
+  1920,
+  1080
+ ],
+ "fps": 30,
+ "frames": 90,
+ "background": "#ece7da",
+ "layers": [
+  {
+   "id": "sweep",
+   "type": "rect",
+   "rect": [
+    0.28,
+    0.44,
+    0.44,
+    0.12
+   ],
+   "color": "#ffe14d",
+   "radius": 6,
+   "skew": -8,
+   "blend": "multiply",
+   "revealFrom": "left",
+   "animate": {
+    "reveal": [
+     {
+      "f": 8,
+      "v": 0
+     },
+     {
+      "f": 30,
+      "v": 1,
+      "ease": "outCubic"
+     }
+    ]
+   }
+  },
+  {
+   "type": "text",
+   "text": "Highlighted line",
+   "font": "Helvetica Neue",
+   "size": 96,
+   "color": "#23262e",
+   "position": [
+    0.5,
+    0.5
+   ]
+  },
+  {
+   "id": "frame",
+   "type": "rect",
+   "rect": [
+    0.22,
+    0.36,
+    0.56,
+    0.28
+   ],
+   "stroke": "#23262e",
+   "strokeWidth": 3,
+   "radius": 14,
+   "revealFrom": "center",
+   "animate": {
+    "reveal": [
+     {
+      "f": 20,
+      "v": 0
+     },
+     {
+      "f": 44,
+      "v": 1,
+      "ease": "outExpo"
+     }
+    ]
+   }
+  }
+ ]
+}

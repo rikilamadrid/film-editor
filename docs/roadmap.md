@@ -145,3 +145,11 @@ Each needs synthetic-fixture tests before merging.
 3. It gets tests that run on synthetic fixtures, documented installation, dependency detection and a graceful fallback when absent.
 4. It arrives as a pull request that updates the compatibility matrix, the integrations page, this roadmap and the changelog.
 5. It ships in a release whose notes say what was verified and how.
+
+
+## After 1.11 (visual intelligence)
+- Run the demonstration's Premiere build (`native_build.py` from its plan) once the connector panel is open, and upgrade the capability-matrix rows from S to D with that evidence.
+- Rotated maps (journeys that run east–west in vertical), Web Mercator for city-scale maps, and lawful vector data below 1:50m.
+- A "pull-quote" component for documents in vertical (a typed excerpt instead of a page crop).
+- Kit: photo-card frames that differ more across families; the scrim still reads as a soft block on some titles.
+- Creative pulse: an optional scheduled `creative_pulse.py status` reminder (only if the director asks).

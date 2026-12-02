@@ -14,6 +14,7 @@ Native cuts, clip timing, static Motion transforms and volume keyframes remain e
 | Key | Existing evidence |
 |---|---|
 | P | `references/premiere.md`: live Premiere 26.3 validation in a disposable sandbox project, with a recorded validation log. |
+| K | `references/motion-kit.md`: kit tests (strict safe-area in both orientations, cue sheets, alpha hole, native_build package) and a gallery for director review; no production export yet. |
 | G | `references/motion-design.md`: renderer alpha/colour/frame-accuracy tests and imported chapter card; one production's graphics manifest and opening-study exports/readouts. |
 | S | One production's native timeline read-outs, independent review and screening QA: native cuts/framing, gaze/shape associations, mixed aspect ratios and checked H.264 exports. |
 | H | One production's reference read-out, delivery record, corrected SDR reference export and creative review of opening studies: native HLG SDR Conform, not a final grade. |
@@ -65,10 +66,16 @@ Evidence keys describe proof held in that production; they are not required work
 | Cinematic titles; chapter/location labels | D | G: versioned rendered titles composited in landscape and portrait exports, with readable exit checks. |
 | Expressive editorial type; kinetic typography | S | G supports stagger/scale/tracking/reveals; complex kinetic passage and its legibility are not yet proved. |
 | Typewriter animation | D | V: sampled frames of the landscape study show stepped character reveal through the finished title. Timeline readback and local measurements support the timed original typing accents. |
-| Handwritten annotations | S | Supplied handwriting as image can be placed; renderer does not generate authentic handwriting or arbitrary drawn paths. |
+| Handwritten annotations | S | K: the kit draws wobbling pen strokes, arrows, circles, underlines, brackets and boxes with a handwriting-style font (`annotate`, `document`); production proof and the look of the font on real footage pending. Supplied handwriting as image can still be placed. |
 | Text integrated into scene | M | Simple negative-space placement is D via G; tracked depth, perspective and subject occlusion need manual compositing. |
 | Type synchronized with movement/music/sound | S | Frame-accurate G and P volume/markers exist; actual chosen cue/gesture alignment must be reviewed. |
 | Motivated graphical transitions | S | Graphic reveal is D, but a complete scene-to-scene graphic bridge needs its own export proof. |
+| Animated route and journey maps (symbolic or actual routes) | S | K: `route_map` (base, highlight, markers, route, labels; relief graded per family). Production proof pending; routes are symbolic unless the path is given. |
+| Globe-to-region zoom; region and border highlight | S | K: `globe_zoom`, `region_highlight` on Natural Earth. Production proof pending; borders are Natural Earth's. |
+| Map window onto footage (animated transparent hole) | S | K: `map_window` movie with alpha hole, verified by alpha readback at small size; export over real footage pending. |
+| Document focus: zoom to the sentence, highlighter, pen circle | S | K: `document`. Production proof pending. |
+| Photo cards and stacks with settle and slow push | S | K: `photo_card`, `photo_stack` (print, polaroid, taped frames). Production proof pending. |
+| Lower thirds, location cards, date ticker, chapter cards, counters | S | K: `lower_third`, `location`, `date_ticker`, `chapter`, `counter` in six style families. Production proof pending; legibility on real footage needs review. |
 
 ## Colour and sound
 

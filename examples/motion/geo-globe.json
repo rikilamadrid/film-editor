@@ -1,0 +1,164 @@
+{
+ "size": [
+  1920,
+  1080
+ ],
+ "fps": 30,
+ "frames": 90,
+ "background": "#070d14",
+ "layers": [
+  {
+   "id": "globe",
+   "type": "geo",
+   "projection": "ortho",
+   "geojson": "assets/fictional-isles.geojson",
+   "view": [
+    0,
+    5,
+    1
+   ],
+   "sphere": {
+    "fill": "#10283c",
+    "stroke": "#6f9bb8",
+    "width": 2
+   },
+   "graticule": {
+    "step": 15,
+    "color": "#6f9bb844",
+    "width": 1
+   },
+   "fill": "#2d4b3e",
+   "stroke": "#9cc4ac",
+   "highlight": [
+    "Eastmark"
+   ],
+   "highlightColor": "#d9a441",
+   "highlightStroke": "#ffd37a",
+   "highlightWidth": 3,
+   "routes": [
+    {
+     "points": [
+      [
+       -12,
+       22
+      ],
+      [
+       22,
+       10
+      ]
+     ],
+     "color": "#ffd37a",
+     "kind": "actual",
+     "width": 5
+    },
+    {
+     "points": [
+      [
+       22,
+       10
+      ],
+      [
+       -4,
+       -14
+      ]
+     ],
+     "color": "#ffffff",
+     "kind": "symbolic",
+     "width": 4
+    }
+   ],
+   "areaLabels": [
+    {
+     "at": [
+      -12,
+      22
+     ],
+     "text": "NORTHLAND",
+     "f": 10,
+     "size": 26,
+     "tracking": 10,
+     "color": "#dfe9e2"
+    },
+    {
+     "at": [
+      -4,
+      -14
+     ],
+     "text": "SOUTHREACH",
+     "f": 20,
+     "size": 26,
+     "tracking": 10,
+     "color": "#dfe9e2"
+    }
+   ],
+   "markers": [
+    {
+     "at": [
+      22,
+      10
+     ],
+     "label": "Eastmark",
+     "sub": "survey base",
+     "f": 40
+    }
+   ],
+   "color": "#ffffff",
+   "labelSize": 30,
+   "animate": {
+    "cx": [
+     {
+      "f": 0,
+      "v": -25
+     },
+     {
+      "f": 90,
+      "v": 10,
+      "ease": "inOutCubic"
+     }
+    ],
+    "hi": [
+     {
+      "f": 20,
+      "v": 0
+     },
+     {
+      "f": 40,
+      "v": 1
+     }
+    ],
+    "borderDraw": [
+     {
+      "f": 20,
+      "v": 0
+     },
+     {
+      "f": 50,
+      "v": 1,
+      "ease": "outCubic"
+     }
+    ],
+    "draw": [
+     {
+      "f": 10,
+      "v": 0
+     },
+     {
+      "f": 45,
+      "v": 1,
+      "ease": "inOutCubic"
+     }
+    ],
+    "draw2": [
+     {
+      "f": 46,
+      "v": 0
+     },
+     {
+      "f": 80,
+      "v": 1
+     }
+    ]
+   }
+  }
+ ]
+}

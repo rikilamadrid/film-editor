@@ -285,9 +285,16 @@ def authorisation(env):
     return "authorised-unverifiable", e      # recorded without an account id (always the case for Codex)
 
 
-def project_dir(path):
-    """A film project root: an existing folder holding a .prproj or a CLAUDE.md. Never a footage folder."""
+def project_dir(path, strict=True):
+    """A film project root: an existing folder holding a .prproj or a CLAUDE.md. Never a footage folder.
+
+    strict=False is for giving leases up (release, handoff): a cleanup may already have removed the project's
+    markers or the folder itself, and the leases must still be releasable, so the resolved path is returned as is."""
     p = Path(path).resolve()
+    if not strict:
+        if "footage" in p.name.lower():
+            sys.exit(f"not a film project root (a footage folder): {p}")
+        return p
     if not p.is_dir():
         sys.exit(f"not a folder: {p}")
     if "footage" in p.name.lower() or not (list(p.glob("*.prproj")) or (p / "CLAUDE.md").exists()):
@@ -345,6 +352,8 @@ def lease_state(path, env):
 
 
 def log_event(project, event):
+    if not Path(project).is_dir():
+        return                      # a project already cleaned up is never recreated just to log into it
     path = Path(project) / ".film-editor" / "handoffs.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as f:
@@ -902,9 +911,41 @@ def release_one(path, env, project):
     return state
 
 
+class CleanupBlocked(Exception):
+    """A lease of this project is held by another live session: nothing may be cleaned up."""
+
+
+def release_before_cleanup(project, harness=None):
+    """Cleanup order: leases FIRST, metadata after. Every cleanup path (archive, reclaim, lifecycle) calls this
+    before it removes anything of the project: `release` and `check` need the project folder, its markers and
+    `.film-editor/`, so a lease left behind by a cleanup could no longer be released (a machine-wide Premiere
+    lease stuck on a live session). Releases the Premiere lease naming this project and the project lease when
+    this session holds them, removes ones whose holder is gone, and raises CleanupBlocked for one held by another
+    live session. Returns [(name, outcome)]."""
+    project = Path(project).resolve()
+    env = environment(harness)
+    data = Path(os.environ.get("FILM_EDITOR_HOME", HOME / ".film-editor"))      # at call time, not import
+    out = []
+    for name, path in (("premiere lease", data / "premiere-lease.json"), ("project lease", lease_path(project))):
+        lease = load(path)
+        if not lease or (name == "premiere lease" and lease.get("project") != str(project)):
+            continue
+        with locked(path):
+            state, lease = lease_state(path, env)
+            if state == "held":
+                raise CleanupBlocked(f"the {name} of {project} is held by another live session "
+                                     f"({describe(lease.get('holder'))}): nothing of the project is removed")
+            if state in ("mine", "stale"):
+                path.unlink(missing_ok=True)
+                log_event(project, {"event": "release", "lease": path.name, "by": env, "generation": lease.get("generation"),
+                                    "reason": "before cleanup" + (" (holder gone)" if state == "stale" else "")})
+                out.append((name, "released" if state == "mine" else "stale lease removed"))
+    return out
+
+
 def cmd_release(a):
     env = environment(a.harness)
-    project = project_dir(a.project)
+    project = project_dir(a.project, strict=False)
     results = []
     pl = load(PREMIERE_LEASE)
     if pl and pl.get("project") != str(project):
@@ -923,7 +964,7 @@ def cmd_release(a):
 
 def cmd_handoff(a):
     env = environment(a.harness)
-    project = project_dir(a.project)
+    project = project_dir(a.project, strict=False)
     left = [f"{k}: {v}" for k, v in (("continuations", a.continuations), ("agents", a.agents)) if given(v)]
     if left and not a.acknowledge:
         print("BLOCKED: stop these before handing off, or pass --acknowledge to record them as left running:")

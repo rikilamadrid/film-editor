@@ -1235,6 +1235,14 @@ def _reclaim_apply(vault, plan_path, confirm, permanent, trash_dir, op):
         bucket = trash / f'Film Vault reclaim {plan["token"]}'
     results = {'trashed': 0, 'removed': 0, 'skipped': 0, 'already_done': 0}
     removed_bytes = 0
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import session
+    try:                      # cleanup order: leases first; `release` needs the markers this may remove
+        session.release_before_cleanup(source)
+    except session.CleanupBlocked as e:
+        raise VaultError(f'{e}; nothing removed')
     with vault.locked() as root:
         _, config = vault.connected()
         if config.get('vault_id') != plan['vault_id']:

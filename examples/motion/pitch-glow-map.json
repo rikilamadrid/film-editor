@@ -1,0 +1,152 @@
+{
+ "size": [
+  1920,
+  1080
+ ],
+ "fps": 30,
+ "frames": 90,
+ "background": "#0b1118",
+ "layers": [
+  {
+   "type": "geo",
+   "view": [
+    0,
+    5,
+    1.7
+   ],
+   "raster": {
+    "image": "assets/relief.png",
+    "bounds": [
+     -45,
+     -25,
+     45,
+     35
+    ]
+   },
+   "rasterAdjust": {
+    "saturation": 0.15,
+    "contrast": 1.1,
+    "tint": "#9fb4d8"
+   },
+   "geojson": "assets/fictional-isles.geojson",
+   "fill": "#00000000",
+   "stroke": "#ffffff33",
+   "highlight": [
+    "Eastmark"
+   ],
+   "highlightColor": "#ffb347aa",
+   "highlightGlow": {
+    "color": "#ff8a2a",
+    "radius": 26,
+    "intensity": 1.6
+   },
+   "routes": [
+    {
+     "points": [
+      [
+       -12,
+       22
+      ],
+      [
+       22,
+       10
+      ],
+      [
+       -4,
+       -14
+      ]
+     ],
+     "color": "#7ff3ff",
+     "width": 5
+    }
+   ],
+   "routeGlow": {
+    "color": "#18c8ff",
+    "radius": 14,
+    "intensity": 2
+   },
+   "animate": {
+    "hi": [
+     {
+      "f": 10,
+      "v": 0
+     },
+     {
+      "f": 40,
+      "v": 1
+     }
+    ],
+    "draw": [
+     {
+      "f": 20,
+      "v": 0
+     },
+     {
+      "f": 70,
+      "v": 1,
+      "ease": "inOutCubic"
+     }
+    ]
+   }
+  },
+  {
+   "id": "title",
+   "type": "text",
+   "text": "EASTMARK",
+   "font": "Helvetica Neue",
+   "size": 110,
+   "tracking": 14,
+   "color": "#ffffff",
+   "position": [
+    0.5,
+    0.12
+   ],
+   "effects": {
+    "glow": {
+     "color": "#ff8a2a",
+     "radius": 18,
+     "intensity": 1.5,
+     "core": 0.3
+    },
+    "blur": 0
+   },
+   "z": 0,
+   "animate": {
+    "blur": [
+     {
+      "f": 0,
+      "v": 14
+     },
+     {
+      "f": 18,
+      "v": 0,
+      "ease": "outCubic"
+     }
+    ]
+   }
+  }
+ ],
+ "pitch": {
+  "deg": 0,
+  "animate": [
+   {
+    "f": 0,
+    "v": 0
+   },
+   {
+    "f": 60,
+    "v": 48,
+    "ease": "inOutCubic"
+   }
+  ],
+  "tiltShift": {
+   "focus": 0.6,
+   "width": 0.22,
+   "maxBlur": 10
+  },
+  "haze": {
+   "color": "#8fa4c0",
+   "amount": 0.45
+  }
+ }
+}

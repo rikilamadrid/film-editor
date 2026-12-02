@@ -1,0 +1,102 @@
+{
+ "size": [
+  1920,
+  1080
+ ],
+ "fps": 30,
+ "frames": 90,
+ "background": "#14171c",
+ "layers": [
+  {
+   "id": "lede",
+   "type": "text",
+   "lines": [
+    "The border was drawn",
+    "in a single afternoon"
+   ],
+   "font": "Georgia",
+   "size": 84,
+   "leading": 1.25,
+   "align": "left",
+   "position": [
+    0.12,
+    0.45
+   ],
+   "maxWidth": 0.76,
+   "color": "#f4f1ea",
+   "box": {
+    "color": "#1c6b5a",
+    "padding": [
+     28,
+     16
+    ],
+    "radius": 10
+   },
+   "staggerBy": "word",
+   "stagger": 4,
+   "animate": {
+    "boxReveal": [
+     {
+      "f": 0,
+      "v": 0
+     },
+     {
+      "f": 16,
+      "v": 1,
+      "ease": "outCubic"
+     }
+    ],
+    "opacity": [
+     {
+      "f": 10,
+      "v": 0
+     },
+     {
+      "f": 18,
+      "v": 1
+     }
+    ],
+    "y": [
+     {
+      "f": 10,
+      "v": 30
+     },
+     {
+      "f": 26,
+      "v": 0,
+      "ease": "outCubic"
+     }
+    ]
+   }
+  },
+  {
+   "id": "typed",
+   "type": "text",
+   "text": "1884: the survey begins",
+   "font": "Menlo",
+   "size": 48,
+   "align": "left",
+   "position": [
+    0.12,
+    0.72
+   ],
+   "color": "#9fe3c8",
+   "case": "upper",
+   "tracking": 3,
+   "cursor": "_",
+   "cursorBlink": 8,
+   "animate": {
+    "chars": [
+     {
+      "f": 30,
+      "v": 0
+     },
+     {
+      "f": 80,
+      "v": 23
+     }
+    ]
+   }
+  }
+ ]
+}

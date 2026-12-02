@@ -1,0 +1,52 @@
+{
+ "size": [
+  1920,
+  1080
+ ],
+ "fps": 30,
+ "frames": 90,
+ "background": "#14171c",
+ "layers": [
+  {
+   "type": "text",
+   "text": "This one",
+   "font": "Helvetica Neue",
+   "size": 130,
+   "color": "#ffffff",
+   "position": [
+    0.5,
+    0.5
+   ]
+  },
+  {
+   "id": "loop",
+   "type": "ellipse",
+   "rect": [
+    0.3,
+    0.36,
+    0.4,
+    0.28
+   ],
+   "stroke": "#ff5a4a",
+   "width": 8,
+   "startAngle": -40,
+   "overshoot": 0.12,
+   "drift": 0.05,
+   "wobble": 2.5,
+   "boil": 4,
+   "animate": {
+    "draw": [
+     {
+      "f": 10,
+      "v": 0
+     },
+     {
+      "f": 40,
+      "v": 1,
+      "ease": "outCubic"
+     }
+    ]
+   }
+  }
+ ]
+}
