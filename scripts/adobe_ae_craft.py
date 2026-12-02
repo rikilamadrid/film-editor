@@ -288,9 +288,13 @@ def verify_craft(evidence, config):
         raise ValueError('native readback lacks designed-recipe facts')
     recipe = config['recipe']
     if recipe == 'lower_third_reveal':
+        if bool(config.get('plate')) != (craft.get('plate') is True):
+            raise ValueError('legibility plate readback does not match the request')
         if craft.get('title_mask_keys') != 4 or craft.get('context_mask_keys') != 4 or craft.get('masked_layers') != 2:
             raise ValueError('mask reveal not present on title and context')
     elif recipe == 'type_stagger':
+        if craft.get('hero_word') != config['title'].split()[-1]:
+            raise ValueError('accent word readback does not match the title')
         for part in ('title', 'emphasis'):
             fact = craft.get(part)
             if not isinstance(fact, dict) or fact.get('animators') != 1 or fact.get('offset_keys') != 2:

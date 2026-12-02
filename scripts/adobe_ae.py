@@ -71,6 +71,8 @@ def validate(recipe, content=None, style=None):
         if not isinstance(result[key], str) or not re.fullmatch(r'#[0-9a-fA-F]{6}', result[key]):
             raise ValueError(key + ' must be #RRGGBB')
         result[key] = [int(result[key][i:i+2], 16) / 255 for i in (1, 3, 5)]
+    if recipe in craft.CRAFT and result['title'] != ' '.join(result['title'].split()):
+        raise ValueError('title must use single spaces and no leading or trailing space')
     result['font'] = string(style.get('font', craft.DISPLAY_FONT if recipe in craft.CRAFT else 'ArialMT'), 'font', 100)
     if recipe in craft.CRAFT:
         result['font_text'] = string(style.get('font_text', craft.TEXT_FONT), 'font_text', 100)
@@ -363,7 +365,11 @@ def run_package(package):
             'script_sha256': hashlib.sha256(expected).hexdigest(),
             'config': config, 'evidence': verified})
 
-    result = run_script('after-effects', out / 'build.jsx', out, verify=readback)
+    def pre_dispatch():
+        if (out / 'build.jsx').is_symlink() or (out / 'build.jsx').read_bytes() != expected:
+            raise AdobeError('Generated script changed after validation; refused before dispatch')
+
+    result = run_script('after-effects', out / 'build.jsx', out, verify=readback, pre_dispatch=pre_dispatch)
     return {'status': 'native-created', 'rendered': False, 'evidence': verified, 'transport': result}
 
 

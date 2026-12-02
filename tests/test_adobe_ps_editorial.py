@@ -58,3 +58,16 @@ class EditorialCoverTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ReviewRegressionTests(unittest.TestCase):
+    def test_resize_is_code_not_comment(self):
+        lines = [ln for ln in open(ed.__file__).read().splitlines() if 'photo.resize(' in ln]
+        self.assertTrue(lines)
+        for ln in lines:
+            self.assertEqual(ln.split('photo.resize(')[0].count('//'), 0, 'resize must not sit behind a // comment')
+
+    def test_title_whitespace_rejected(self):
+        import adobe_ae
+        with self.assertRaises(ValueError):
+            adobe_ae.validate('type_stagger', {'title': 'CUT FROM '})

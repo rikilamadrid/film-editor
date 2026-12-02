@@ -140,7 +140,7 @@ class AfterEffectsPackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             out = ae.build('kinetic_type', Path(d) / 'asset')
             config = ae.validate('kinetic_type')
-            def run(app, script, package, verify):
+            def run(app, script, package, verify, **kwargs):
                 self.native_fixture(out, config)
                 verify()
                 return 'returned'

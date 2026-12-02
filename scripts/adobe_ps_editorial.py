@@ -38,6 +38,8 @@ def validate(content):
         value = spec[key]
         if not isinstance(value, str) or len(value) > limit or any(ord(c) < 32 for c in value) or (key != 'credit' and not value.strip()):
             raise ValueError(key + ' must be bounded text without control characters')
+    if spec['title'] != ' '.join(spec['title'].split()):
+        raise ValueError('title must use single spaces and no leading or trailing space')
     if not 2 <= len(spec['title'].split()) <= 5:
         raise ValueError('title needs 2-5 words: the last one becomes the accent word')
     for key, low, high in (('wash_opacity', 0, 100), ('focus_x', 0, 1), ('focus_y', 0, 1)):
@@ -46,6 +48,16 @@ def validate(content):
     if not re.fullmatch(r'v\d{2,4}', spec['version']):
         raise ValueError('version must be explicit, e.g. v01')
     return spec
+
+
+def window(spec):
+    """Top-left of the photograph window; the photograph must cover from here to the far corner."""
+    w, h = spec['width'], spec['height']
+    if h > w * 1.1:
+        return 0, h * .46
+    if abs(h - w) < 2:
+        return 0, h * .38
+    return w * .42, 0
 
 
 def generate(spec, out, copied):
@@ -82,7 +94,8 @@ try {
  var photo=doc.activeLayer;photo.name='02 / Photograph (editable, masked)';
  var b=photo.bounds,iw=b[2].as('px')-b[0].as('px'),ih=b[3].as('px')-b[1].as('px');
  if(iw<=0||ih<=0)throw Error('Photograph has empty visible bounds');
- var s=Math.max(pw/iw,ph/ih)*106;  // 6% overscan crops the scan's paper borderphoto.resize(s,s,AnchorPosition.TOPLEFT);b=photo.bounds;
+ var s=Math.max(pw/iw,ph/ih)*114; // percent: 14% overscan crops the scan's paper border
+ photo.resize(s,s,AnchorPosition.TOPLEFT);b=photo.bounds;
  var fw=b[2].as('px')-b[0].as('px'),fh=b[3].as('px')-b[1].as('px');
  photo.translate(UnitValue(px-b[0].as('px')-(fw-pw)*C.focus_x,'px'),UnitValue(py-b[1].as('px')-(fh-ph)*C.focus_y,'px'));
  stage='photograph mask';
@@ -114,17 +127,18 @@ try {
  doc.close(SaveOptions.DONOTSAVECHANGES);doc=null;
  stage='reopen PSD';doc=app.open(psd);
  if(doc.layers.length!==count||doc.width.as('px')!==W||doc.height.as('px')!==H)throw Error('PSD reopen mismatch');
- var hasMask=false,clipped=false,textLayers=0,blend='';
+ var hasMask=false,clipped=false,textLayers=0,blend='',pb=null;
  for(var i=0;i<doc.layers.length;i++){var ly=doc.layers[i];
   if(ly.kind===LayerKind.TEXT)textLayers++;
   if(ly.name.indexOf('02 /')===0){doc.activeLayer=ly;var ref=new ActionReference();
    ref.putProperty(charIDToTypeID('Prpr'),stringIDToTypeID('hasUserMask'));
    ref.putEnumerated(charIDToTypeID('Lyr '),charIDToTypeID('Ordn'),charIDToTypeID('Trgt'));
-   hasMask=executeActionGet(ref).getBoolean(stringIDToTypeID('hasUserMask'));}
+   hasMask=executeActionGet(ref).getBoolean(stringIDToTypeID('hasUserMask'));
+   var q=ly.bounds;pb=[q[0].as('px'),q[1].as('px'),q[2].as('px'),q[3].as('px')];}
   if(ly.name.indexOf('03 /')===0){clipped=ly.grouped===true;blend=String(ly.blendMode);}}
  if(!hasMask||!clipped)throw Error('Saved mask or clipped wash missing after reopen');
  stage='write report';report.encoding='UTF8';if(!report.open('w'))throw Error('Cannot write report');
- report.write('{"status":"saved","layers":'+count+',"text_layers":'+textLayers+',"width":'+W+',"height":'+H+',"photo_mask":'+hasMask+',"wash_clipped":'+clipped+',"wash_blend":"'+blend+'","reopened":true}');report.close();
+ report.write('{"status":"saved","layers":'+count+',"text_layers":'+textLayers+',"width":'+W+',"height":'+H+',"photo_mask":'+hasMask+',"wash_clipped":'+clipped+',"wash_blend":"'+blend+'","photo_bounds":['+pb.join(",")+'],"reopened":true}');report.close();
  doc.close(SaveOptions.DONOTSAVECHANGES);doc=null;
 } catch(error){
  try{var failure=new File(C.out+'/editorial-error.txt');if(!failure.exists && failure.open('w')){
@@ -193,6 +207,11 @@ def verify(out, project):
             or report.get('wash_clipped') is not True or report.get('text_layers') != expected_text
             or (report.get('width'), report.get('height')) != (w, h) or report.get('layers') != expected_text + 5):  # + transparent base layer
         raise ValueError('Photoshop report does not match the editorial recipe: ' + json.dumps(report))
+    px, py = window(p['content'])
+    bounds = report.get('photo_bounds')
+    if (not isinstance(bounds, list) or len(bounds) != 4 or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in bounds)
+            or bounds[0] > px + 1 or bounds[1] > py + 1 or bounds[2] < w - 1 or bounds[3] < h - 1):
+        raise ValueError('photograph does not cover its window (not scaled to fit): ' + str(bounds))
     with (out / 'cover.psd').open('rb') as f:
         head = f.read(26)
     if len(head) != 26 or head[:6] != b'8BPS\0\1' or struct.unpack('>II', head[14:22]) != (h, w):
@@ -204,6 +223,9 @@ def verify(out, project):
                'inputs': [p['input'], cover.relative(out / p['copy'], project)],
                'outputs': [cover.relative(out / 'cover.png', project)], 'generator': 'adobe_ps_editorial.py ' + VERSION,
                'verification': 'app PSD reopen with layer-mask, clipped wash and text-layer readback; header checks'}
+    for name in ('cover.png.splice87.json', 'native-verification.json'):
+        if (out / name).is_symlink():
+            raise ValueError(name + ' must not be a symlink')
     (out / 'cover.png.splice87.json').write_text(json.dumps(sidecar, indent=2) + '\n')
     (out / 'native-verification.json').write_text(json.dumps({'schema': 1, 'app': 'photoshop', 'status': 'native-verified',
         'psd_sha256': digest(out / 'cover.psd'), 'script_sha256': p['script_sha256'], 'report': report}, indent=2) + '\n')
@@ -214,6 +236,7 @@ def run(out, project):
     from adobe_common import run_script
     out, project = Path(out).resolve(), Path(project).resolve()
     p = load(out, project)
+    cover.relative(project / p['input'], project)  # the recorded original must stay inside the root
     if digest(project / p['input']) != p['input_sha256']:
         raise ValueError('original input changed since preparation')
     results = []

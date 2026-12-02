@@ -30,12 +30,14 @@ def frames(movie, config, indices):
     return w, h, {i: data[k * size:(k + 1) * size] for k, i in enumerate(ordered)}
 
 
-def alpha_extent(frame, w, h, y0, y1, threshold=96):
+def alpha_extent(frame, w, h, y0, y1, threshold=96, colour=None, tol=48):
+    """Left and right visible extent in rows y0..y1; with a colour, only pixels near it count (ignores a plate)."""
     left, right = None, None
     for y in range(max(0, y0), min(h, y1)):
         row = frame[y * w * 4:(y + 1) * w * 4]
         for x in range(w):
-            if row[x * 4 + 3] > threshold:
+            o = x * 4
+            if row[o + 3] > threshold and (colour is None or all(abs(row[o + k] - colour[k]) <= tol for k in range(3))):
                 left = x if left is None else min(left, x)
                 right = x if right is None else max(right, x)
     return None if left is None else (left, right)
@@ -47,11 +49,12 @@ def lower_third(movie, config):
     scale = SCALE_W / config['width']
     band = (int((layout['title_base'] - layout['title_size'] * 1.05) * scale), int((layout['title_base'] + layout['title_size'] * .3) * scale))
     t = layout['t']
-    marks = [t['title_in'][0], (t['title_in'][0] + t['title_in'][1]) / 2, t['title_in'][1], t['exit'][0] - .1,
-             (t['exit'][0] + t['exit'][1]) / 2, t['exit'][1] - .02]
+    marks = [t['title_in'][0], t['title_in'][0] + (t['title_in'][1] - t['title_in'][0]) * .55, t['title_in'][1] + .05, t['exit'][0] - .1,
+             t['exit'][0] + (t['exit'][1] - t['exit'][0]) * .4, t['exit'][1] - .02]
     idx = [round(m * fps) for m in marks]
     w, h, fr = frames(movie, config, idx)
-    extents = [alpha_extent(fr[i], w, h, *band) for i in idx]
+    ink = tuple(round(v * 255) for v in config['foreground'])  # count text pixels only, never the plate
+    extents = [alpha_extent(fr[i], w, h, band[0], band[1], 24, ink, 90) for i in idx]
     widths = [0 if e is None else e[1] - e[0] for e in extents]
     lefts = [None if e is None else e[0] for e in extents]
     ok = (widths[1] > widths[0] + 2 and widths[2] >= widths[1] and widths[3] >= widths[2] - 2
@@ -124,21 +127,22 @@ def type_stagger(movie, config):
     layout = adobe_ae.craft.layout(config)
     fps, scale = config['fps'], SCALE_W / config['width']
     t = layout['t']
-    start, end = t['lead_in'][0], t['hero_in'][1]
-    idx = [round((start + (end - start) * k / 7) * fps) for k in range(8)]
+    start, end = t['lead_in'][0], t['lead_in'][1] + .15
+    idx = [round((start + (end - start) * k / 9) * fps) for k in range(10)]
     w, h, fr = frames(movie, config, idx)
-    y0, y1 = int(layout['lead_base'] * .6 * scale), int((layout['hero_base'] + layout['hero_size'] * .3) * scale)
-    ink = []
-    for i in idx:
-        frame, n = fr[i], 0
-        for y in range(y0, y1):
-            row = frame[y * w * 4:(y + 1) * w * 4]
-            n += sum(1 for x in range(w) if row[x * 4 + 3] > 128)
-        ink.append(n)
-    rises = sum(1 for p, q in zip(ink, ink[1:]) if q > p)
-    ok = rises >= 3 and ink[-1] > ink[0] * 3 and ink[2] < ink[-1] * .9
-    return {'check': 'words arrive progressively (staggered), not all at once', 'frames': idx,
-            'ink_pixels_at_320': ink, 'passed': bool(ok)}
+    y0, y1 = int((layout['lead_base'] - layout['lead_size'] * 1.0) * scale), int((layout['lead_base'] + layout['lead_size'] * .3) * scale)
+    ink = tuple(round(v * 255) for v in config['foreground'])
+    extents = [alpha_extent(fr[i], w, h, y0, y1, 128, ink, 70) for i in idx]
+    seen = [e for e in extents if e]
+    rights = [e[1] for e in seen]
+    lefts = [e[0] for e in seen]
+    steps = sum(1 for p, q in zip(rights, rights[1:]) if q > p + 3)
+    words = len(config['title'].split()) - 1
+    ok = (len(seen) >= 3 and steps >= min(2, max(1, words - 1)) and max(lefts) - min(lefts) <= 4
+          and rights[-1] > rights[0] * 1.5)
+    return {'check': 'lead words arrive one after another: right edge advances in steps, left edge fixed', 'frames': idx,
+            'right_edge_px_at_320': [None if e is None else e[1] for e in extents],
+            'left_edge_px_at_320': [None if e is None else e[0] for e in extents], 'steps': steps, 'passed': bool(ok)}
 
 
 CHECKS = {'lower_third_reveal': lower_third, 'parallax_depth': parallax, 'type_stagger': type_stagger}
@@ -154,6 +158,13 @@ def run(package):
     movie = out / 'composition.mov'
     if render.get('state') != 'rendered-and-decoded' or movie.is_symlink() or not movie.is_file():
         raise AdobeError('Render evidence missing; render natively first')
+    import hashlib
+    actual = hashlib.sha256(movie.read_bytes()).hexdigest()
+    if actual != render.get('output_sha256'):
+        raise AdobeError('The movie differs from the rendered and decoded one; render again')
+    previous = out / 'content-qa.json'
+    if previous.is_symlink() or (previous.exists() and json.loads(previous.read_text()).get('output_sha256') != actual):
+        raise AdobeError('content-qa.json belongs to a different render; use a fresh package')
     result = CHECKS[config['recipe']](movie, config)
     result.update({'schema': 1, 'recipe': config['recipe'], 'output_sha256': render['output_sha256'],
                    'scope': 'measurements of decoded frames at 320 px wide; creative judgement is separate'})
