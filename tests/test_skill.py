@@ -590,6 +590,9 @@ def publication_no_secrets_private_paths_or_media():
         if p.suffix.lower() in MEDIA:
             if rel.parts[:2] == ("docs", "branding") and p.suffix.lower() in {".png", ".jpg", ".jpeg"}:
                 continue                               # original brand artwork, made for this repository
+            if (rel.parts[:3] == ("assets", "adobe", "previews") and p.suffix.lower() in {".png", ".jpg", ".jpeg"}
+                    and p.stat().st_size <= 300 * 1024):
+                continue                               # C1 registry stills: synthetic or public-domain, at most 300 KB
             found.append(f"{rel}: media or project file")
             continue
         if rel.parts[:3] == ("docs", "branding", "fonts") and p.suffix.lower() in {".ttf", ".otf", ".woff2"}:
