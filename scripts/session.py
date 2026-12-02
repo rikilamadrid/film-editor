@@ -1369,6 +1369,9 @@ def lifecycle_ensure(project, expect):
     refusing whenever another project is open or another harness holds Premiere (app_lifecycle.py)."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import app_lifecycle as al
+    if al.fake_boundary():
+        print("lifecycle   : skipped (test boundary: no real application is launched)")
+        return 0
     rec = al.discover().get("premiere")
     if not rec:
         print("lifecycle   : Premiere Pro is not installed")

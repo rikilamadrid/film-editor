@@ -11,6 +11,7 @@ Regressions encoded here:
   never send keystrokes or signals to applications.
 """
 import json, os, re, sys, tempfile, unittest
+os.environ.setdefault("SPLICE87_APP_BOUNDARY", "fake")   # unit tests never launch or drive real apps
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -151,6 +152,21 @@ class Lifecycle(unittest.TestCase):
             al.lease_gate(lambda: ("held", {"holder": {"pid": 42, "harness": "codex"}}))
         for ok in ("free", "mine", "stale"):
             self.assertEqual(al.lease_gate(lambda ok=ok: (ok, None)), ok)
+
+    # --- test boundary (2026-12-02: the suite launched the real Premiere) -----------------------------------
+    def test_boundary_refuses_real_launch(self):
+        self.assertTrue(al.fake_boundary())
+        with self.assertRaises(al.Refused):
+            al.launch(REC)
+
+    def test_fake_connector_server_is_a_boundary(self):
+        saved = os.environ.pop("SPLICE87_APP_BOUNDARY")
+        try:
+            os.environ["FILM_EDITOR_CONNECTOR_SERVER"] = "/x/tests/fake_premiere_mcp.py"
+            self.assertTrue(al.fake_boundary())
+        finally:
+            os.environ["SPLICE87_APP_BOUNDARY"] = saved
+            os.environ.pop("FILM_EDITOR_CONNECTOR_SERVER", None)
 
     # --- discovery --------------------------------------------------------------------------------------------
     def test_discover_newest_and_skips_render_engine(self):

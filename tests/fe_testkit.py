@@ -15,6 +15,7 @@ Not a test module (the name does not match test*.py). Each test file must pass b
 import os
 import tempfile
 import unittest
+os.environ.setdefault("SPLICE87_APP_BOUNDARY", "fake")   # unit tests never launch or drive real apps
 
 UNSET = object()
 
