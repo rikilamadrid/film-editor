@@ -24,3 +24,13 @@ Owner: Phase 3 engineering harness. Primary harness owns integration, releases, 
 ## Independent review
 
 Specialists independently reviewed other workstreams. Fixed findings: regenerate trusted AE script before execution, bound all route label timing, validate full PS package before app call, execute native verification inside lease, invalidate missing/changed delivery outputs, bind AEP bytes before render and force output path, estimate render storage conservatively on target and internal scratch. Final test/PR results are recorded in the PR and private handoff; do not infer them from this list.
+
+## Status update (recovered evidence, 2026-12-02)
+
+Native evidence recovered from the Codex session (private fixtures; no personal media):
+- **After Effects 27.0x78**: kinetic type, lower third, symbolic route and parallax recipes each saved as `.aep`, rendered by `aerender` to 640x360@24, 72 frames, qtrle with alpha, decoded and hashed (`render-evidence.json`, `native-verification.json`). Original native-readback error on the lower third (premature file check) is preserved; the project and queue were then observed correct. **Reopen/close of the saved `.aep` is not evidenced in the fixtures.**
+- **Photoshop 28.0**: editorial cover (7 layers) and masked collage (6 layers, layer mask) saved as `.psd` and exported to PNG with C2 sidecars. The collage input is a generated stand-in, not a photograph.
+- **Creative quality**: pipelines work; output is competent template level. Lower third and parallax read as plain animated titles (no visible mask reveal or camera depth). Needs a creative pass before they are described as such.
+- **Not done**: Media Encoder native validation, Premiere/Venice round trip, Dynamic Link (Premiere 26 vs AE/AME 27).
+- **Tests**: 89 Adobe tests pass. The branch is pushed as `feat/adobe-core`.
+- Local showcase (outside the repo): `~/.splice87/adobe-showcase/index.html`. Private checkpoints: `~/.splice87/recovery/`.
