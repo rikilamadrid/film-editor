@@ -431,6 +431,8 @@ def publication_no_secrets_private_paths_or_media():
                 continue                               # original brand artwork, made for this repository
             found.append(f"{rel}: media or project file")
             continue
+        if rel.parts[:3] == ("docs", "branding", "fonts") and p.suffix.lower() in {".ttf", ".otf", ".woff2"}:
+            continue                                   # SIL OFL brand typefaces, licence kept alongside
         try:
             text = p.read_text()
         except (UnicodeDecodeError, OSError):

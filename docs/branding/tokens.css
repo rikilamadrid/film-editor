@@ -1,0 +1,62 @@
+/* SPLICE 87 design tokens. Shared by the brand showcase and the future SPLICE 87 Studio catalogue. */
+@font-face { font-family: "Barlow Condensed"; font-weight: 700; src: url("fonts/barlow/BarlowCondensed-Bold.ttf") format("truetype"); font-display: swap; }
+@font-face { font-family: "Barlow Condensed"; font-weight: 600; src: url("fonts/barlow/BarlowCondensed-SemiBold.ttf") format("truetype"); font-display: swap; }
+@font-face { font-family: "Barlow"; font-weight: 400; src: url("fonts/barlow/Barlow-Regular.ttf") format("truetype"); font-display: swap; }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 400; src: url("fonts/ibm-plex-mono/IBMPlexMono-Regular.ttf") format("truetype"); font-display: swap; }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 500; src: url("fonts/ibm-plex-mono/IBMPlexMono-Medium.ttf") format("truetype"); font-display: swap; }
+
+:root {
+  /* palette */
+  --s87-darkroom: #15130F;
+  --s87-film-base: #24211C;
+  --s87-archive-paper: #F1ECE1;
+  --s87-paper-shade: #E4DDCF;
+  --s87-safelight: #BD3D27;
+  --s87-safelight-lit: #E0654A;
+  --s87-graphite: #6E695F;
+  --s87-edge-print: #8F897D;
+  --s87-cyan-leader: #2F6A6C;
+  --s87-cyan-leader-lit: #4B8A8C;
+  --s87-splice-tape: #D9A441;
+
+  /* type */
+  --s87-font-display: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --s87-font-text: "Barlow", "Helvetica Neue", Arial, sans-serif;
+  --s87-font-mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  --s87-track-display: 0.035em;
+  --s87-track-label: 0.08em;
+  --s87-radius: 3px;
+  --s87-space: 8px;
+
+  /* semantic, light theme */
+  --s87-bg: var(--s87-archive-paper);
+  --s87-surface: var(--s87-paper-shade);
+  --s87-text: var(--s87-darkroom);
+  --s87-text-muted: var(--s87-graphite);
+  --s87-accent: var(--s87-safelight);
+  --s87-accent-text: var(--s87-safelight);
+  --s87-on-accent: var(--s87-archive-paper);
+  --s87-secondary: var(--s87-cyan-leader);
+  --s87-rule: var(--s87-edge-print);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --s87-bg: var(--s87-darkroom);
+    --s87-surface: var(--s87-film-base);
+    --s87-text: var(--s87-archive-paper);
+    --s87-text-muted: var(--s87-edge-print);
+    --s87-accent-text: var(--s87-safelight-lit);
+    --s87-secondary: var(--s87-cyan-leader-lit);
+    --s87-rule: var(--s87-graphite);
+  }
+}
+:root[data-theme="dark"] {
+  --s87-bg: var(--s87-darkroom);
+  --s87-surface: var(--s87-film-base);
+  --s87-text: var(--s87-archive-paper);
+  --s87-text-muted: var(--s87-edge-print);
+  --s87-accent-text: var(--s87-safelight-lit);
+  --s87-secondary: var(--s87-cyan-leader-lit);
+  --s87-rule: var(--s87-graphite);
+}
