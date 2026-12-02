@@ -362,7 +362,7 @@ def main(argv=None):
     p.add_argument("items", nargs="*", help="for call: TOOL ['{json args}'] ...")
     p.add_argument("--project", help="project root; its .claude/settings.json deny rules are added")
     p.add_argument("--timeout", type=float, help="seconds per call (default 90, env FILM_EDITOR_PRC_TIMEOUT)")
-    p.add_argument("--wait", type=float, default=15.0, help="seconds to wait for the Premiere panel (probe, call)")
+    p.add_argument("--wait", type=float, default=45.0, help="seconds to wait for the connector (probe, call); the auto-start agent reconnects to each new server within a few seconds")
     p.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
     out = []

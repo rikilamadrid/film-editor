@@ -1364,6 +1364,28 @@ def exclusive_premiere(env, project):
     return problems
 
 
+def lifecycle_ensure(project, expect):
+    """Launch Premiere if needed, connect (auto-start agent), and open or create the production's own project —
+    refusing whenever another project is open or another harness holds Premiere (app_lifecycle.py)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import app_lifecycle as al
+    rec = al.discover().get("premiere")
+    if not rec:
+        print("lifecycle   : Premiere Pro is not installed")
+        return 5
+    try:
+        al.lease_gate()
+        r = al.ensure_project(project, expect, al.Connector(str(project)), rec)
+    except al.Refused as e:
+        print(f"BLOCKED: {e}")
+        return e.code
+    except Exception as e:                      # connector configuration and transport errors
+        print(f"BLOCKED: lifecycle error: {e}")
+        return getattr(e, "code", 5)
+    print(f"lifecycle   : {r['action']} — {r['project']}")
+    return 0
+
+
 def cmd_startup(a):
     """The mandatory production start of the single Premiere operator. Three checks, in order, each stopping
     the start: (1) the connector answers live and get_status reports the panel connected and names the active
@@ -1371,6 +1393,12 @@ def cmd_startup(a):
     server; (3) this session takes the exclusive Premiere lease (`claim --premiere`) and is verified to hold it
     alone. Nothing in Premiere is mutated."""
     project = project_dir(a.project)
+    if a.expect_project and not getattr(a, "no_lifecycle", False):
+        print("-- 0. application lifecycle (app_lifecycle.py ensure)")
+        rc = lifecycle_ensure(project, a.expect_project)
+        if rc:
+            print("startup     : NOT READY — the lifecycle step refused (reason above); no Premiere work")
+            return rc
     print("-- 1-2. connector live, active project, deny list")
     rc, report = preflight(a, project)
     if rc:
@@ -1378,8 +1406,8 @@ def cmd_startup(a):
         return rc
     name = report.get("project")
     if not name:
-        print("BLOCKED: get_status names no active project. Ask the director to open the production's project; "
-              "never open or switch projects yourself.")
+        print("BLOCKED: get_status names no active project. Run startup with --expect-project so the lifecycle "
+              "step opens or creates the production's own project; never switch away from another project.")
         print("startup     : NOT READY")
         return 2
     if a.expect_project and name != a.expect_project:
@@ -1471,6 +1499,7 @@ def main():
     s.add_argument("--wait", type=float, default=15.0, help="seconds to wait for the Premiere panel to connect")
     s.add_argument("--timeout", type=float, help="seconds per connector call (default 90)")
     s.add_argument("--note", default="", help="recorded with the lease claim")
+    s.add_argument("--no-lifecycle", action="store_true", help="skip the automatic launch/connect/open-or-create step")
     s = sub.add_parser("authorise")
     s.add_argument("--label", required=True)
     s.add_argument("--basis", required=True, help="what the director said, quoted, and when")
