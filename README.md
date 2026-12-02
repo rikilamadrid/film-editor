@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/branding/mark.svg" width="72" height="72" alt="Film Editor mark: clips on a timeline with a playhead">
+  <img src="docs/branding/symbol.svg" width="72" height="72" alt="SPLICE 87 symbol: a spliced film fragment numbered 87">
 </p>
 
 <h1 align="center">Film Editor</h1>
