@@ -72,6 +72,8 @@ jobs:
         run: python3 splice87/tests/test_cleanup.py
       - name: SPLICE 87 Studio generator (no render on Linux)
         run: python3 splice87/tests/test_studio.py
+      - name: Release gate logic
+        run: python3 splice87/tests/test_release_gate.py
       - name: Whole suite in one process (test isolation)
         run: python3 -m unittest discover -s splice87/tests
       - name: Shell syntax
