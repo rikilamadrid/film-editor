@@ -7,9 +7,14 @@ walk) and session.py (leases). See references/cleanup.md.
 
   cleanup.py inventory       --project ROOT [--json]                 read-only: what takes up space (alias: space)
   cleanup.py approve-version --project ROOT --version v04 [--keep v02 ...] [--film TEXT] [--by WHO]
-  cleanup.py closeout        --project ROOT [--profile final-cut|full|playback] [--version v04] [--keep v02 ...]
+  cleanup.py closeout        --project ROOT [--profile final-products|final-cut|full|playback] [--version v04] ...
+                             (default final-products: keep final films, covers, extras, provenance)
   cleanup.py apply           --project ROOT --plan ID --confirm TOKEN [--exclude PATH ...] [--quarantine DIR]
-                             [--remove-editable-project]             (playback only: the second confirmation)
+                             [--remove-editable-project]   (the second confirmation when the plan removes editable
+                                                            project material: final-products, playback)
+  cleanup.py archive-products --project ROOT (--to DIR | --vault) [--collection C] [--film F] [--extra REL] [--apply]
+  cleanup.py migration-proposal (--envelope DIR | --archive VAULT_RELATIVE)      read-only report
+  cleanup.py record-copy     --project ROOT --path REL --copy /other/volume/file   second-independent-copy evidence
   cleanup.py verify          --project ROOT --plan ID
   cleanup.py recover         --project ROOT --plan ID [--path REL ...]
   cleanup.py checkpoint      --project ROOT --plan ID                copies the .prproj before Premiere consolidation
@@ -21,7 +26,9 @@ FILM_EDITOR_HOME/cleanup-keys/. A file is proposed for removal only when it is (
 versions.json; a name token alone never counts) or is a skill-managed cache, and (3) referenced by nothing retained:
 no .prproj of this production or of any other production under the storage policy's production_roots, no
 retained build plan or graphics spec, not the delivery package. Unknown files are kept. Sources, camera originals
-and archives (.zip, ...) are never proposed.
+and archives (.zip, ...) are never proposed, except by the final-products profile when a copy elsewhere is verified
+(the production's verified vault envelope, or a recorded second independent copy re-hashed); Apple Photos evidence
+alone never suffices.
 
 Apply fails closed: keyed token, leases, the projects and build plans unchanged since the plan, a fresh
 classification that still finds every candidate redundant, the vault archive re-verified when the plan relied on
@@ -78,8 +85,10 @@ CATEGORIES = {
     "cache-temp": "Caches, temporary previews and scratch renders",
     "discovery": "Discovery artifacts and scratchpads (regenerable analysis)",
     "project-backup": "Obsolete Premiere auto-saves and project backups (newest kept)",
-    "editable-project": "The editable Premiere project (playback profile only)",
-    "project-dependency": "Project-specific working media (playback profile only)",
+    "editable-project": "The editable Premiere project and its auto-saves (final-products and playback profiles)",
+    "project-dependency": "Project-specific working media and build plans (final-products and playback profiles)",
+    "delivery-working": "Thumbnail and cover options and their editable sources (final-products profile)",
+    "preserved-original": "Originals with a verified copy elsewhere (vault envelope or second independent copy)",
 }
 VERSION_CATS = {"superseded-export", "superseded-build", "experiment", "graphics-render", "audio-intermediate",
                 "superseded-composition", "superseded-render"}
@@ -88,8 +97,24 @@ PROFILE_CATS = {
     "full": {"cache-temp"},
     "final-cut": VERSION_CATS | {"cache-temp", "discovery", "project-backup"},
     "playback": VERSION_CATS | {"cache-temp", "discovery", "project-backup", "editable-project", "project-dependency"},
+    "final-products": VERSION_CATS | {"cache-temp", "discovery", "project-backup", "editable-project",
+                                      "project-dependency", "delivery-working", "preserved-original"},
 }
-PROFILES = ("final-cut", "full", "playback")
+PROFILES = ("final-products", "final-cut", "full", "playback")
+DEFAULT_PROFILE = "final-products"
+# removing any of these ends timeline re-editing: apply needs --remove-editable-project
+EDITABLE_CATS = {"editable-project", "project-dependency", "delivery-working"}
+ENDS_EDITING = ("this ends timeline re-editing: the film can be played, published and archived, but its timeline can "
+                "no longer be re-edited")
+
+# preservation evidence for originals (final-products profile)
+VAULT_COPY, SECOND_COPY = "vault-envelope", "second-independent-copy"
+PRESERVATION_FILE = ".film-editor/preservation.json"
+PRESERVATION_KIND = "splice87/preservation"
+PRODUCTS_RECORD = ".film-editor/final-products.json"
+PRODUCTS_RECORD_KIND = "splice87/final-products-record"
+PROVENANCE_PARTS = {"rights", "license", "licenses", "licence", "licences", "provenance", "credits", "permissions",
+                    "releases", "clearances"}
 
 VIDEO = {".mp4", ".mov", ".m4v", ".mxf", ".webm", ".mkv", ".avi", ".mts", ".m2ts"}
 AUDIO = {".wav", ".aif", ".aiff", ".mp3", ".m4a", ".aac", ".flac", ".caf"}
@@ -98,6 +123,9 @@ CAMERA = {".heic", ".heif", ".dng", ".cr2", ".cr3", ".arw", ".nef", ".raf", ".or
           ".insv", ".insp", ".braw", ".r3d"}
 ARCHIVES = {".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".dmg", ".sparseimage", ".sparsebundle"}
 TEXT = {".md", ".txt", ".json", ".jsonl", ".csv", ".srt", ".vtt", ".yaml", ".yml", ".toml"}
+PROVENANCE_EXT = TEXT | {".pdf", ".rtf", ".html", ".htm"}
+DERIVED_SUFFIX = ".splice87.json"
+DERIVED_KIND = "splice87/derived-asset"
 BUILD_OUTPUTS = (".plan.json", ".native.json", ".edl.md", ".xml")
 PLAN_OUTPUT_KEYS = ("outputs", "produced", "renders", "stills")
 SOURCE_PARTS = {"footage", "originals", "original", "source", "sources", "camera", "raw", "takeout"}
@@ -434,6 +462,32 @@ def metadata_records(root, files, film=None, versions=None):
                     rec["outputs"].discard(o)
             records.append(rec)
             continue
+        if name.casefold().endswith(DERIVED_SUFFIX):
+            doc = _load_json(p)
+            if not isinstance(doc, dict) or doc.get("kind") != DERIVED_KIND:
+                continue
+            # an Adobe-generated asset (After Effects, Photoshop, ...): <output>.splice87.json. Its version comes
+            # from `version`; outputs follow their deliverable; editable_sources and inputs are editable material.
+            rec = {"source": rel, "kind": "derived asset", "version": version_num(doc.get("version")),
+                   "film": f"{doc.get('film', '')} {doc.get('name', '')}", "outputs": set(), "inputs": set(),
+                   "folders": set(), "editable": set(), "editable_inputs": set(), "app": doc.get("app")}
+            own = _rel_in(root, base / name[:-len(DERIVED_SUFFIX)])
+            outs = list(doc.get("outputs") or []) + ([own] if own else [])
+            for s_ in outs:
+                for q in _resolve_ref(s_, root, root):
+                    r = _rel_in(root, q)
+                    if r in files:
+                        rec["outputs"].add(r)
+            for key, field in (("editable_sources", "editable"), ("inputs", "editable_inputs")):
+                for s_ in _json_strings(doc.get(key) or []):
+                    for q in _resolve_ref(s_, root, root):
+                        rec["inputs"] |= keys_of(q)
+                        r = _rel_in(root, q)
+                        if r is not None:
+                            rec[field].add(r)
+            rec["outputs"] -= rec["editable"] | rec["editable_inputs"]
+            records.append(rec)
+            continue
         doc = None
         if name.casefold() == "package.json" or name.casefold().endswith(".spec.json"):
             doc = _load_json(p)
@@ -516,6 +570,95 @@ def delivery_paths(root, files):
     return rels, folders, doc is not None
 
 
+def product_items(doc, rels, extras=()):
+    """What a final-products archive holds, read from a delivery package: [{kind, roles, rel}] with kind film
+    (platform exports, master), cover (the approved YouTube thumbnail and Instagram cover), extra (explicitly
+    approved deliverables: the package's `extras` and --extra) or provenance (publication texts, credits, rights and
+    licences, QA records, the package itself). Thumbnail options and editable sources are not final products.
+    Paths are relative to the production root; `rels` are the files that exist. Returns (items, problems)."""
+    items, problems = {}, []
+
+    def add(kind, role, rel):
+        if not isinstance(rel, str) or not rel.strip():
+            return
+        rel = posix(os.path.normpath(rel.strip()))
+        if rel not in rels:
+            problems.append(f"{role}: {rel} is named but missing")
+            return
+        it = items.setdefault(rel, {"kind": kind, "roles": [], "rel": rel})
+        if role not in it["roles"]:
+            it["roles"].append(role)
+    for e in doc.get("exports") or []:
+        if isinstance(e, dict):
+            add("film", f"{e.get('platform') or 'platform'} export", e.get("file"))
+            add("provenance", "QA record", e.get("qa"))
+    add("film", "master", doc.get("master"))
+    for key, role in (("youtube_thumbnail", "YouTube thumbnail"), ("reel_cover", "Instagram cover")):
+        v = doc.get(key)
+        if isinstance(v, dict):
+            add("cover", role, v.get("file"))
+    for k, v in sorted((doc.get("metadata") or {}).items()):
+        add("provenance", f"publication {k}", v)
+    for key in ("rights", "licenses", "licences", "credits", "provenance"):
+        for v in _json_strings(doc.get(key) or []):
+            add("provenance", key, v)
+    for x in list(doc.get("extras") or []) + list(extras):
+        rel = x if isinstance(x, str) else (x or {}).get("file")
+        role = "approved extra" if isinstance(x, str) else (x or {}).get("role") or "approved extra"
+        add("provenance" if Path(str(rel)).suffix.lower() in PROVENANCE_EXT else "extra", role, rel)
+    add("provenance", "delivery package", "exports/delivery.json")
+    for rel in sorted(rels):
+        parts = [x.casefold() for x in Path(rel).parts]
+        if parts[0] == ".film-editor" or rel in items:
+            continue
+        if Path(rel).suffix.lower() in PROVENANCE_EXT and any(x in PROVENANCE_PARTS for x in parts[:-1]):
+            add("provenance", "rights or provenance record", rel)
+    return list(items.values()), problems
+
+
+def safe_name(name):
+    name = re.sub(r"[/\\:\x00-\x1f]+", " ", str(name)).strip().lstrip(".").strip()
+    return name or "Film"
+
+
+def products_layout(items, digest, size):
+    """One canonical film folder: films, covers and extras at the top (original file names), provenance and
+    licensing in a hidden `.provenance/records/` sidecar beside the manifest. Identical bytes are stored once (the
+    entry lists every role and source). No data/ wrapper, no history. digest(rel) and size(rel) read the source."""
+    order = {"film": 0, "cover": 1, "extra": 2, "provenance": 3}
+    entries, by_sha, names = [], {}, set()
+    collapsed = []
+    for it in sorted(items, key=lambda i: (order[i["kind"]], i["rel"])):
+        h = digest(it["rel"])
+        if h in by_sha:
+            e = by_sha[h]
+            e["roles"] += [r for r in it["roles"] if r not in e["roles"]]
+            e["sources"].append(it["rel"])
+            collapsed.append({"source": it["rel"], "same_as": e["path"]})
+            continue
+        if it["kind"] == "provenance":
+            dest = f"{V.PRODUCTS_SIDECAR}/records/{it['rel']}"
+        else:
+            base = Path(it["rel"]).name
+            dest, n = base, 2
+            while dest.casefold() in names:
+                dest = f"{Path(base).stem} ({n}){Path(base).suffix}"
+                n += 1
+        names.add(dest.casefold())
+        e = {"path": dest, "size": size(it["rel"]), "sha256": h, "kind": it["kind"], "roles": list(it["roles"]),
+             "sources": [it["rel"]]}
+        by_sha[h] = e
+        entries.append(e)
+    return entries, collapsed
+
+
+def approval_facts(ldoc):
+    approved = [h for h in ldoc.get("history") or [] if h.get("to") == "approved"]
+    last = approved[-1] if approved else {}
+    return {"approved_by": last.get("approved_by"), "approved_at": last.get("at"),
+            "deliverable_sequences": list(ldoc.get("deliverables") or [])}
+
+
 def _under(rel, folder):
     return rel == folder or rel.startswith(folder.rstrip("/") + "/")
 
@@ -535,8 +678,10 @@ def sequences_of(prproj):
 class Context:
     """Everything one classification needs; built fresh at plan time and again at apply time."""
 
-    def __init__(self, root, pol, operation, profile, approved, keep, film, lifecycle_doc, versions, also_scan=()):
+    def __init__(self, root, pol, operation, profile, approved, keep, film, lifecycle_doc, versions, also_scan=(),
+                 preservation=None):
         self.root, self.pol, self.operation, self.profile = root, pol, operation, profile
+        self.preservation = preservation
         self.approved = set(approved)
         self.keep = set(keep)
         self.film = film.casefold() if film else None
@@ -588,6 +733,13 @@ class Context:
                 for k in keys_of(link["resolved"]):
                     self.refs.setdefault(k, set()).add(f"symlink {link['path']}")
         self.delivery, self.delivery_folders, self.has_delivery = delivery_paths(root, self.files)
+        # what the final-products profile keeps: the delivery package's final films, covers, extras, provenance
+        self.final_items, self.final_problems = [], []
+        if self.has_delivery:
+            ddoc = _load_json(root / "exports" / "delivery.json")
+            if isinstance(ddoc, dict):
+                self.final_items, self.final_problems = product_items(ddoc, set(self.files))
+        self.final_set = {i["rel"] for i in self.final_items}
         self.records = metadata_records(root, self.files, film, versions)
         self.retained_keys, self.retained_inputs = {}, {}
         for rec in self.records:
@@ -604,6 +756,13 @@ class Context:
             for o in rec["outputs"]:
                 self.attrib.setdefault(o, []).append(rec)
         self.folder_records = [(f, rec) for rec in self.records for f in rec["folders"]]
+        # editable sources (.aep, .psd, ...) of Adobe-generated assets and their inputs, every version
+        self.adobe_editable = {}
+        for rec in self.records:
+            for r in rec.get("editable", ()):
+                self.adobe_editable.setdefault(r, f"editable source of {rec['source']}")
+            for r in rec.get("editable_inputs", ()):
+                self.adobe_editable.setdefault(r, f"input of {rec['source']}")
 
     # -- versions
     def film_matches(self, text):
@@ -671,28 +830,43 @@ class Context:
         low = rel.casefold()
         parts = [x.casefold() for x in p.parts]
         if ext in ARCHIVES or low.endswith(".tar.gz"):
-            return ORIGINAL, None, "archive file: never removed", None
+            return self.original(rel, "archive file")
         if ext in CAMERA:
-            return ORIGINAL, None, "camera original: never removed", None
+            return self.original(rel, "camera original")
         if self.is_source(rel):
-            return ORIGINAL, None, "in a source folder: never removed", None
+            return self.original(rel, "in a source folder")
         if ext == ".prproj":
             if rel in self.candidate_projects:
+                if is_autosave(rel) and "delivery-working" in self.cats:
+                    return REDUNDANT, "editable-project", "Premiere auto-save or backup (final products only)", None
                 if is_autosave(rel):
                     return REDUNDANT, "project-backup", "older Premiere auto-save or backup (the newest is kept)", None
                 return REDUNDANT, "editable-project", "editable project: removed only by the playback profile", None
             if is_autosave(rel):
                 return RECORD, None, "Premiere auto-save or backup", None
             return REQUIRED, None, "the editable Premiere project", None
+        working = "delivery-working" in self.cats and rel not in self.final_set and ext not in PROVENANCE_EXT
         if rel in self.delivery or any(_under(rel, f) for f in self.delivery_folders):
+            if working:
+                return REDUNDANT, "delivery-working", "thumbnail or cover option or editable source: not a final product", None
+            if rel in self.final_set:
+                return DELIVERABLE, None, "final product named by the delivery package (exports/delivery.json)", None
             return DELIVERABLE, None, "named by the delivery package (exports/delivery.json)", None
         if parts[0] == "exports" and len(parts) > 1 and parts[1] in ("publication", "thumbnails", "qa"):
+            if working and parts[1] == "thumbnails":
+                return REDUNDANT, "delivery-working", "thumbnail or cover option not named as final: not a final product", None
             return DELIVERABLE, None, "publication asset or QA record", None
         by = self.referenced(rel)
         if by:
             other = [b for b in by if ":" in b and not b.startswith("symlink")]
             why = ("used by another production (shared media): " if other else "referenced by ") + ", ".join(by[:3])
             return REQUIRED, None, why, None
+        if rel in self.adobe_editable:
+            # originals were classified above (an original input stays unless verifiably preserved)
+            if "editable-project" in self.cats:
+                return REDUNDANT, "editable-project", \
+                    f"{self.adobe_editable[rel]} (Adobe editable material): removing it ends re-editing", None
+            return REQUIRED, None, f"{self.adobe_editable[rel]}: editable material, kept by this profile", None
         playback = "project-dependency" in self.cats
         # playback removes the retained version's own outputs, never what its plans and specs use
         kept_by = self.retained_ref(rel, inputs_only=playback)
@@ -735,8 +909,21 @@ class Context:
         token = version_num(p.name)
         hint = f" (its name suggests {vlabel(token)}, but no metadata says so)" if token is not None else ""
         if ext in STILL | AUDIO | VIDEO and parts[0] != "exports":
-            return ORIGINAL, None, "media without derivation metadata: treated as an original" + hint, None
+            return self.original(rel, "media without derivation metadata: treated as an original" + hint)
         return UNKNOWN, None, "no metadata attributes it to a version" + hint, None
+
+    def original(self, rel, what):
+        """An irreplaceable original stays unless the final-products profile finds its preservation elsewhere
+        VERIFIED now: a verified vault envelope copy, or a recorded second independent copy re-hashed. Apple Photos
+        evidence is never enough alone."""
+        if "preserved-original" in self.cats and self.preservation is not None and rel not in self.final_set:
+            ev = self.preservation.evidence(rel, self.files[rel])
+            if ev:
+                by = self.referenced(rel)
+                if by:
+                    return ORIGINAL, None, f"{what}: has a verified copy but is still used by {', '.join(by[:3])}", None
+                return REDUNDANT, "preserved-original", f"{what}: verified copy elsewhere ({ev['evidence']})", None
+        return ORIGINAL, None, f"{what}: never removed" if ":" not in what else what, None
 
     def text_class(self, rel, _why):
         low = rel.casefold()
@@ -832,13 +1019,14 @@ def record_versions(root, plan):
 
 # ---------------------------------------------------------------- vault (only when configured)
 
-def vault_state(ldoc, vault_config=None, inspector=None):
+def vault_check(ldoc, vault_config=None, inspector=None):
+    """(state, manifest doc or None): the production's recorded vault envelope, every file re-hashed now."""
     cfg = Path(vault_config) if vault_config else S.home_dir() / "vault.json"
     if not cfg.is_file():
-        return {"configured": False, "used": False, "status": "no Film Vault configured (not needed)"}
+        return {"configured": False, "used": False, "status": "no Film Vault configured (not needed)"}, None
     archive = ldoc.get("archive")
     if not archive:
-        return {"configured": True, "used": False, "status": "no vault archive recorded for this production"}
+        return {"configured": True, "used": False, "status": "no vault archive recorded for this production"}, None
     try:
         vault = V.Vault(cfg, inspector=inspector)
         vroot, _ = vault.connected()
@@ -848,9 +1036,138 @@ def vault_state(ldoc, vault_config=None, inspector=None):
         vault.verify_files(folder, doc)
         return {"configured": True, "used": True, "status": "verified", "archive": archive,
                 "manifest_sha256": V.sha256(folder / "manifest.json"), "file_count": doc.get("file_count"),
-                "verified_at": now()}
+                "verified_at": now()}, doc
     except (V.VaultError, OSError, ValueError, KeyError) as e:
-        return {"configured": True, "used": False, "archive": archive, "status": f"not verified: {e}"}
+        return {"configured": True, "used": False, "archive": archive, "status": f"not verified: {e}"}, None
+
+
+def vault_state(ldoc, vault_config=None, inspector=None):
+    return vault_check(ldoc, vault_config, inspector)[0]
+
+
+# ---------------------------------------------------------------- preservation of originals (final-products)
+
+def device_of(path):
+    """The device a path lives on (a hook: tests simulate a second volume)."""
+    return os.stat(path).st_dev
+
+
+def load_preservation(root):
+    p = root / PRESERVATION_FILE
+    if not p.is_file() or p.is_symlink():
+        return {}
+    doc = _load_json(p)
+    if not isinstance(doc, dict) or doc.get("kind") != PRESERVATION_KIND or not isinstance(doc.get("copies"), dict):
+        raise Refused(f"{p} is not a preservation record (kind {PRESERVATION_KIND!r}); fix it or move it aside")
+    return doc["copies"]
+
+
+class Preservation:
+    """Where an original is verifiably preserved elsewhere. Only two kinds count: a copy in the production's
+    verified vault envelope (same path or same content; the envelope was re-hashed when this was built), or a
+    recorded second independent copy on another volume, re-hashed now. Apple Photos evidence never counts."""
+
+    def __init__(self, root, vault_doc=None, vault_archive=None, copies=None):
+        self.root, self.vault_archive = root, vault_archive
+        self.by_path, self.by_sha, self.sizes = {}, set(), set()
+        for e in (vault_doc or {}).get("entries") or []:
+            self.by_path[e["path"]] = e
+            self.by_sha.add(e["sha256"])
+            self.sizes.add(e["size"])
+        self.copies = copies or {}
+        self.hashes, self.found = {}, {}
+
+    def digest(self, rel):
+        if rel not in self.hashes:
+            self.hashes[rel] = V.sha256(self.root / rel)
+        return self.hashes[rel]
+
+    def evidence(self, rel, info):
+        if rel in self.found:
+            return self.found[rel]
+        ev = None
+        if info["size"] in self.sizes:
+            h = self.digest(rel)
+            e = self.by_path.get(rel)
+            if e and e["sha256"] == h and e["size"] == info["size"]:
+                ev = {"evidence": VAULT_COPY, "where": f"{self.vault_archive}: data/{rel}", "sha256": h}
+            elif h in self.by_sha:
+                ev = {"evidence": VAULT_COPY, "where": f"{self.vault_archive} (same content)", "sha256": h}
+        if ev is None and rel in self.copies:
+            ev = self.second_copy(rel, info)
+        self.found[rel] = ev
+        return ev
+
+    def second_copy(self, rel, info):
+        rec = self.copies.get(rel) or {}
+        try:
+            copy = Path(rec.get("copy") or "")
+            if not copy.is_absolute() or copy.is_symlink() or not copy.is_file():
+                return None
+            if independence_problem(self.root, self.root / rel, copy):
+                return None
+            if copy.stat().st_size != info["size"]:
+                return None
+            h = self.digest(rel)
+            if rec.get("sha256") != h or V.sha256(copy) != h:
+                return None
+        except OSError:
+            return None
+        return {"evidence": SECOND_COPY, "where": str(copy), "sha256": h, "recorded_at": rec.get("recorded_at")}
+
+
+def independence_problem(root, original, copy):
+    """Why `copy` is not an independent copy of `original`, or None."""
+    real = fold(os.path.realpath(copy))
+    if real == fold(os.path.realpath(root)) or real.startswith(fold(os.path.realpath(root)) + "/"):
+        return "the copy lies inside the production"
+    a, b = os.stat(original), os.stat(copy)
+    if (a.st_ino, a.st_dev) == (b.st_ino, b.st_dev):
+        return "the copy is the same file (a hard link)"
+    if device_of(copy) == device_of(original):
+        return "the copy is on the same volume as the original (not independent)"
+    return None
+
+
+def record_copy(project, rel, copy, by=None, pol=None):
+    """Record a second independent copy of one original (evidence `second-independent-copy`): both files are
+    hashed now and must match; the copy must be on another volume, outside the production. The final-products
+    closeout re-hashes the copy at plan and at apply."""
+    pol = pol if pol is not None else S.load_policy()
+    root = production_root(project, pol)
+    rel = posix(rel)
+    try:
+        V.safe_relative(rel)
+    except V.VaultError as e:
+        raise Refused(str(e))
+    src = root / rel
+    if has_symlink_component(root, rel) or not src.is_file():
+        raise Refused(f"{rel} is not a regular file of the production")
+    copy = Path(copy).expanduser()
+    if not copy.is_absolute() or copy.is_symlink() or not copy.is_file():
+        raise Refused(f"--copy {copy} must be an existing regular file, given as an absolute path (not a symlink)")
+    why = independence_problem(root, src, copy)
+    if why:
+        raise Refused(f"not recorded: {why}")
+    h = V.sha256(src)
+    if copy.stat().st_size != src.stat().st_size or V.sha256(copy) != h:
+        raise Refused(f"not recorded: {copy} differs from {rel} (size or SHA-256)")
+    p = root / PRESERVATION_FILE
+    doc = _load_json(p) if p.is_file() else None
+    if not isinstance(doc, dict) or doc.get("kind") != PRESERVATION_KIND:
+        if p.exists():
+            raise Refused(f"{p} is not a preservation record; fix it or move it aside")
+        doc = {"schema": SCHEMA, "kind": PRESERVATION_KIND, "copies": {}}
+    doc["copies"][rel] = {"evidence": SECOND_COPY, "copy": str(copy), "sha256": h, "size": src.stat().st_size,
+                          "recorded_at": now(), "by": by}
+    L.write_atomic(p, doc)
+    return {"recorded": rel, "evidence": SECOND_COPY, "copy": str(copy), "sha256": h}
+
+
+def preservation_for(root, profile, vstate, vdoc):
+    if profile != "final-products":
+        return None
+    return Preservation(root, vdoc if vstate.get("used") else None, vstate.get("archive"), load_preservation(root))
 
 
 # ---------------------------------------------------------------- plan
@@ -881,7 +1198,7 @@ def tracked_state(ctx):
             "other_projects": {o["path"]: [o["size"], o["mtime_ns"]] for o in ctx.other_projects}}
 
 
-def make_plan(project, operation, version=None, keep=(), film=None, profile="final-cut", by=None, pol=None,
+def make_plan(project, operation, version=None, keep=(), film=None, profile=DEFAULT_PROFILE, by=None, pol=None,
               vault_config=None, inspector=None, also_scan=()):
     """Inventory and classify; write plan.json and summary.md. Changes nothing else."""
     pol = pol if pol is not None else S.load_policy()
@@ -902,23 +1219,34 @@ def make_plan(project, operation, version=None, keep=(), film=None, profile="fin
     ldoc = lifecycle_doc(root)
     versions = load_versions(root)
     approved, keeps, fkey, notes = resolve_versions(root, operation, version, keep, film, ldoc, versions)
-    ctx = Context(root, pol, operation, profile, approved, keeps, film, ldoc, versions, also_scan)
+    vstate, vdoc = vault_check(ldoc, vault_config, inspector) if operation == "closeout" else \
+        ({"configured": None, "used": False, "status": "not used by version cleanup"}, None)
+    ctx = Context(root, pol, operation, profile, approved, keeps, film, ldoc, versions, also_scan,
+                  preservation=preservation_for(root, profile, vstate, vdoc))
     ctx.uncertainties += notes
     if operation == "closeout" and not approved:
         ctx.blockers.append("no approved version is recorded (versions.json or lifecycle deliverables): pass --version")
+    if profile == "final-products" and operation == "closeout":
+        if not ctx.has_delivery:
+            ctx.blockers.append("no delivery package (exports/delivery.json): the final products cannot be identified")
+        elif not any(i["kind"] == "film" for i in ctx.final_items):
+            ctx.blockers.append("the delivery package names no final film (exports[].file or master)")
+        ctx.blockers += [f"delivery package: {x}" for x in ctx.final_problems]
     classes = ctx.classify_all()
     candidates = []
     for rel, c in classes.items():
         if c["class"] != REDUNDANT:
             continue
         info = ctx.files[rel]
-        digest = V.sha256(root / rel)
+        digest = (ctx.preservation.hashes.get(rel) if ctx.preservation else None) or V.sha256(root / rel)
         st = os.lstat(root / rel)
         if [st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_dev] != signature(info):
             ctx.uncertainties.append(f"{rel} changed while it was being read; not proposed")
             continue
-        candidates.append({**info, "category": c["category"], "reason": c["reason"], "version": c["version"],
-                           "sha256": digest})
+        cand = {**info, "category": c["category"], "reason": c["reason"], "version": c["version"], "sha256": digest}
+        if c["category"] == "preserved-original":
+            cand["preserved_by"] = ctx.preservation.found.get(rel)
+        candidates.append(cand)
     protected = {}
     for rel, c in classes.items():
         if c["class"] == REDUNDANT:
@@ -978,12 +1306,22 @@ def make_plan(project, operation, version=None, keep=(), film=None, profile="fin
         if c["class"] == DELIVERABLE and Path(rel).suffix.lower() in VIDEO | AUDIO | STILL | {".json", ".md", ".txt"}:
             deliverables.append({"path": rel, "size": ctx.files[rel]["size"], "sha256": V.sha256(root / rel)})
     contributions = []
-    if operation == "closeout" and profile in ("final-cut", "playback"):
+    if operation == "closeout" and profile in ("final-cut", "playback", "final-products"):
         contributions = [{"path": r, "size": ctx.files[r]["size"]} for r, c in classes.items() if c["class"] == CONTRIBUTION]
-    vstate = vault_state(ldoc, vault_config, inspector) if operation == "closeout" else \
-        {"configured": None, "used": False, "status": "not used by version cleanup"}
     if operation == "closeout" and vstate["configured"] and not vstate["used"]:
-        ctx.uncertainties.append(f"vault: {vstate['status']}; originals stay local (they are never removed)")
+        ctx.uncertainties.append(f"vault: {vstate['status']}; originals stay local")
+    editable = [c for c in candidates if c["category"] in EDITABLE_CATS or c["path"].lower().endswith(".prproj")]
+    second = profile == "playback" or (profile == "final-products" and bool(editable))
+    final_products = None
+    if profile == "final-products" and operation == "closeout":
+        final_products = {"kept": [{"path": i["rel"], "kind": i["kind"], "roles": i["roles"]} for i in ctx.final_items],
+                          "archive": products_status(root),
+                          "preserved_originals": {
+                              "count": sum(1 for c in candidates if c["category"] == "preserved-original"),
+                              "bytes": sum(c["size"] for c in candidates if c["category"] == "preserved-original"),
+                              "by_evidence": sorted({(c.get("preserved_by") or {}).get("evidence") for c in candidates
+                                                     if c["category"] == "preserved-original"} - {None})},
+                          "editable_count": len(editable), "editable_bytes": sum(c["size"] for c in editable)}
     links_out = [l for l in ctx.links if not l["inside"]]
     plan_id = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:6]
     try:
@@ -1012,7 +1350,7 @@ def make_plan(project, operation, version=None, keep=(), film=None, profile="fin
             "approved_versions": [vlabel(n) for n in sorted(approved)], "keep": [vlabel(n) for n in sorted(keeps)],
             "lifecycle_state": ldoc.get("state"), "lifecycle_recorded": not ldoc.get("unrecorded"),
             "versions_recorded": versions is not None,
-            "requires_second_confirmation": profile == "playback",
+            "requires_second_confirmation": second, "final_products": final_products,
             "candidates": sorted(candidates, key=move_order), "by_category": by_cat,
             "also_scan": [str(Path(x).expanduser().resolve()) for x in also_scan],
             "protected": protected, "unknown": unknown[:200], "unknown_count": len(unknown),
@@ -1084,6 +1422,27 @@ def summary_md(plan):
         lines += ["**This plan removes the editable Premiere project and its project-specific working media. After it, "
                   "the film can be played and published but its timeline can no longer be re-edited.** Applying "
                   "needs a second, separate confirmation (`--remove-editable-project`). Source media is never removed.", ""]
+    fp = plan.get("final_products")
+    if fp:
+        kinds = {}
+        for k in fp["kept"]:
+            kinds.setdefault(k["kind"], []).append(k)
+        lines += ["Final products only: this closeout keeps the final films (" +
+                  ", ".join(r for k in kinds.get("film", []) for r in k["roles"]) + "), the approved covers (" +
+                  ", ".join(r for k in kinds.get("cover", []) for r in k["roles"]) + ")" +
+                  (f", approved extras ({len(kinds['extra'])})" if kinds.get("extra") else "") +
+                  f" and {len(kinds.get('provenance', []))} provenance and licensing records (they go to the "
+                  "archive's hidden `.provenance/` sidecar and are not deleted here).", ""]
+        if plan["requires_second_confirmation"]:
+            lines += [f"**This plan removes the editable project material ({fp['editable_count']} files, "
+                      f"{gb(fp['editable_bytes'])}: the Premiere project, auto-saves, build plans, graphics and "
+                      f"thumbnail sources, intermediates): {ENDS_EDITING}.** Choosing this profile is not that "
+                      "permission: applying needs the separate confirmation `--remove-editable-project`.", ""]
+        po = fp["preserved_originals"]
+        if po["count"]:
+            lines += [f"{po['count']} originals ({gb(po['bytes'])}) have a verified copy elsewhere "
+                      f"({', '.join(po['by_evidence'])}) and are proposed; the copy is re-verified at apply.", ""]
+        lines += [f"Archive: {fp['archive']['status']}.", ""]
     lines += ["## Proposed for removal (moved to the Trash, recoverable)", ""]
     if plan["by_category"]:
         lines += ["| Category | Files | Size |", "|---|---:|---:|"]
@@ -1101,7 +1460,7 @@ def summary_md(plan):
             lines.append(f"| {cls} | {plan['protected'][cls]['count']} | {gb(plan['protected'][cls]['bytes'])} |")
     lines.append("")
     if photos_line(plan.get("photos_evidence")):
-        lines += [photos_line(plan["photos_evidence"]) + " This is evidence only: originals are never removed.", ""]
+        lines += [photos_line(plan["photos_evidence"]) + " This is evidence only: those originals stay.", ""]
     if plan["unknown_count"]:
         lines += [f"{plan['unknown_count']} files are **unknown** and kept (no metadata says what they are), for example:", ""]
         lines += [f"- `{u['path']}`: {u['reason']}" for u in plan["unknown"][:8]] + [""]
@@ -1123,7 +1482,7 @@ def summary_md(plan):
         lines += ["## Uncertainties", ""] + [f"- {u}" for u in plan["uncertainties"][:30]] + [""]
     lines += ["## Next", "", f"Recovery location: `{plan['recovery_location']}`.", "",
               f"Approve: `cleanup.py apply --project \"{plan['project']}\" --plan {plan['plan_id']} --confirm {plan['token']}`"
-              + (" --remove-editable-project" if plan["profile"] == "playback" else "")
+              + (" --remove-editable-project" if plan["requires_second_confirmation"] else "")
               + " (add `--exclude PATH` to keep something). To cancel, do nothing.", ""]
     return "\n".join(lines)
 
@@ -1322,8 +1681,8 @@ def apply_plan(project, plan_id, confirm, exclude=(), quarantine=None, remove_ed
     if plan["blockers"]:
         raise Refused("the plan has blockers; resolve them and make a new plan:\n  " + "\n  ".join(plan["blockers"]))
     if plan["requires_second_confirmation"] and not remove_editable_project:
-        raise Refused("the playback profile removes the editable project (the timeline can no longer be re-edited): "
-                      "apply needs the second, separate confirmation --remove-editable-project. Nothing moved")
+        raise Refused(f"this {plan['profile']} plan removes the editable project material ({ENDS_EDITING}): apply needs "
+                      "the second, separate confirmation --remove-editable-project. Nothing moved")
     allowed = ("active", "editing", "review", "approved") if plan["operation"] == "approve-version" else \
         ("approved", "local-cleanup")
     try:
@@ -1354,8 +1713,17 @@ def apply_plan(project, plan_id, confirm, exclude=(), quarantine=None, remove_ed
     ldoc = lifecycle_doc(root)
     approved = {version_num(v) for v in plan["approved_versions"]}
     keeps = {version_num(v) for v in plan["keep"]}
+    # the vault archive the plan relied on is still verified (every file re-hashed now), before anything else
+    now_v, vdoc = ({"used": False}, None)
+    if plan["vault"].get("used"):
+        now_v, vdoc = vault_check(ldoc, vault_config, inspector)
+        if not now_v.get("used") or now_v.get("manifest_sha256") != plan["vault"].get("manifest_sha256"):
+            raise Refused(f"the vault archive {plan['vault'].get('archive')} no longer verifies as it did when the plan "
+                          f"was made ({now_v['status']}); nothing moved")
     ctx = Context(root, pol, plan["operation"], plan["profile"], approved, keeps, plan.get("film"), ldoc,
-                  load_versions(root), list(plan.get("also_scan") or []) + list(also_scan))
+                  load_versions(root), list(plan.get("also_scan") or []) + list(also_scan),
+                  preservation=preservation_for(root, plan["profile"], dict(now_v, archive=plan["vault"].get("archive")),
+                                                vdoc))
     now_state = tracked_state(ctx)
     planned = {c["path"] for c in plan["candidates"]}
     stale = []
@@ -1405,12 +1773,7 @@ def apply_plan(project, plan_id, confirm, exclude=(), quarantine=None, remove_ed
         pending.append(c)
     if changed:
         raise Refused("the production changed since the plan; make a new plan. Nothing moved:\n  " + "\n  ".join(changed[:10]))
-    # 3. the vault archive the plan relied on is still verified
-    if plan["vault"].get("used"):
-        now_v = vault_state(ldoc, vault_config, inspector)
-        if not now_v.get("used") or now_v.get("manifest_sha256") != plan["vault"].get("manifest_sha256"):
-            raise Refused(f"the vault archive {plan['vault'].get('archive')} no longer verifies as it did when the plan "
-                          f"was made ({now_v['status']}); nothing moved")
+    # 3. (the vault archive was re-verified above, and preserved originals re-checked by the fresh classification)
     # 4. nothing pending is open
     busy = S.open_paths([root / c["path"] for c in pending]) if pending else set()
     warnings = []
@@ -1717,6 +2080,168 @@ def inventory(project, pol=None, also_scan=()):
                     + V.APFS_CAVEAT}
 
 
+# ---------------------------------------------------------------- final-products archive
+
+def products_record(root):
+    p = root / PRODUCTS_RECORD
+    doc = _load_json(p) if p.is_file() and not p.is_symlink() else None
+    return doc if isinstance(doc, dict) and doc.get("kind") == PRODUCTS_RECORD_KIND else None
+
+
+def products_status(root):
+    rec = products_record(root)
+    if not rec or not rec.get("archives"):
+        return {"archived": False, "status": "final products not archived yet: `cleanup.py archive-products` makes "
+                                             "the archive (copy-first, checksum-verified) before anything is removed"}
+    last = rec["archives"][-1]
+    return {"archived": True, **last,
+            "status": f"final products archived ({last['location']}: {last['destination']}), verified {last['verified_at']}"}
+
+
+def archive_products(project, to=None, vault=False, collection=None, film=None, extras=(), apply=False, pol=None,
+                     vault_config=None, inspector=None):
+    """The final-products archive of an approved production: <Collection>/<Film>/ with the final films, approved
+    covers and extras, and a hidden .provenance/ sidecar (manifest.json and records/: credits, rights, licences,
+    publication texts, QA). Copy-first and checksum-verified, through the vault code path (--vault) or into a local
+    folder the director names (--to). Without apply it only reports the layout. Never removes or changes anything
+    in the production except recording the archive in .film-editor/final-products.json."""
+    pol = pol if pol is not None else S.load_policy()
+    root = production_root(project, pol)
+    try:
+        L.gate(root, L.ARCHIVAL_STATES, "final-products archive", pol)
+    except L.Refused as e:
+        raise Refused(str(e))
+    if bool(vault) == bool(to):
+        raise Refused("name exactly one destination: --to DIR (a local folder) or --vault (the configured Film Vault)")
+    files, _ = scan_files(root)
+    ddoc = _load_json(root / "exports" / "delivery.json")
+    if not isinstance(ddoc, dict):
+        raise Refused("no readable delivery package (exports/delivery.json): the final products cannot be identified")
+    extras = [posix(x) for x in extras]
+    items, problems = product_items(ddoc, set(files), extras)
+    if problems:
+        raise Refused("the delivery package names files that are missing; nothing copied:\n  " + "\n  ".join(problems))
+    if not any(i["kind"] == "film" for i in items):
+        raise Refused("the delivery package names no final film (exports[].file or master); nothing copied")
+    for i in items:
+        if has_symlink_component(root, i["rel"]):
+            raise Refused(f"{i['rel']} is reached through a symlink; nothing copied")
+    entries, collapsed = products_layout(items, lambda r: V.sha256(root / r), lambda r: files[r]["size"])
+    film_name = safe_name(film or ddoc.get("production") or root.name)
+    ldoc = lifecycle_doc(root)
+    versions = load_versions(root)
+    final = ((versions or {}).get("films") or {}).get("*", {}).get("final")
+    doc = {"schema_version": V.SCHEMA, "kind": V.PRODUCTS_KIND, "layout": "final-products/1", "film": film_name,
+           "collection": collection, "production": root.name, "approved_version": final,
+           **approval_facts(ldoc), "entries": [dict(e) for e in entries], "file_count": len(entries),
+           "total_bytes": sum(e["size"] for e in entries), "duplicates_collapsed": collapsed,
+           "created_at": now(), "status": "copying",
+           "note": "Final products only: the editable project and production history are not part of this archive."}
+    spec = [{"path": e["path"], "source": str(root / e["sources"][0]), "size": e["size"], "sha256": e["sha256"],
+             "mode": 0o644, "mtime_ns": files[e["sources"][0]]["mtime_ns"]} for e in entries]
+    if vault:
+        cfg = Path(vault_config) if vault_config else S.home_dir() / "vault.json"
+        relative = f"{safe_name(collection or 'Films')}/{film_name}"
+        destination, location = relative, "vault"
+    else:
+        base = Path(to).expanduser()
+        if not base.is_dir() or base.is_symlink():
+            raise Refused(f"--to {base} must be an existing folder (not a symlink): the director names it")
+        base = Path(os.path.realpath(base))
+        for prod in [root, *other_productions(root, pol)]:
+            fp = fold(os.path.realpath(prod))
+            if fold(base) == fp or fold(base).startswith(fp + "/"):
+                raise Refused(f"--to {base} is inside the production {prod.name}; choose a folder outside it")
+        cfg = Path(vault_config) if vault_config else S.home_dir() / "vault.json"
+        if cfg.is_file():
+            vr = V.Vault(cfg, inspector=inspector).registered_root()
+            if vr and (base == vr or base.is_relative_to(vr)):
+                raise Refused("--to is inside the Film Vault: use --vault so the vault's identity checks apply")
+        folder = base / safe_name(collection) / film_name if collection else base / film_name
+        destination, location = str(folder), "local"
+    report = {"production": root.name, "location": location, "destination": destination,
+              "layout": [{"path": e["path"], "kind": e["kind"], "roles": e["roles"], "sources": e["sources"],
+                          "size": e["size"]} for e in entries],
+              "duplicates_collapsed": collapsed, "file_count": len(entries), "total_bytes": doc["total_bytes"]}
+    if not apply:
+        return {"status": "planned", **report, "note": "dry run: nothing was copied. Add --apply to copy and verify."}
+    try:
+        if vault:
+            r = V.Vault(cfg, inspector=inspector).archive_products(relative, spec, doc)
+        else:
+            r = V.write_products(folder, spec, doc)
+        manifest_sha = V.sha256(Path(r["manifest"]))
+    except (V.VaultError, OSError) as e:
+        raise Refused(f"final-products archive stopped: {e}. The production is unchanged; rerun to resume")
+    rec = products_record(root) or {"schema": SCHEMA, "kind": PRODUCTS_RECORD_KIND, "archives": []}
+    entry = {"location": location, "destination": destination, "manifest_sha256": manifest_sha,
+             "file_count": len(entries), "total_bytes": doc["total_bytes"], "verified_at": now()}
+    rec["archives"] = [a for a in rec["archives"] if a.get("destination") != destination] + [entry]
+    L.write_atomic(root / PRODUCTS_RECORD, rec)
+    return {"status": "archived", **report, "manifest_sha256": manifest_sha, "verified": r.get("status") == "archived",
+            "originals_retained": True}
+
+
+def migration_proposal(envelope=None, archive=None, vault_config=None, inspector=None, collection=None, film=None):
+    """Read-only: how an existing envelope (manifest.json + data/) would map to the final-products layout. Reads
+    the manifest and the archived delivery package only; writes nothing anywhere, restructures nothing."""
+    if bool(envelope) == bool(archive):
+        raise Refused("name exactly one envelope: --envelope DIR or --archive VAULT_RELATIVE")
+    try:
+        if archive:
+            vault = V.Vault(Path(vault_config) if vault_config else S.home_dir() / "vault.json", inspector=inspector)
+            vroot, _ = vault.connected()                         # identity check only: no lock, no journal
+            folder, doc = vault.load_manifest(vroot, archive)
+            where = f"vault: {archive}"
+        else:
+            folder = Path(envelope).expanduser()
+            if folder.is_symlink() or not (folder / "manifest.json").is_file():
+                if (folder / V.PRODUCTS_SIDECAR / "manifest.json").is_file():
+                    return {"read_only": True, "envelope": str(folder), "status": "already final-products layout"}
+                raise Refused(f"no envelope manifest in {folder}")
+            doc = V.read_json(folder / "manifest.json")
+            V.validate_manifest(doc)
+            where = str(folder)
+    except (V.VaultError, OSError, ValueError) as e:
+        raise Refused(str(e))
+    entries = {e["path"]: e for e in doc["entries"]}
+    out = {"read_only": True, "envelope": where, "envelope_files": len(entries),
+           "envelope_bytes": doc.get("total_bytes"), "problems": [],
+           "note": "Proposal only: nothing was written, moved or restructured. The envelope stays readable as it is. "
+                   "To adopt the layout, make a new final-products archive with `cleanup.py archive-products` from the "
+                   "production (or a restored copy) and keep the envelope until the new archive verifies."}
+    dpath = "exports/delivery.json"
+    if dpath not in entries:
+        out["problems"].append("no delivery package in the envelope: the final products cannot be identified")
+        return out
+    try:
+        ddoc = json.loads(V.safe_under(folder / "data", dpath).read_text())
+    except (V.VaultError, OSError, ValueError) as e:
+        out["problems"].append(f"the archived delivery package cannot be read ({e})")
+        return out
+    items, problems = product_items(ddoc, set(entries))
+    out["problems"] += problems
+    layout, collapsed = products_layout(items, lambda r: entries[r]["sha256"], lambda r: entries[r]["size"])
+    film_name = safe_name(film or ddoc.get("production") or Path(str(doc.get("source_root", "Film"))).name)
+    used = {s_ for e in layout for s_ in e["sources"]}
+    left = {"editable project": [0, 0], "originals": [0, 0], "production history and working files": [0, 0]}
+    for rel, e in entries.items():
+        if rel in used:
+            continue
+        low, ext = rel.casefold(), Path(rel).suffix.lower()
+        key = "editable project" if low.endswith(".prproj") or is_autosave(rel) else \
+            "originals" if ext in ARCHIVES | CAMERA or S.SOURCE_DIR_RE.match(Path(rel).parts[0]) else \
+            "production history and working files"
+        left[key][0] += 1
+        left[key][1] += e["size"]
+    out.update({"proposed_destination": f"{safe_name(collection or 'Films')}/{film_name}",
+                "layout": [{"path": e["path"], "kind": e["kind"], "roles": e["roles"], "from": [f"data/{x}" for x in e["sources"]],
+                            "size": e["size"]} for e in layout],
+                "duplicates_collapsed": collapsed,
+                "not_in_final_products": {k: {"files": v[0], "bytes": v[1]} for k, v in left.items()}})
+    return out
+
+
 # ---------------------------------------------------------------- CLI
 
 def print_inventory(r):
@@ -1756,7 +2281,7 @@ def main(argv=None):
             c.add_argument("--by", help="who asked (recorded)")
             c.add_argument("--vault-config")
         if name == "closeout":
-            c.add_argument("--profile", choices=PROFILES, default="final-cut")
+            c.add_argument("--profile", choices=PROFILES, default=DEFAULT_PROFILE)
         if name in ("apply", "verify", "recover", "checkpoint", "status"):
             c.add_argument("--plan", required=name != "status")
         if name == "apply":
@@ -1764,21 +2289,53 @@ def main(argv=None):
             c.add_argument("--exclude", action="append", default=[], help="keep this file or folder (repeatable)")
             c.add_argument("--quarantine", help="park files here instead of the Trash (same volume)")
             c.add_argument("--remove-editable-project", action="store_true",
-                           help="playback profile only: the second confirmation that the timeline can no longer be re-edited")
+                           help="the second confirmation that the plan may remove the editable project material "
+                                "(final-products, playback): the timeline can no longer be re-edited")
             c.add_argument("--vault-config")
         if name == "verify":
             c.add_argument("--vault-config")
         if name == "recover":
             c.add_argument("--path", action="append", default=[])
+    c = sub.add_parser("archive-products", help="the final-products archive: <Collection>/<Film>/ + .provenance/")
+    c.add_argument("--project", required=True)
+    c.add_argument("--to", help="a local folder the director names (works without a vault)")
+    c.add_argument("--vault", action="store_true", help="into the configured Film Vault (identity-checked)")
+    c.add_argument("--collection", help="collection folder (vault default: Films)")
+    c.add_argument("--film", help="film folder name (default: the delivery package's production)")
+    c.add_argument("--extra", action="append", default=[], help="another explicitly approved deliverable (repeatable)")
+    c.add_argument("--apply", action="store_true", help="copy and verify (default: report the layout only)")
+    c.add_argument("--vault-config")
+    c = sub.add_parser("migration-proposal", help="read-only: how an existing envelope maps to the new layout")
+    c.add_argument("--envelope", help="an envelope folder (manifest.json + data/)")
+    c.add_argument("--archive", help="a vault-relative envelope (read-only)")
+    c.add_argument("--collection")
+    c.add_argument("--film")
+    c.add_argument("--vault-config")
+    c = sub.add_parser("record-copy", help="record a verified second independent copy of one original")
+    c.add_argument("--project", required=True)
+    c.add_argument("--path", required=True, help="the original, relative to the production")
+    c.add_argument("--copy", required=True, help="absolute path of the copy on another volume")
+    c.add_argument("--by")
     a = ap.parse_args(argv)
     try:
+        if a.cmd in ("archive-products", "migration-proposal", "record-copy"):
+            if a.cmd == "archive-products":
+                r = archive_products(a.project, to=a.to, vault=a.vault, collection=a.collection, film=a.film,
+                                     extras=a.extra, apply=a.apply, vault_config=a.vault_config)
+            elif a.cmd == "migration-proposal":
+                r = migration_proposal(envelope=a.envelope, archive=a.archive, vault_config=a.vault_config,
+                                       collection=a.collection, film=a.film)
+            else:
+                r = record_copy(a.project, a.path, a.copy, by=a.by)
+            print(json.dumps(r, indent=1, ensure_ascii=False))
+            return 0
         if a.cmd in ("inventory", "space"):
             r = inventory(a.project, also_scan=a.also_scan)
             print(json.dumps(r, indent=1)) if a.json else print_inventory(r)
             return 0
         if a.cmd in ("approve-version", "closeout"):
             plan, d = make_plan(a.project, a.cmd, version=a.version, keep=a.keep, film=a.film,
-                                profile=getattr(a, "profile", None) or "final-cut", by=a.by,
+                                profile=getattr(a, "profile", None) or DEFAULT_PROFILE, by=a.by,
                                 vault_config=a.vault_config, also_scan=a.also_scan)
             if a.json:
                 print(json.dumps({"plan_id": plan["plan_id"], "token": plan["token"], "plan": str(d / "plan.json"),

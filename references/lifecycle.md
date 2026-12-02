@@ -61,8 +61,13 @@ Kept files must still be identical on the vault (rule 4). The exception is repor
 files go.
 
 Removing superseded versions while the production stays active, and the final closeout after approval
-(`final-cut`, `full` or `playback` profiles), are `scripts/cleanup.py` (`references/cleanup.md`): version cleanup
-leaves the state unchanged, closeout needs Approved or Local cleanup.
+(`final-products` by default; `final-cut`, `full` or `playback`), are `scripts/cleanup.py` (`references/cleanup.md`):
+version cleanup leaves the state unchanged, closeout needs Approved or Local cleanup. The default archive of an
+approved production is **final products only** (`cleanup.py archive-products`: `<Collection>/<Film>/` with the
+films, covers and a hidden `.provenance/` sidecar, copy-first and verified, into the vault or a local folder);
+keeping the editable project is the optional `final-cut` profile. The Local cleanup and Archived guards above still
+verify a complete envelope: a production archived as final products only stays Approved (its local editable
+material removed by the closeout, its originals kept unless verifiably preserved).
 
 This tool **deletes no media**. The removal itself is `vault.py reclaim-plan` (read-only proposal) and, after the
 director approves the plan, `vault.py reclaim-apply` with the printed token (re-verified against the vault, moved to

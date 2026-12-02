@@ -379,6 +379,147 @@ def validate_manifest(doc):
         raise VaultError('archive manifest totals do not match entries')
 
 
+PRODUCTS_SIDECAR = '.provenance'
+PRODUCTS_KIND = 'splice87/final-products-archive'
+PRODUCTS_STAGING = '.staging'
+
+
+def copy_verified(original, target, e, stage, check=None):
+    """Copy-first publication of one file: stream into a temporary file in `stage` (same volume as the target)
+    while hashing, fsync, hash the written bytes again, then publish with an exclusive hard link (never replaces
+    anything). e carries path, size, sha256 and optionally mode and mtime_ns."""
+    check = check or (lambda: None)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    Path(stage).mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix='.vault-copy-', dir=stage)
+    try:
+        h = hashlib.sha256()
+        with os.fdopen(fd, 'wb') as out, Path(original).open('rb') as inp:
+            for data in iter(lambda: inp.read(1024 * 1024), b''):
+                h.update(data)
+                out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        if h.hexdigest() != e['sha256'] or Path(temporary).stat().st_size != e['size']:
+            raise VaultError(f'source changed during copy: {e["path"]}')
+        if sha256(temporary) != e['sha256']:
+            raise VaultError(f'copied bytes failed verification: {e["path"]}')
+        check()
+        os.chmod(temporary, e.get('mode', 0o644) & 0o777)
+        os.link(temporary, target)  # exclusive publication, never replace an existing file
+        os.utime(target, ns=(e.get('mtime_ns', 0), e.get('mtime_ns', 0)))
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def _products_entries(doc):
+    if doc.get('kind') != PRODUCTS_KIND or doc.get('schema_version') != SCHEMA or not isinstance(doc.get('entries'), list):
+        raise VaultError('not a final-products archive manifest')
+    seen = set()
+    for e in doc['entries']:
+        name = str(safe_relative(e['path']))
+        key = unicodedata.normalize('NFC', name).casefold()
+        if key in seen or not re.fullmatch(r'[a-f0-9]{64}', e.get('sha256', '')) or not isinstance(e.get('size'), int):
+            raise VaultError('invalid or duplicate final-products entry')
+        if PurePosixPath(name).parts[0] == PRODUCTS_SIDECAR and name in (f'{PRODUCTS_SIDECAR}/manifest.json',):
+            raise VaultError('an entry uses the reserved manifest path')
+        seen.add(key)
+    if doc.get('file_count') != len(doc['entries']) or doc.get('total_bytes') != sum(e['size'] for e in doc['entries']):
+        raise VaultError('final-products manifest totals do not match entries')
+    return doc['entries']
+
+
+def write_products(folder, files, doc, check=None):
+    """Create or resume a final-products film folder: every file of `files` (path in the folder, source, size,
+    sha256) copied first and checksum-verified, then the manifest in <folder>/.provenance/manifest.json marked
+    verified. A folder holding anything else, or a manifest for different content, is refused."""
+    check = check or (lambda: None)
+    folder = Path(folder)
+    if folder.is_symlink():
+        raise VaultError('the final-products destination must not be a symlink')
+    _products_entries(doc)
+    by_path = {f['path']: f for f in files}
+    if [(e['path'], e['size'], e['sha256']) for e in doc['entries']] != \
+            [(f['path'], f['size'], f['sha256']) for f in files]:
+        raise VaultError('manifest entries and files to copy disagree')
+    manifest = folder / PRODUCTS_SIDECAR / 'manifest.json'
+    if manifest.exists() or manifest.is_symlink():
+        old = read_json(manifest)
+        _products_entries(old)
+        if [(e['path'], e['size'], e['sha256']) for e in old['entries']] != \
+                [(e['path'], e['size'], e['sha256']) for e in doc['entries']]:
+            raise VaultError('the destination holds a different final-products archive; choose a new name')
+        doc = old
+    elif folder.exists() and any(folder.iterdir()):
+        raise VaultError(f'{folder} is not empty and holds no final-products manifest; refusing unrelated data')
+    needed = 0
+    for e in doc['entries']:
+        target = safe_under(folder, e['path']) if folder.exists() else folder / safe_relative(e['path'])
+        if target.exists() or target.is_symlink():
+            if not target.is_file() or target.is_symlink() or target.stat().st_size != e['size'] \
+                    or sha256(target) != e['sha256']:
+                raise VaultError(f'destination conflict; refusing overwrite: {e["path"]}')
+        else:
+            needed += e['size']
+    parent = folder
+    while not parent.exists():
+        parent = parent.parent
+    if needed + 64 * 1024 ** 2 > shutil.disk_usage(parent).free:
+        raise VaultError('insufficient destination space, including safety reserve')
+    check()
+    folder.mkdir(parents=True, exist_ok=True)
+    if not manifest.exists():
+        write_json(manifest, dict(doc, status='copying'), exclusive=True)
+    stage = folder / PRODUCTS_SIDECAR / PRODUCTS_STAGING
+    for e in doc['entries']:
+        check()
+        target = safe_under(folder, e['path'])
+        if target.exists():
+            continue
+        copy_verified(Path(by_path[e['path']]['source']), target, dict(e, mode=by_path[e['path']].get('mode', 0o644),
+                                                                       mtime_ns=by_path[e['path']].get('mtime_ns', 0)),
+                      stage, check=check)
+    with contextlib.suppress(OSError):
+        stage.rmdir()
+    result = verify_products(folder, check=check, pending=True)
+    doc = dict(doc, status='verified', verified_at=now())
+    check()
+    write_json(manifest, doc)
+    return {'status': 'archived', 'folder': str(folder), 'manifest': str(manifest), **result, 'originals_retained': True}
+
+
+def verify_products(folder, check=None, pending=False):
+    """Re-hash every file of a final-products folder against its manifest; the folder must hold exactly the
+    manifest's files (no symlinks, nothing unrecorded)."""
+    check = check or (lambda: None)
+    folder = Path(folder)
+    manifest = folder / PRODUCTS_SIDECAR / 'manifest.json'
+    if not manifest.is_file() or manifest.is_symlink():
+        raise VaultError(f'no final-products manifest in {folder}')
+    doc = read_json(manifest)
+    entries = _products_entries(doc)
+    if not pending and doc.get('status') != 'verified':
+        raise VaultError('the final-products archive is not marked verified')
+    expected = {e['path'] for e in entries} | {f'{PRODUCTS_SIDECAR}/manifest.json'}
+    actual = set()
+    for d, dirs, names in os.walk(folder, followlinks=False, onerror=walk_error):
+        for n in dirs + names:
+            if (Path(d) / n).is_symlink():
+                raise VaultError(f'unexpected symlink in the final-products archive: {n}')
+        actual.update(str((Path(d) / n).relative_to(folder)) for n in names)
+    if actual != expected:
+        extra, missing = sorted(actual - expected), sorted(expected - actual)
+        raise VaultError(f'final-products layout differs from its manifest (unexpected {extra[:3]}, missing {missing[:3]})')
+    for e in entries:
+        check()
+        p = safe_under(folder, e['path'])
+        if p.stat().st_size != e['size'] or sha256(p) != e['sha256']:
+            raise VaultError(f'final-products integrity failed: {e["path"]}')
+    return {'status': 'verified', 'file_count': doc['file_count'], 'total_bytes': doc['total_bytes'],
+            'manifest_sha256': sha256(manifest)}
+
+
 class Vault:
     def __init__(self, config, inspector=None, locator=None):
         self.config_path = Path(config).expanduser()
@@ -509,10 +650,11 @@ class Vault:
 
     @staticmethod
     def refuse_nested(root, folder):
-        """An envelope may not sit inside another envelope (for example in its immutable data/)."""
+        """An envelope may not sit inside another envelope (for example in its immutable data/), nor inside a
+        final-products film folder."""
         cursor = folder.parent
         while cursor != root and cursor.is_relative_to(root):
-            if (cursor / 'manifest.json').is_file():
+            if (cursor / 'manifest.json').is_file() or (cursor / PRODUCTS_SIDECAR / 'manifest.json').is_file():
                 raise VaultError(f'destination is inside another archive envelope ({cursor.relative_to(root)}); choose a separate path')
             cursor = cursor.parent
 
@@ -619,27 +761,7 @@ class Vault:
             target = safe_under(destination, e['path'])
             if target.exists():
                 continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            fd, temporary = tempfile.mkstemp(prefix='.vault-copy-', dir=stage)
-            try:
-                h = hashlib.sha256()
-                with os.fdopen(fd, 'wb') as out, original.open('rb') as inp:
-                    for data in iter(lambda: inp.read(1024 * 1024), b''):
-                        h.update(data)
-                        out.write(data)
-                    out.flush()
-                    os.fsync(out.fileno())
-                if h.hexdigest() != e['sha256'] or Path(temporary).stat().st_size != e['size']:
-                    raise VaultError(f'source changed during copy: {e["path"]}')
-                if sha256(temporary) != e['sha256']:
-                    raise VaultError(f'copied bytes failed verification: {e["path"]}')
-                self.connected()
-                os.chmod(temporary, e.get('mode', 0o644) & 0o777)
-                os.link(temporary, target)  # exclusive publication, never replace an existing file
-                os.utime(target, ns=(e.get('mtime_ns', 0), e.get('mtime_ns', 0)))
-            finally:
-                if os.path.exists(temporary):
-                    os.unlink(temporary)
+            copy_verified(original, target, e, stage, check=self.connected)
 
         for link in symlinks:
             self.connected()
@@ -717,6 +839,27 @@ class Vault:
                     raise VaultError(f'restored bytes failed verification: {e["path"]}')
             return {'status': 'restored', 'destination': str(destination), 'file_count': doc['file_count'],
                     'total_bytes': doc['total_bytes'], 'vault_copy_retained': True}
+
+    def archive_products(self, relative, files, doc):
+        """A final-products archive (<Collection>/<Film>/ with films, covers and a .provenance/ sidecar holding the
+        manifest): copy-first and checksum-verified, like archive, but without a data/ wrapper. The lifecycle gate
+        is the caller's (cleanup.py archive-products)."""
+        args = {'archive': str(relative), 'files': len(files)}
+        with self.journal.operation('archive-products', args, resume='cleanup.py archive-products ... --vault --apply') as op:
+            with self.locked() as root:
+                folder = self.archive_path(root, relative)
+                self.refuse_nested(root, folder)
+                for f in files:
+                    src = Path(f['source']).resolve()
+                    if src.is_relative_to(root):
+                        raise VaultError('a final product already lies inside the vault; nothing copied')
+                op['result'] = write_products(folder, files, doc, check=self.connected)
+                op['result']['archive'] = str(relative)
+                return op['result']
+
+    def verify_products(self, relative):
+        with self.locked() as root:
+            return verify_products(self.archive_path(root, relative), check=self.connected)
 
     @property
     def keys(self):

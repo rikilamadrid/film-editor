@@ -13,10 +13,14 @@ archive stays with `vault.py reclaim-plan/reclaim-apply` (`references/lifecycle.
 |---|---|
 | "what is taking up space?", "how big is this project?" | `cleanup.py space --project <root>` (read-only; alias `inventory`) |
 | "v04 is approved", "approve v04, keep v02", "clean up the old versions" | `cleanup.py approve-version --project <root> --version v04 [--keep v02] [--film "LIS YT"] --by "<director>"` |
-| "the film is final, close it out", "final cleanup" | `cleanup.py closeout --project <root>` (profile `final-cut`) |
+| "the film is final, close it out", "final cleanup", "archive this production" | `cleanup.py archive-products --project <root> (--to DIR \| --vault)` then `cleanup.py closeout --project <root>` (default profile `final-products`) |
+| "keep the Premiere project, I may re-edit it" | `cleanup.py closeout --project <root> --profile final-cut` |
 | "keep everything editable, just clear caches" | `cleanup.py closeout --project <root> --profile full` |
-| "keep only what plays, I won't re-edit this" | `cleanup.py closeout --project <root> --profile playback` (see below) |
+| "keep only what plays" (older wording, originals always kept) | `cleanup.py closeout --project <root> --profile playback` |
 | "go ahead" (after reading the summary) | `cleanup.py apply --project <root> --plan ID --confirm TOKEN [--exclude PATH ...]` |
+| "yes, I won't re-edit it" (only after the summary said it ends re-editing) | add `--remove-editable-project` to that apply |
+| "I have another copy of the footage on drive X" | `cleanup.py record-copy --project <root> --path REL --copy /Volumes/X/...` |
+| "how would my old archives look in the new layout?" | `cleanup.py migration-proposal --archive VAULT_RELATIVE` (or `--envelope DIR`), read-only |
 | "did it work?", "how much did we free?" | `cleanup.py verify --project <root> --plan ID` |
 | "bring back X", "undo the cleanup" | `cleanup.py recover --project <root> --plan ID [--path REL ...]` |
 | "what cleanups are there?" | `cleanup.py list --project <root>` (or `status --plan ID`) |
@@ -59,7 +63,7 @@ Version cleanup supersedes only versions **older** than the approved one; newer 
 **Apple Photos evidence.** Inventory and plans annotate protected originals that `photos_verify.py verify` found
 byte-identical in Apple Photos (`photos_evidence`, valid while the file's size and modification time are unchanged)
 and count them in the summary. It is evidence only, `photos-verified`, never an independent backup: it does not
-change any classification or make an original removable.
+change any classification and never makes an original removable alone (see `final-products` below).
 
 ## Profiles
 
@@ -67,11 +71,37 @@ change any classification or make an original removable.
 |---|---|---|
 | version cleanup (`approve-version`) | superseded exports, build folders and timeline XML, experiment renders, graphics renders, audio intermediates, photo compositions of older versions; caches | everything else; the lifecycle state does not change; the approval is recorded in `.film-editor/versions.json` |
 | `full` | verified caches and temporary previews only | the editable project, deliverables, sources, history, creative assets |
-| `final-cut` (default) | the above plus discovery analysis, scratch renders, older auto-saves (newest kept) | final videos, covers, publication assets, the project and every file its retained sequences use, originals, metadata, QA, credits |
+| `final-products` (default) | version cleanup plus discovery, caches, the editable `.prproj` and every auto-save, the outputs the approved version's build plans and graphics specs declare, thumbnail/cover options, Adobe editable sources and their intermediate inputs, and originals **only** when their preservation elsewhere is verified (below) | the final films (platform exports, master), the approved thumbnail and cover, approved extras, provenance and licensing records, metadata, originals without verified preservation, unknown files |
+| `final-cut` (optional: keeps editability) | the above plus discovery analysis, scratch renders, older auto-saves (newest kept) | final videos, covers, publication assets, the project and every file its retained sequences use, originals, metadata, QA, credits |
 | `playback` (exceptional) | also the editable `.prproj`, its auto-saves, and the outputs the approved version's build plans and graphics specs declare (never what they use as inputs; media without derivation metadata is an original) | playback deliverables, covers, publication docs, originals (never removed) |
 
-`playback` removes timeline re-editing. The summary says so, and apply needs a second, separate flag
-`--remove-editable-project`; without it apply is refused.
+Choosing a profile is not permission to lose editability. Whenever a `final-products` plan removes editable project
+material (the `.prproj`, auto-saves, build plans, graphics and editable sources, intermediates needed to re-edit),
+and always for `playback`, the summary says in bold "this ends timeline re-editing", and apply needs the second,
+separate flag `--remove-editable-project`; without it apply is refused and nothing moves. Say it plainly to the
+director and wait for that second yes.
+
+A `final-products` closeout needs the delivery package (`exports/delivery.json`): what it names as final is what
+stays. Final films are `exports[].file` and `master`; covers are `youtube_thumbnail.file` and `reel_cover.file`
+(options and `sources` are working material); `extras` lists additional approved deliverables; `metadata`,
+`rights`, `licenses`, `credits`, the QA records and files under `rights/`, `licenses/`, `credits/`, `provenance/`
+… are provenance. Without a package the plan is blocked. Editable sources inside a folder named `source` (or any
+source folder) stay: they are treated as originals.
+
+**Originals (footage, photos, ZIPs, audio sources).** Only `final-products` may propose one, and only when its
+preservation elsewhere is verified now: (1) a copy in the production's recorded, verified vault envelope (same
+path or same content; every envelope file is re-hashed at plan and again at apply, a mismatch refuses the whole
+apply), or (2) a recorded `second-independent-copy` (`cleanup.py record-copy`: on another volume, outside the
+production, not a hard link; the copy is re-hashed at plan and at apply). `photos-verified` evidence (Apple Photos,
+same account) is shown and counted but never enough alone: those originals stay. An original another production or
+a symlink still uses stays. Unknown files always stay.
+
+**Adobe-generated assets.** An asset made by After Effects, Photoshop, … carries `<output>.splice87.json`
+(`{"kind": "splice87/derived-asset", "version": "v04", "app": …, "editable_sources": [rel], "inputs": [rel],
+"outputs": [rel], "generator": …}`, paths relative to the production root). Its version attributes the outputs
+(which follow their deliverable like any render); the editable sources and inputs are editable material: kept by
+version cleanup, `full` and `final-cut`, removable by `final-products` and `playback` only with
+`--remove-editable-project`, and never when an input is an original without verified preservation.
 
 Closeout needs the production **Approved** (or in Local cleanup); a production with no lifecycle record is Active
 and is refused. Protected productions are always refused.
@@ -82,9 +112,32 @@ sequences through the Premiere connector, save, then make a new plan: files used
 candidates then. Without the connector, report the blocker; the files stay, because apply never moves anything the
 project still references.
 
-**Reusable contributions.** Before a `final-cut` or `playback` closeout discards experiments, text specs and notes
+**Reusable contributions.** Before a `final-products`, `final-cut` or `playback` closeout discards experiments, text specs and notes
 (motion specs, art direction, technique notes, graphics specs) are copied, with private paths replaced, to
 `FILM_EDITOR_HOME/contributions/<production>/` with an `index.json`. Media is never copied there.
+
+## The final-products archive
+
+`cleanup.py archive-products --project <root> --to DIR` (a local folder the director names; no vault needed) or
+`--vault` (the configured Film Vault, identity-checked and locked) creates one canonical folder per film:
+
+```
+<Collection>/<Film>/
+  <final films>.mp4, <approved covers>.jpg, <approved extras>
+  .provenance/manifest.json            files, sizes, SHA-256, roles, sources, approval facts (no history)
+  .provenance/records/<production path> credits, rights and licences, publication texts, QA, delivery package
+```
+
+No `data/` wrapper, no editable project, no production history; byte-identical deliverables (a master equal to the
+YouTube export) are stored once, the manifest listing every role. Without `--apply` it reports the layout only.
+With it, every file is copied first into a staging file, hashed, published with an exclusive link (nothing is ever
+replaced; a conflicting file refuses), the folder re-verified against the manifest (nothing unrecorded, no symlink)
+and the manifest marked verified; rerunning resumes. The production is never changed except for the record
+`.film-editor/final-products.json`, which the closeout summary reports. `vault.py` keeps reading existing envelopes
+unchanged. `cleanup.py migration-proposal --archive VAULT_RELATIVE` (or `--envelope DIR`) reads an existing
+envelope's manifest and archived delivery package and prints how it would map to this layout, what it would collapse
+and what would stay behind (editable project, originals, history). It writes nothing and restructures nothing:
+adopting the layout means a new `archive-products` from the production or a restored copy, keeping the envelope.
 
 ## Apply safeguards (fail closed)
 
