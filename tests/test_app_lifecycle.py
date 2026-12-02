@@ -11,7 +11,6 @@ Regressions encoded here:
   never send keystrokes or signals to applications.
 """
 import json, os, re, sys, tempfile, unittest
-os.environ.setdefault("SPLICE87_APP_BOUNDARY", "fake")   # unit tests never launch or drive real apps
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -239,6 +238,23 @@ class Lifecycle(unittest.TestCase):
         (ext / "manifest.xml").write_text("<Extension Id=\"com.premiereconnector.agent\"/>")
         self.assertTrue(al.agent_installed(ext.parent))
 
+
+
+_BOUNDARY_SAVED = None
+
+
+def setUpModule():
+    """Unit tests never launch or drive real applications (SPLICE87_APP_BOUNDARY=fake, inherited by subprocesses)."""
+    global _BOUNDARY_SAVED
+    _BOUNDARY_SAVED = os.environ.get("SPLICE87_APP_BOUNDARY")
+    os.environ["SPLICE87_APP_BOUNDARY"] = "fake"
+
+
+def tearDownModule():
+    if _BOUNDARY_SAVED is None:
+        os.environ.pop("SPLICE87_APP_BOUNDARY", None)
+    else:
+        os.environ["SPLICE87_APP_BOUNDARY"] = _BOUNDARY_SAVED
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
