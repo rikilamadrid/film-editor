@@ -17,6 +17,17 @@ VIDEO = {'.mp4', '.mov', '.m4v', '.webm', '.mkv'}
 IMAGE = {'.jpg', '.jpeg', '.png'}
 
 
+def in_payload(library, path):
+    """True for a manifest inside an envelope's own 'data' payload (the envelope root holds a manifest.json).
+    A folder named 'data' elsewhere in the library path does not hide an envelope."""
+    folder = path.parent
+    while folder != library:
+        if folder.name == 'data' and (folder.parent / 'manifest.json').is_file():
+            return True
+        folder = folder.parent
+    return False
+
+
 def collect(root, stats=None):
     root = Path(root).resolve(strict=True)
     films, assets = [], []
@@ -25,7 +36,7 @@ def collect(root, stats=None):
         stats.setdefault(key, [])
     library = V.safe_under(root, '01 - Film Library')
     for path in sorted(library.rglob('manifest.json')):
-        if 'data' in path.relative_to(library).parts or path.is_symlink():
+        if in_payload(library, path) or path.is_symlink():
             continue
         doc = V.read_json(path)
         if doc.get('status') != 'verified' or doc.get('schema_version') != 1 or not isinstance(doc.get('entries'), list):
