@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import adobe_ame as ame
@@ -17,6 +18,12 @@ def clip(path, codec=('libx264', 'yuv420p')):
 
 
 class FileJobQaTests(unittest.TestCase):
+    def setUp(self):
+        # deterministic: the 60 GiB floor is tested in test_adobe_common, not against this machine's free space
+        patcher = mock.patch.object(ame, 'storage_check', return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def folder(self, root):
         clip(root / 'source.mov', ('mpeg4', 'yuv420p'))
         (root / 'p.epr').write_text('preset')
