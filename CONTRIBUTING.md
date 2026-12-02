@@ -31,6 +31,7 @@ python3 tests/test_audio.py      # audio scripts (needs ffmpeg)
 python3 tests/test_production.py # plan builder, render match, reframing, events, subject QA, VLM client (needs ffmpeg)
 python3 tests/test_session.py    # session leases; run it from inside a Claude Code or Codex session
 python3 tests/test_photos.py     # Apple Photos import with a mocked osxphotos
+python3 tests/test_media_intelligence.py  # catalogue, fake PhotoKit fetch, triage, transcription, sheets
 python3 tests/test_photo_ingest.py   # photo ingest, EXIF, contact sheets (needs ffmpeg)
 python3 tests/test_motion_render.py  # geo layer and title regression (macOS with swift; skips elsewhere)
 ```
@@ -47,4 +48,4 @@ Changes that touch Premiere behaviour should be exercised in a **disposable sand
 
 ## Releases
 
-Semantic versioning: PATCH for fixes, documentation and maintenance; MINOR for new backward-compatible capabilities and integrations; MAJOR for breaking changes, with migration notes. Published tags and releases are never moved or rewritten. The version lives in two places, `SKILL.md` (`metadata.version`) and the top released entry of `CHANGELOG.md`; a test keeps them in step. Each release is a tag on a revision that passed CI.
+Semantic versioning: PATCH for fixes, documentation and maintenance; MINOR for new backward-compatible capabilities and integrations; MAJOR for breaking changes, with migration notes. Published tags and releases are never moved or rewritten. The version lives in two places, `SKILL.md` (`metadata.version`) and the top released entry of `CHANGELOG.md`; a test keeps them in step. Each release is a tag on a revision that passed CI. Maintainers publish only through `tools/release.py check|publish vX.Y.Z --pr N`: it refuses unless the PR is merged, CI is green on the merge commit, and that commit carries the version, changelog section and release notes; each step runs alone and is confirmed before the next.

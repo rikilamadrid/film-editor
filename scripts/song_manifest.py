@@ -23,7 +23,6 @@ import difflib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,8 +36,8 @@ EVIDENCE_TYPES = ("lyrics", "melody", "recognition", "setlist", "visual", "tempo
 VERIFIED_MIN_CONFIDENCE = 0.8
 VERIFIED_MIN_EVIDENCE_TYPES = 2
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from splice_home import data_home  # noqa: E402
-DEFAULT_MODEL = "models/ggml-large-v3-turbo.bin"   # relative to the data home (~/.splice87), resolved at call time
+import whisper_local as W  # noqa: E402  (whisper.cpp discovery shared with transcribe.py)
+DEFAULT_MODEL = W.DEFAULT_MODEL   # relative to the data home (~/.splice87), resolved at call time
 
 
 class ManifestError(Exception):
@@ -213,12 +212,12 @@ def extract_window(clip, t_in, t_out, wav):
 def transcribe_window(clip, t_in, t_out, model=None, language="auto", binary=None, runner=subprocess.run):
     """Transcript text of one clip window with whisper.cpp. The model path is configurable
     (FILM_EDITOR_WHISPER_MODEL, else DEFAULT_MODEL); the binary is FILM_EDITOR_WHISPER_CLI or whisper-cli."""
-    model = Path(os.path.expanduser(model or os.environ.get("FILM_EDITOR_WHISPER_MODEL") or str(data_home() / DEFAULT_MODEL)))
-    binary = binary or os.environ.get("FILM_EDITOR_WHISPER_CLI") or "whisper-cli"
+    model = W.model_path(model)
+    binary = W.cli(binary)
     if not model.is_file():
         raise ManifestError(f"whisper model not found: {model} (download a ggml model, or pass --model)")
-    if runner is subprocess.run and not shutil.which(binary) and not Path(binary).is_file():
-        raise ManifestError(f"{binary} not found: install whisper.cpp (brew install whisper-cpp), or set FILM_EDITOR_WHISPER_CLI")
+    if runner is subprocess.run and not W.cli_found(binary):
+        raise ManifestError(f"{binary} not found: {W.CLI_HINT}")
     with tempfile.TemporaryDirectory(prefix="fe-whisper-") as td:
         wav, prefix = Path(td) / "window.wav", Path(td) / "window"
         extract_window(clip, t_in, t_out, wav)

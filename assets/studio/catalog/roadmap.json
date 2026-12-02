@@ -1,0 +1,5 @@
+{
+  "section": "roadmap",
+  "about": "Planned work. Nothing here is available today; entries move to another section only after a production, tests and documentation (docs/roadmap.md, 'How a capability moves from a production into a release').",
+  "entries": []
+}

@@ -1,0 +1,46 @@
+{
+  "_comment": "Synthetic example. Copy to <project root>/editing/production-config.json and replace everything. The real file names people and events: keep it private, out of any repository. Used by boundaries.py, triage_merge.py (--config) and status_page.py (--config). See references/media-intelligence.md.",
+  "production": "Example Year Film",
+  "subject": {
+    "key": "alex",
+    "name": "Alex",
+    "description": "child, eight during the window; often wears a red cap; what the poster reviewer should look for",
+    "not_subject": [
+      {"name": "Sam", "description": "younger sibling; their own moments belong to their own film"}
+    ],
+    "not_subject_role": "sibling",
+    "photos_people_tag": null,
+    "people_tag_notes": "No Photos People tag reliably identifies the subject; identity comes from visual evidence, and uncertain cases stay 'uncertain'.",
+    "reference_codes": ["V0003", "V0011"]
+  },
+  "window": {
+    "start": "2031-03-01",
+    "end": "2032-03-01",
+    "date_basis": "original capture date in the capture's local time zone (the first 10 characters of `created`)",
+    "end_note": "include the next birthday celebration even if it is held a few days after the end date"
+  },
+  "exclusions": [
+    {"id": "previous-birthday", "reason": "previous birthday celebration (already in last year's film)", "type": "event",
+     "codes": ["V0001", "V0002"], "status": "confirmed by the director"},
+    {"id": "school-concert", "reason": "concert recording of other children; no consent to use", "type": "consent",
+     "codes": ["V0020"], "status": "inferred from posters - ask the director"},
+    {"id": "rendered-edits", "reason": "rendered edits saved into the library, not source footage", "type": "derived",
+     "codes": ["V0090"], "status": "inferred from posters"}
+  ],
+  "subject_roles": {
+    "primary": "the subject is the primary subject",
+    "interaction": "the subject interacting with the sibling or other people",
+    "present": "the subject present but not the focus",
+    "heard": "the subject heard but not visible",
+    "context": "places, home and recurring activities that support the story",
+    "sibling": "focused on the sibling (their own film)",
+    "unrelated": "unrelated footage (adults' outings, work, accidental recordings)",
+    "uncertain": "subject identity uncertain - needs review"
+  },
+  "role_weights": {"primary": 2.5, "interaction": 2.0, "present": 0.8, "heard": 1.2, "context": 0.3,
+                   "sibling": -3.0, "unrelated": -4.0, "uncertain": 0.0},
+  "role_rules": {
+    "companion_words": ["mum", "mother", "dad", "father", "friend", "cousin", "grand", "kids", "man", "woman"]
+  },
+  "coverage": {"relevant_roles": ["primary", "interaction", "present", "heard"]}
+}

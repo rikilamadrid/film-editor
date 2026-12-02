@@ -77,6 +77,7 @@ SPLICE 87 brings a documented creative library: 57 technique cards chosen by nar
 - [Capabilities](docs/capabilities.md) — what it can do today, and how well each part is verified
 - [Workflows](docs/workflows.md) — travel reels, vertical films, documentaries, archive remasters
 - [Technique library](references/techniques/INDEX.md) and [motion kit](references/motion-kit.md)
+- [SPLICE 87 Studio](references/studio.md) — a local visual catalogue for comparing looks, hearing the sounds and copying commands (`python3 scripts/studio.py build`)
 - [Film Vault](docs/film-vault.md) and [YouTube archive](docs/youtube-archive.md) — optional archival tools
 
 ## Supported applications

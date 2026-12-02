@@ -1,0 +1,15 @@
+{
+  "section": "sound",
+  "about": "Designed, generated sound for graphics. Categories and palettes come from the code (sfx_synth.py, sfx_cues.py); each category's job and leave-out are read from references/sfx-vocabulary.md.",
+  "entries": [
+    {"id": "sound.synth", "title": "Procedural SFX library", "status": "working", "requires": ["python3", "ffmpeg (spectrograms only)"],
+     "command": "python3 scripts/sfx_synth.py build --out sfx-library --variants 4",
+     "evidence": "tests/test_audio.py: deterministic bytes per seed, peaks, loops; capability matrix D for original mechanical accents (V)."},
+    {"id": "sound.cues", "title": "Cue sheet to SFX stem", "status": "working", "requires": ["python3", "ffmpeg (loudness)"],
+     "command": "python3 scripts/sfx_cues.py --cues cues.json --duration 11 --out stem.wav --palette paper --seq-in 0 --fps 30 --dialogue-lufs -16",
+     "evidence": "tests/test_audio.py and kit tests: sample-accurate placement, density rules, report and native_build fragment."},
+    {"id": "sound.kit_sfx", "title": "Graphic with its own SFX stem", "status": "working", "requires": ["swiftc", "ffmpeg"],
+     "command": "python3 scripts/motion_kit.py render route_map --style editing/art-direction.json --content route.json --out graphics/route_v01 --sfx",
+     "evidence": "K: kit tests (cue sheet and stem written beside the movie)."}
+  ]
+}

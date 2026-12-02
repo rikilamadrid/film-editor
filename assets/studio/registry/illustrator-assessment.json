@@ -1,0 +1,19 @@
+{
+  "id": "illustrator-assessment",
+  "section": "planned",
+  "title": "Adobe Illustrator assessment",
+  "app": "illustrator",
+  "status": "planned",
+  "summary": "Decide whether native vector maps and type add anything the motion kit's Natural Earth maps and title components do not.",
+  "requires": [
+    "Illustrator"
+  ],
+  "command": "",
+  "evidence": "docs/roadmap.md: planned, not implemented; an assessment first.",
+  "preview": {
+    "kind": "none",
+    "generate": "",
+    "path": ""
+  },
+  "editable_source": ".ai"
+}
