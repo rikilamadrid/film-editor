@@ -517,5 +517,280 @@
   "building: Vision rarely emits 'building' itself on these frames; the synonym table maps it to 'structure' (0.47 on the palazzo shot, 0.38 on the palazzo crop).",
   "The test pattern is labelled document/chart/diagram, not a scene.",
   "'gondolier' and 'singing' are not in the vocabulary: the query matches nothing and says so."
- ]
+ ],
+ "library_run": {
+  "what": "Library index (--library) in a scratch data home, captured 2026-12-02: the folder above ('lib') plus a synthetic production 'Venice Film' (CLAUDE.md) holding a 960 px q6 re-encode of the photograph and a byte copy of the palazzo crop.",
+  "query_boats_on_the_water_near_buildings": {
+   "concepts": [
+    "boats",
+    "water",
+    "buildings"
+   ],
+   "all_concepts_matched": true,
+   "results": [
+    {
+     "source": "lib",
+     "clip": "canal-boats-crop.jpg",
+     "t": 0.0,
+     "match": "all",
+     "concepts_matched": 3,
+     "coverage": 1.0,
+     "score": 0.6831,
+     "matched": [
+      [
+       "water",
+       0.3452
+      ],
+      [
+       "boat",
+       0.2661
+      ],
+      [
+       "structure",
+       0.0897
+      ]
+     ]
+    },
+    {
+     "source": "lib",
+     "clip": "venice-cuts.mp4",
+     "t": 2.0,
+     "match": "all",
+     "concepts_matched": 3,
+     "coverage": 1.0,
+     "score": 0.6087,
+     "matched": [
+      [
+       "water",
+       0.3362
+      ],
+      [
+       "boat",
+       0.1719
+      ],
+      [
+       "structure",
+       0.1257
+      ]
+     ]
+    },
+    {
+     "source": "lib",
+     "clip": "grand-canal.jpg",
+     "t": 0.0,
+     "match": "all",
+     "concepts_matched": 3,
+     "coverage": 1.0,
+     "score": 0.5188,
+     "matched": [
+      [
+       "water",
+       0.3338
+      ],
+      [
+       "structure",
+       0.1189
+      ],
+      [
+       "boat",
+       0.0899
+      ]
+     ]
+    },
+    {
+     "source": "Venice Film",
+     "clip": "grand-canal-960.jpg",
+     "t": 0.0,
+     "match": "all",
+     "concepts_matched": 3,
+     "coverage": 1.0,
+     "score": 0.5046,
+     "matched": [
+      [
+       "water",
+       0.3169
+      ],
+      [
+       "structure",
+       0.1613
+      ],
+      [
+       "boat",
+       0.0587
+      ]
+     ]
+    },
+    {
+     "source": "lib",
+     "clip": "blue-field.mp4",
+     "t": 0.0,
+     "match": "partial",
+     "concepts_matched": 1,
+     "coverage": 0.341,
+     "score": 0.0798,
+     "matched": [
+      [
+       "water",
+       0.0798
+      ]
+     ]
+    },
+    {
+     "source": "Venice Film",
+     "clip": "palazzo-copy.jpg",
+     "t": 0.0,
+     "match": "partial",
+     "concepts_matched": 1,
+     "coverage": 0.282,
+     "score": 0.3074,
+     "matched": [
+      [
+       "structure",
+       0.3843
+      ]
+     ]
+    }
+   ]
+  },
+  "query_gondolier_singing_on_the_canal": {
+   "concepts": [
+    "canal"
+   ],
+   "unmatched_words": [
+    "gondolier",
+    "singing"
+   ],
+   "fallback": "no Vision label: not searched; look for it by contact-sheet review (triage_sheets.py / deep_sheets.py) or ask the director",
+   "results": [
+    {
+     "source": "lib",
+     "clip": "venice-cuts.mp4",
+     "t": 0.0,
+     "match": "all",
+     "concepts_matched": 1,
+     "coverage": 1.0,
+     "score": 0.2918,
+     "matched": [
+      [
+       "water_body",
+       0.3647
+      ]
+     ]
+    },
+    {
+     "source": "lib",
+     "clip": "canal-boats-crop.jpg",
+     "t": 0.0,
+     "match": "all",
+     "concepts_matched": 1,
+     "coverage": 1.0,
+     "score": 0.2762,
+     "matched": [
+      [
+       "water_body",
+       0.3452
+      ]
+     ]
+    },
+    {
+     "source": "lib",
+     "clip": "grand-canal.jpg",
+     "t": 0.0,
+     "match": "all",
+     "concepts_matched": 1,
+     "coverage": 1.0,
+     "score": 0.267,
+     "matched": [
+      [
+       "water_body",
+       0.3338
+      ]
+     ]
+    }
+   ]
+  },
+  "dupes": {
+   "threshold": 0.5,
+   "exact": [
+    [
+     "[lib] palazzo-crop.jpg",
+     "[Venice Film] palazzo-copy.jpg"
+    ]
+   ],
+   "near": [
+    {
+     "max_pair_distance": 0.4169,
+     "files": [
+      "[lib] grand-canal.jpg",
+      "[lib] venice-cuts.mp4",
+      "[Venice Film] grand-canal-960.jpg"
+     ]
+    }
+   ]
+  },
+  "incremental": {
+   "move": {
+    "considered": 2,
+    "indexed": 0,
+    "unchanged": 2,
+    "moved": 1,
+    "restored": 0,
+    "missing": 0,
+    "errors": 0,
+    "frames": 0,
+    "held_back": 0,
+    "held_removed": 0,
+    "index": "<scratch data home>/visual-library"
+   },
+   "missing": {
+    "considered": 1,
+    "indexed": 0,
+    "unchanged": 1,
+    "moved": 0,
+    "restored": 0,
+    "missing": 1,
+    "errors": 0,
+    "frames": 0,
+    "held_back": 0,
+    "held_removed": 0,
+    "index": "<scratch data home>/visual-library"
+   },
+   "restored": {
+    "considered": 2,
+    "indexed": 0,
+    "unchanged": 2,
+    "moved": 0,
+    "restored": 1,
+    "missing": 0,
+    "errors": 0,
+    "frames": 0,
+    "held_back": 0,
+    "held_removed": 0,
+    "index": "<scratch data home>/visual-library"
+   },
+   "note": "palazzo-copy.jpg moved to selects/ (recorded as moved, no re-analysis); grand-canal-960.jpg taken away (missing, row kept) and put back (restored)."
+  },
+  "permissions": "visual-library/ and thumbs/ folders drwx------; visual_index.sqlite and every thumbnail -rw-------",
+  "feature_print_calibration": {
+   "note": "distance from the photograph (Vision feature prints, macOS 26)",
+   "q2_reencode": 0.032,
+   "graded": 0.142,
+   "mirrored": 0.2,
+   "half_size_q2": 0.277,
+   "crop_95_percent": 0.363,
+   "third_size_q10": 0.468,
+   "other_framing_boats_crop": 0.573,
+   "other_framing_palazzo_crop": 0.764,
+   "unrelated_range": [
+    0.86,
+    1.2
+   ],
+   "chosen_near_duplicate_threshold": 0.5
+  },
+  "observations": [
+   "Four files matched all three concepts (boat, water, building via structure); the blue test card matched only water and follows them as a partial (OR) match.",
+   "'gondolier' and 'singing' have no Vision label: they are reported with the contact-sheet fallback and only 'canal' is searched.",
+   "dupes found the byte copy across the two sources (exact) and the re-encode (near, 0.417); venice-cuts.mp4 joins the near group because its first shot is the photograph."
+  ]
+ }
 }
