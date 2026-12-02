@@ -93,19 +93,43 @@ prmcp is MIT-licensed, by zahediamrei, based on antipaster/Adobe-Premiere-Pro-MC
 | Status | **Tested against a mock server** (pagination, errors, redaction); not exercised against Google in this release |
 | Limits | No stream formats, so no `fetch` from it; `/c/` custom URLs cannot be resolved (use the @handle) |
 
-## Apple Photos (osxphotos)
+## Apple Photos (PhotoKit, optional osxphotos)
+
+One subsystem: every Photos operation goes through the PhotoKit helper `scripts/photos_kit.swift` (`status`, `index`, `hash`, `export`; compiled once into the data folder) and `scripts/photos_lib.py`, which share one private index. Entry points: `photos_import.py` (a bounded selection, osxphotos), `photos_verify.py` (byte identity) and `media_catalog.py` (a large library catalogued and fetched on demand).
 
 | | |
 |---|---|
-| Purpose | Bring a production's footage and photos out of a Photos library by date window, album and optional keyword (`scripts/photos_import.py`): `inspect` reports counts, the photo/video split, total size and how many originals are iCloud-only, without downloading; `import` exports unedited originals of exactly that selection into the project, downloading iCloud-only originals through Photos; `verify` re-hashes them |
+| Purpose | Bring a production's footage and photos out of a Photos library by date window, album and optional keyword (`scripts/photos_import.py`): `inspect` reports counts, the photo/video split, total size and how many originals are iCloud-only, without downloading; `import` exports unedited originals of exactly that selection into the project, downloading iCloud-only originals through Photos; `verify` re-hashes them. `scripts/photos_verify.py` (PhotoKit through `scripts/photos_kit.swift`, no osxphotos) indexes the library, matches local originals by name and size, and verifies them byte for byte by streaming each original into SHA-256 without writing a file; the result is `photos-verified` evidence (another copy on the same account, not an independent backup) |
 | Required | Optional. Without it, copy files out of Photos yourself (File → Export Unmodified Original) and analyse that folder |
 | Platforms | macOS only |
 | Install | You install it: `uv tool install osxphotos` or `python3 -m pip install --user osxphotos`. Point `FILM_EDITOR_OSXPHOTOS` at a specific binary if needed. The script never installs it |
 | Licence | osxphotos is MIT-licensed, by Rhet Turnbull. It is not bundled or modified here |
 | Permissions | macOS asks you to allow your terminal to access Photos (and, for iCloud downloads, to control Photos). Write access to the project's `00 - Source/photos/` and `.film-editor/ingest/` |
 | Privacy | Local, except that iCloud-only originals are downloaded by Photos from your own iCloud library. The manifest records identifiers, filenames, capture dates, sizes, hashes and cloud status; people, places and descriptions stay in the JSON sidecars inside the project. Nothing goes into this repository |
-| Status | **Tested with a mocked osxphotos** (`tests/test_photos.py`). The command sequence it automates (query, then export with `--skip-edited --download-missing --use-photokit`, size check against the library, SHA-256, read-only) was used by hand in a personal production with osxphotos 0.78.1 |
-| Limits | A date window or an album is required: the whole library is never selected. `--to-date` is exclusive. iCloud downloads are slow (in one production, about 60 assets and 1.6 GB took about 7 minutes) and need Photos running and signed in. Byte identity is checked against the library's `original_filesize`; Live Photo video and RAW companions have no library size, so they are hashed but marked unverified. Burst frames other than the key photo are not exported with `--download-missing` |
+| Status | **Tested with a mocked osxphotos** (`tests/test_photos.py`) and a fake PhotoKit tool (`tests/test_photos_verify.py`; the Swift tool is compiled in tests, never run against a library). The command sequence it automates (query, then export with `--skip-edited --download-missing --use-photokit`, size check against the library, SHA-256, read-only) was used by hand in a personal production with osxphotos 0.78.1 |
+| Limits | A date window or an album is required: the whole library is never selected. `--to-date` is exclusive. iCloud downloads are slow (in one production, about 60 assets and 1.6 GB took about 7 minutes) and need Photos running and signed in. Byte identity is checked against the library's `original_filesize`; Live Photo video and RAW companions have no library size, so they are hashed but marked unverified. Burst frames other than the key photo are not exported with `--download-missing`. `photos_verify.py` reads file sizes through an undocumented PhotoKit key (unknown sizes cannot be verified), never requests authorization, downloads iCloud-only originals into the Photos library while verifying (it stops at a free-space floor), and is incomplete under limited access |
+
+## Media catalogue and on-demand iCloud originals (`media_catalog.py`)
+
+| | |
+|---|---|
+| Purpose | Catalogue a large or growing Photos library (or folder) in one private SQLite file with stable ids and change detection; triage from Photos' own previews; fetch only selected originals as read-only managed copies (`references/media-sources.md`) |
+| Required | Optional. Photos discovery needs macOS with `swiftc` (Xcode Command Line Tools); osxphotos adds people, albums, keywords, places and Photos' sound labels when installed. The folder source needs nothing |
+| Permissions | Photos access for the app running the agent (never requested by the tool); Full Disk Access only for the osxphotos enrichment |
+| Privacy | The catalogue, index, posters, sheets and transcripts are private (`<project>/.film-editor/` or the data folder; refused inside this repository). iCloud-only originals are downloaded by Photos from your own library, only for the selection |
+| Status | **Tested with a fake PhotoKit helper and a fake osxphotos** (`tests/test_media_intelligence.py`); the Swift helper is compiled in tests and only asked for refusals. The production that validated the workflow used osxphotos for discovery and export; the unified `photos_kit` index and export path has not yet run against a real library |
+| Limits | Index dates use this Mac's time zone unless osxphotos enriches them; deleted assets are not detected; moving the library changes ids. Fetch stops at a free-space floor (exit 4), records iCloud failures for retry and never marks anything missing |
+
+## whisper.cpp (local transcription)
+
+| | |
+|---|---|
+| Purpose | Timestamped multilingual transcription of catalogued videos with confidence and flags (`scripts/transcribe.py`), and lyric matching for song identification (`scripts/song_manifest.py`). Both use one discovery (`scripts/whisper_local.py`) |
+| Required | Optional |
+| Install | You install it: `brew install whisper-cpp` (MIT) and download a ggml model into the data folder's `models/` (default `ggml-large-v3-turbo.bin`). `FILM_EDITOR_WHISPER_MODEL` and `FILM_EDITOR_WHISPER_CLI` point elsewhere |
+| Privacy | Audio is extracted to a temporary file, transcribed locally and deleted; transcripts stay in `<project>/.film-editor/transcripts/` and the catalogue |
+| Status | **Tested with a fake `whisper-cli`**; validated on real speech in one private production. No model is run in CI |
+| Limits | Accuracy drops on mixed-language and children's speech, distance and wind; low-confidence lines are flagged `uncertain`, never cleaned up |
 
 ## In development
 
@@ -113,7 +137,4 @@ These are being built during a long-form documentary production and are planned 
 
 | Integration | Intended purpose | Planned shape |
 |---|---|---|
-| Apple Photos discovery by place and person | Find footage and photos by place or person, without exporting the library | Extends `photos_import.py`; read-only |
-| iCloud on-demand retrieval per cut | Fetch only the originals a cut needs, after the edit has chosen them | Optional; reports what it would download first (as `photos_import.py inspect` does for a selection) |
-| whisper.cpp | Local multilingual transcription (Spanish, English, mixed) with timestamps, uncertain words marked as uncertain | Optional; model weights downloaded by the user, never bundled |
-| Visual analysis cache | Adaptive frame sampling and contact sheets, analysed once and reused | Builds on `analyze_footage.py` |
+| Dialogue search over transcripts | Find a phrase, a name or laughter across transcripts and jump to the timecode | `media_catalog.py query` on `segments` works today; a dedicated tool is not built |

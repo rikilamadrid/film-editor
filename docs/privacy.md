@@ -26,6 +26,7 @@ Approve per project and say what's in scope, for example: "Downscaled frames and
 
 - `photos_import.py` reads your Photos library through osxphotos only when you run it, and only for the date window or album you name. `inspect` downloads nothing; `import` asks Photos to download iCloud-only originals of that selection from your own iCloud library.
 - Exported originals, JSON sidecars (which can hold people, places and descriptions) and the manifest stay in the project, never in this repository. Viewing frames from them follows the same consent as any footage.
+- `media_catalog.py`, `photos_verify.py` and the triage, deep-sheet and transcription scripts keep their catalogue, index, sheets and transcripts in `<project>/.film-editor/` or the data folder (private files; the catalogue writers refuse a path inside this repository). Privacy holds keep an asset's frames, captions, people and transcripts out of any agent session. Descriptive metadata (people, places, albums, captions) and transcript text reach a session only with an approval for that environment that names them (`references/media-intelligence.md`).
 
 ## Published films (YouTube)
 

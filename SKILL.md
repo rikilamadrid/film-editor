@@ -4,7 +4,7 @@ description: SPLICE 87 (formerly Film Editor) — an autonomous creative studio 
 license: MIT
 compatibility: Designed for Claude Code and Codex on macOS. Premiere editing needs Adobe Premiere Pro with the prmcp premiere-connector MCP server and panel; analysis, music, audio and QA scripts need Python 3.11+ and ffmpeg/ffprobe; motion graphics and OCR use Swift on macOS.
 metadata:
-  version: "1.12.1"
+  version: "1.13.0"
   author: "Lamadrid Labs"
   repository: "https://github.com/rikilamadrid/splice87"
 ---
@@ -98,12 +98,17 @@ measured proposal; read `references/cleanup.md` for the commands.
   recovering about X GB. Your approved film, source media and its dependencies stay protected. Shall I proceed?"
   X comes from the plan's logical and recoverable sizes, never an estimate of your own. The project stays active.
 - **Final cut** ("this is the final cut", "archive this production", "close this project"): move the lifecycle to
-  Approved (`lifecycle.py set approved`, delivery package checked), then `cleanup.py closeout` with the default
-  `final-cut` profile, and summarise what is kept, what goes and the measured space. Offer `full` when they may
-  revisit the film; `playback` only on their request, and say plainly that it ends timeline re-editing (it needs a
-  second, separate confirmation). Archiving to a Film Vault, when one is configured, is the next offer.
+  Approved (`lifecycle.py set approved`, delivery package checked), archive the final products (`cleanup.py
+  archive-products --vault`, or `--to DIR` without a vault: one folder per film with the final videos, approved covers
+  and extras, provenance in a hidden sidecar), then `cleanup.py closeout` with the default `final-products` profile, and
+  summarise what is kept, what goes and the measured space. If the plan removes the editable project, say plainly that
+  this ends timeline re-editing and apply only after a second, separate yes (`--remove-editable-project`). Offer
+  `final-cut` when the director may re-edit and `full` to keep everything editable; `playback` only on request.
+  "Archive it and free the space": after Local cleanup, `cleanup.py reclaim`, then `lifecycle.py set archived`.
 - **Housekeeping** ("show me what is taking up space", "clean up the experiments", "clean up without touching
-  originals"): `cleanup.py space`, then the matching plan. Originals are never candidates in any profile.
+  originals"): `cleanup.py space`, then the matching plan. Originals go only when a verified vault or second
+  independent copy exists; Apple Photos/iCloud verification alone never counts (it is another accessible copy, not a
+  backup).
 - Never start or offer cleanup while the director is still reviewing a cut; creative approval is not permission to
   remove files. One explicit "yes" to an unchanged plan is enough: apply with its token, then `verify`, and report
   what moved, where it can be recovered (`cleanup.py recover`) and that the Trash frees space only when emptied.
@@ -184,7 +189,9 @@ When a director asks for a curated screening, preserve its option count. Keep re
 - `references/motion-vocabulary.md`: the property reference for the native renderer's editorial vocabulary (paths, ellipses, photo cards, textures, camera with parallax, motion blur, map globes and rasters, routes, effects), the safe-area check and the cue-sheet schema for sound design. Read it with `references/motion-design.md` when building annotated maps, archival photos or documents.
 - `references/motion-kit.md`: the motion kit (`scripts/motion_kit.py`): one style file per film and small content JSON become finished maps, route and region reveals, globe zooms, annotations, document focus, photo cards and stacks, map windows, chapters, counters and lower thirds, with the cue sheet, SFX stem and a `native_build` package. Choose a component by narrative job, the families, the CLI and the honesty rules (symbolic routes, never invented geography). Read it before hand-writing any renderer spec.
 - `references/creative-review.md`: the independent creative review of an export. Use it at stage 8 and before delivery.
-- `references/footage-analysis.md`: sourcing footage from Apple Photos (`scripts/photos_import.py` inspect, import, verify; optional osxphotos), running `scripts/analyze_footage.py` and `scripts/music_analysis.py`, and how to read their results. Use it for stages 2, 3 and 5, and whenever footage is in a Photos library.
+- `references/footage-analysis.md`: sourcing footage from Apple Photos (`scripts/photos_import.py` inspect, import, verify; optional osxphotos) and verifying originals against Photos (`scripts/photos_verify.py`, PhotoKit), running `scripts/analyze_footage.py` and `scripts/music_analysis.py`, and how to read their results. Use it for stages 2, 3 and 5, and whenever footage is in a Photos library.
+- `references/media-sources.md`: the one Apple Photos subsystem (`photos_kit.swift` via `scripts/photos_lib.py`) and the persistent catalogue (`scripts/media_catalog.py`: Photos or folder discovery, stable ids, on-demand iCloud originals with estimate, gate and resume, privacy holds, duplicates, photos-verified evidence). Use it when footage lives in a large photo library or a film grows over time.
+- `references/media-intelligence.md`: poster triage, subject roles, recording window and exclusions, coverage, local transcription (`scripts/transcribe.py`), adaptive deep sheets, the processing policy and status (validated versus experimental). Use it for stages 2 and 3 on large or long-running productions.
 - `references/photography.md`: photographs supplied as ZIPs or folders: incremental ingest with dedup (`scripts/photo_ingest.py`), verified versus inferred EXIF date and place, numbered contact sheets, picks and report, checking picks against the rendered card, and clips that run past a scene cut. Use it at stages 2 and 3 whenever the film uses supplied photographs.
 - `references/subject-and-action.md`: films about a person: subject identity per used window from attributes (never a poster frame or VLM recognition), the director's protected corrections, subject-relevance QA for a cut, whole-shot visibility and subject-aware reframing (`scripts/frame_track.py`), moments found from sound (`scripts/action_events.py`), action montages, eyelines and cutaways, diptychs and triptychs, the plan-to-XML builder (`scripts/edit_build.py`) and the polite local VLM client (`scripts/vlm_client.py`). Use it at stages 3, 6, 7, 9 and 12 whenever a film follows a person or an event.
 - `references/youtube-remastering.md`: published films: archive discovery and search (`scripts/yt_archive.py`), Takeout ZIP import (`scripts/takeout_import.py`), local visual catalogue (`scripts/archive_catalogue.py`), source recovery and authorised acquisition with provenance (`scripts/yt_acquire.py`), measured assessment, the three remastering modes, FFmpeg previews and Premiere packages (`scripts/remaster.py`), social editions. Use it whenever a request mentions the YouTube channel, a published video, restoring or remastering.

@@ -52,6 +52,23 @@ touched; use `relink` on a copy.
   Preserve source state, historical paths and all originals. Archive, verify and restore never remove local files;
   only `reclaim-apply`, after the director approves a plan, moves verified identical files to the Trash.
 
+## Final products archive (the default for an approved film)
+
+The default archive of an approved, completed production holds **final products only**: the final YouTube and
+Instagram exports (and master), the approved thumbnail and cover, explicitly approved extras, and the provenance
+and licensing records. `scripts/cleanup.py archive-products --project ROOT --vault` (or `--to DIR` without a vault)
+writes one canonical folder `<Collection>/<Film>/` (collection default `Films`): the films and covers at the top,
+a hidden `.provenance/` sidecar with `manifest.json` (sizes, SHA-256, roles, sources, approval facts) and
+`records/` (credits, rights, licences, publication texts, QA, the delivery package). No `data/` wrapper, no
+editable project, no history; identical deliverables are stored once. It is copy-first and checksum-verified
+through the vault's own copy routine, under the vault lock and identity checks; `vault.py` refuses to nest an
+envelope inside such a folder. A full envelope (`archive`, below) is the optional choice when the director wants
+the editable project and originals archived too, and it is what lets originals be removed locally.
+
+Existing envelopes are never restructured. `cleanup.py migration-proposal --archive REL` reads one (manifest and
+archived delivery package only, no lock, no journal) and prints the proposed final-products layout; adopting it is
+a new `archive-products`, keeping the envelope.
+
 ## Restore and relink
 
 `restore RELATIVE --destination LOCAL` verifies the archive and restored copy. Choose a separate working directory;

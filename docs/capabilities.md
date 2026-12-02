@@ -62,7 +62,8 @@ Details: [Architecture](architecture.md).
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) | YouTube archive discovery and authorised acquisition | Optional | Tested (2026.08.19) |
 | YouTube Data API v3 (your key) | Archive discovery without yt-dlp | Optional | Tested against a mock server |
 | [osxphotos](https://github.com/RhetTbull/osxphotos) | Apple Photos import by date window or album, with iCloud originals downloaded for that selection | Optional (macOS) | Tested with a mocked osxphotos |
-| Apple Photos discovery, per-cut iCloud retrieval | Find media by place or person; fetch only what a cut uses | Optional | In development |
-| whisper.cpp | Local multilingual transcription with timestamps | Optional | In development |
+| Apple Photos catalogue and on-demand iCloud originals (`media_catalog.py`, PhotoKit) | Catalogue a large library from metadata (people, albums and places with optional osxphotos), triage from previews, fetch only selected originals with estimate, storage gate and resume | Optional (macOS) | Tested with a fake PhotoKit helper; workflow validated in one production with osxphotos |
+| whisper.cpp | Local multilingual transcription with timestamps and uncertainty flags (`transcribe.py`), lyric matching (`song_manifest.py`) | Optional | Tested with a fake whisper-cli; validated on real speech in one production |
+| Discovery by place and person beyond osxphotos metadata, per-cut retrieval | Find media by place or person; fetch only what a finished cut uses | Optional | In development |
 
 Installing SPLICE 87 installs none of these and grants no permissions. Purpose, platforms, permissions and privacy for each: [Integrations](integrations.md).

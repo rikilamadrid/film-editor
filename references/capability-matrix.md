@@ -21,6 +21,7 @@ Native cuts, clip timing, static Motion transforms and volume keyframes remain e
 | F | `references/footage-analysis.md`: metadata, cached analysis, duplicate candidates and local music/shot measurements; evidence limits documented there. |
 | Y | Full films in one production: a YouTube cut (Cross Dissolve fade to black, Dip to White, player overlay, Play click), a YouTube audition (rendered photo sequences, collages, triptych, rotated roundel, rendered day speed ramps), a Reel (freeze on a downbeat). Exports passed `verify_export.py`; review used sampled frames and measurements. |
 | X | Import tests in one production: agent-written FCP XML with exploded stereo tracks, Audio Levels keyframes, a Constant Power transition and pproTicks imported exactly; a re-imported Premiere picture XML kept Lumetri and Motion; SDR Conform was lost. |
+| I | One long-form documentary production (private): a year of a Photos library catalogued from metadata, triaged from posters, fetched on demand from iCloud, probed, transcribed locally and deep-reviewed with the production versions of the media-intelligence scripts (osxphotos for discovery and export). The generalised scripts here are checked by `tests/test_media_intelligence.py` on synthetic fixtures, a fake PhotoKit helper and a fake `whisper-cli` only. |
 | V | Two editorial studies in one production: a landscape study (22.2 s export) and a portrait study (17.4 s export), with native timeline evidence, sampled frames and local technical/audio measurements. Both passed technical QA with zero failures and warnings. Review used sampled frames and local measurements. Full-speed motion and heard sound quality were outside the review. |
 
 Evidence keys describe proof held in that production; they are not required working directories for another harness. If proof is unavailable, retain the historical claim's scope and verify the wanted method on an authorised versioned study.
@@ -186,6 +187,24 @@ From one personal production (Premiere 26.3, macOS), director-approved; the code
 | Native gain-only finish (`native_finish.py`), Hard Limiter and Level scales (`premiere_levels.py`) | **Tested** (scales **verified** in production) | conversions tested; export/measure/offset loop tested with a fake export |
 | HLG through XML import needs SDR Conform | **Verified** | measured on the export before and after |
 | Audio-only pre-mix measurement (`export_audio` + `audio_qa.py`) | **Demonstrated** | located the clips over −2 dBTP before the picture render |
+
+## Media intelligence
+
+Scripts and methods from `references/media-sources.md` and `references/media-intelligence.md`. **D** means the production version did the job under I and the generalised copy passes its synthetic tests; **S** means synthetic tests only.
+
+| Capability | Status | What is proved or still needed |
+|---|---|---|
+| Persistent catalogue: stable ids, rediscovery, change detection, run log, `probe` | D | I; synthetic tests for ids, idempotent rediscovery, change resets. Deleted assets are not detected. |
+| Apple Photos metadata (osxphotos query: people, albums, labels, sound labels, previews) | D | I. Optional enrichment now; needs Full Disk Access. |
+| Photos discovery from the shared PhotoKit index (no osxphotos) | S | New on integration; fake helper only. Dates in this Mac's time zone unless enriched. |
+| On-demand iCloud originals as read-only managed copies | D (osxphotos PhotoKit export) / S (`photos_kit export`) | I used osxphotos' export. The unified `photos_kit export` path (temporary name, size check, 0444, atomic rename, gate, floor, resume) is tested with a fake helper; its refusals are tested on the compiled helper; never run against a real library yet. |
+| Folder source, `posters`, manual holds and releases, `evidence`, `dupes` | S | Synthetic tests only. |
+| Poster triage sheets, codes, triage notes and fetch priority | D | I; synthetic tests for codes, privacy filter, priority, idempotent re-import. One frame per asset: hints, not selections. |
+| Subject roles, recording window, event exclusions, coverage report | D | I; synthetic tests. Roles from posters are hints; identity needs deep review or the director. |
+| Local multilingual transcription (whisper.cpp) | D | I on real speech; parsing, flags, caching and the shared model discovery tested with a fake `whisper-cli`. Confirm lines by ear. |
+| Labelled contact sheets, adaptive deep sheets, visual-note caching | D | I; renders on macOS in tests. Deep review is sampled frames, not motion or sound. |
+| Local status dashboard | D | I with production paths; configurable title and paths synthetic-tested. |
+| Dialogue search, deep-review importer, face or person recognition | A | Not provided. Photos People names are metadata only; identity comes from visual evidence or the director. |
 
 ## Promotion rule
 

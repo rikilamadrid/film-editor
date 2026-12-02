@@ -119,12 +119,12 @@ Next for it: photocopier, editorial grid and split-flap techniques (reserved in 
 
 These are being built in a long-form documentary production (a personal film that grows over a year, with long and short companion films):
 
-- **Media-source adapters**, starting with Apple Photos. Import by date window, album and keyword, with iCloud originals downloaded for exactly that selection, is in 1.3.0 (`scripts/photos_import.py`). Still to come: discovery by place and person, and retrieving only the originals a cut uses.
-- **Persistent media catalogue**: one record per asset with stable identifiers, so a library is analysed once and only new material is processed (**incremental ingestion**).
-- **Adaptive frame sampling and contact sheets**: more frames where the picture changes, fewer where it doesn't; visual analysis cached and reused.
-- **Local multilingual transcription** with whisper.cpp: Spanish, English and mixed speech, timestamped, with uncertain words marked rather than guessed. Transcripts cached per asset.
-- **Dialogue discovery**: search transcripts for moments (laughter, a phrase, a name) and jump to the timecode.
-- **Privacy policies for processing**: which assets may be analysed locally only, and which may be viewed by a cloud agent.
+- **Media-source adapters**: Apple Photos discovery by place and person beyond the osxphotos enrichment, and retrieving only the originals a finished cut uses.
+- **Dialogue discovery**: a dedicated search over transcripts for moments (laughter, a phrase, a name) that jumps to the timecode (today: `media_catalog.py query` on `segments`).
+- **Deep-review import**: a small importer for deep-review notes and moments, instead of hand-written rows.
+- **Deleted-asset detection** and re-keying after a Photos library moves.
+
+Released in the media-intelligence update (Unreleased): the persistent media catalogue with stable ids and incremental ingestion, on-demand iCloud originals through the one PhotoKit helper, adaptive deep sheets and labelled contact sheets with visual-note caching, local multilingual transcription with whisper.cpp (uncertain words flagged, transcripts cached per asset), and the processing policy with privacy holds (`references/media-sources.md`, `references/media-intelligence.md`).
 
 ## Planned from the 2026 family-film production (documented in references, not yet code)
 
