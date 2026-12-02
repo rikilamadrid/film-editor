@@ -23,6 +23,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
   `similar` by feature-print distance and `explain` the matched labels. No model download, no dependency, no
   network. Label-vocabulary search, not open-vocabulary; run on a public-domain photograph and synthetic clips
   (`docs/evidence/visual-search.json`).
+- Visual search library and duplicates: `--library` keeps one incremental index in the data home across
+  productions (results name the production), with moved, missing and restored files tracked and never silently
+  dropped. Multi-word queries rank by weighted concept coverage, with AND first and an OR fallback. Words with no
+  Vision label are reported, so the agent can fall back to contact sheets. `dupes` groups exact (SHA-256) and near
+  (feature print under 0.5) duplicates and never deletes. Indexes are written with 0600/0700 permissions, never into
+  a Photos library or the Film Vault, and catalogue holds placed after indexing remove frames.
 
 
 ## 1.15.0 — 2026-12-02

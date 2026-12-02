@@ -38,7 +38,7 @@ The director can enter at any stage, say "resume", or give a direct instruction 
 - **Resume:** continue from `editing/state.md`.
 - **Stage name or number:** go to that stage. If its minimum inputs are missing, backfill them quickly (see "Entering mid-way" in `references/workflow.md`). Don't make the director repeat the whole workflow.
 - **Direct instruction:** do it inside the current stage's safety rules, report it, and log it in `editing/decisions.md` if it changes the cut.
-- **Find a shot in a big library:** when the library is too big to view clip by clip, or the director describes a shot to find ("the boats on the canal"), run `scripts/visual_search.py index` then `query` (Apple Vision labels, on device) before opening anything, and open only the clips it returns. It searches Vision's label vocabulary, not open-ended descriptions; `explain` shows what a query matched (`references/media-intelligence.md`).
+- **Find a shot in a big library:** when the library is too big to view clip by clip, or the director describes a shot to find ("the boats on the canal"), run `scripts/visual_search.py index --library` and then `query --library` (Apple Vision labels, on device, across every indexed production) before opening anything. Open only the clips it returns. It searches Vision's label vocabulary, not open-ended descriptions. `explain` names the words that have no label, and for those words fall back to contact-sheet review. `dupes` lists duplicate groups and never deletes (`references/media-intelligence.md`).
 
 | # | Stage | Main output |
 |---|---|---|
