@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""film-editor session guard: environment identity, leases, handoff, project adapters.
+"""SPLICE 87 session guard: environment identity, leases, handoff, project adapters.
 
 Standard library only. Behaves the same from Claude Code and Codex, under any
 account. It never switches accounts or credentials and never kills a process.
@@ -1188,7 +1188,7 @@ def adapters(project):
     harness that writes project settings cannot change the canonical files; the skill and AGENTS.md are links."""
     h = SKILL / "assets" / "harness"
     items = [
-        ("claude skill", project / ".claude" / "skills" / "film-editor", SKILL, "link"),
+        ("claude skill", project / ".claude" / "skills" / "splice87", SKILL, "link"),
         ("claude deny rules", project / ".claude" / "settings.json", h / "claude-settings.json", "copy"),
         ("claude connector", project / ".mcp.json", h / "mcp.json", "copy"),
         ("codex connector", project / ".codex" / "config.toml", h / "codex-config.toml", "copy"),

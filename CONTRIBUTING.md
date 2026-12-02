@@ -1,4 +1,4 @@
-# Contributing to Film Editor
+# Contributing to SPLICE 87
 
 Thanks for helping. The most useful contributions come from real editing: something you tried on a real film, what happened, and what you would tell the next editor.
 
@@ -23,7 +23,7 @@ Thanks for helping. The most useful contributions come from real editing: someth
 ## Development
 
 ```sh
-git clone https://github.com/rikilamadrid/film-editor.git && cd film-editor
+git clone https://github.com/rikilamadrid/splice87.git && cd splice87
 ./install.sh                     # optional: use your clone as your installed skill
 python3 tests/test_skill.py      # structure, spec, installer, adapters, publication scan
 python3 tests/test_smoke.py      # synthetic media end to end (needs ffmpeg)
@@ -35,7 +35,7 @@ python3 tests/test_photo_ingest.py   # photo ingest, EXIF, contact sheets (needs
 python3 tests/test_motion_render.py  # geo layer and title regression (macOS with swift; skips elsewhere)
 ```
 
-CI also runs the official [`skills-ref`](https://github.com/agentskills/agentskills/tree/main/skills-ref) validator. To run it locally, install it into a virtual environment from that repository and run `skills-ref validate <path to a folder named film-editor>`.
+CI also runs the official [`skills-ref`](https://github.com/agentskills/agentskills/tree/main/skills-ref) validator. To run it locally, install it into a virtual environment from that repository and run `skills-ref validate <path to a folder named splice87>`.
 
 Changes that touch Premiere behaviour should be exercised in a **disposable sandbox project**, never a real one, and the pull request should say which Premiere version and which tools were used.
 

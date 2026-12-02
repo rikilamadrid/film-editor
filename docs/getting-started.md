@@ -21,8 +21,8 @@ Without Premiere and prmcp, the skill still catalogues footage, analyses music, 
 ### Globally, from a clone (recommended for development and updates)
 
 ```sh
-git clone https://github.com/rikilamadrid/film-editor.git ~/src/film-editor   # any location
-cd ~/src/film-editor
+git clone https://github.com/rikilamadrid/splice87.git ~/src/splice87   # any location
+cd ~/src/splice87
 ./install.sh
 ./install.sh status
 ```
@@ -30,15 +30,16 @@ cd ~/src/film-editor
 `install.sh` creates links only:
 
 ```
-~/.agents/skills/film-editor  ->  your clone                      (Codex and other Agent Skills clients)
-~/.claude/skills/film-editor  ->  ~/.agents/skills/film-editor    (Claude Code)
+~/.agents/skills/splice87     ->  your clone                      (Codex and other Agent Skills clients)
+~/.claude/skills/splice87     ->  ~/.agents/skills/splice87       (Claude Code)
+(legacy) ~/.agents/skills/film-editor and ~/.claude/skills/film-editor  ->  compat/film-editor  (so /film-editor keeps working)
 ```
 
 | Option | Effect |
 |---|---|
 | `--claude-dir DIR` (repeatable) | Link into other Claude Code profiles, e.g. `--claude-dir ~/.claude --claude-dir ~/.claude-studio` |
 | `--no-claude` | Only the shared `~/.agents/skills` link |
-| `--replace-existing` | If an older install is in the way, move it to `~/.film-editor/backups/` (never deleted) |
+| `--replace-existing` | If an older install is in the way, move it to `~/.film-editor/backups/` (never deleted). `--no-legacy` skips the `film-editor` compatibility links. An older `film-editor` link that points at this clone is migrated automatically |
 | `--dry-run` | Show what would happen |
 
 Run it again any time; it only reports what is already correct. Update with `./install.sh update` (a fast-forward `git pull`). Remove with `./install.sh uninstall`, which deletes only links that point to your clone.
@@ -46,7 +47,7 @@ Run it again any time; it only reports what is already correct. Update with `./i
 ### Globally, with the Skills CLI
 
 ```sh
-npx skills add rikilamadrid/film-editor -g -a claude-code
+npx skills add rikilamadrid/splice87 -g -a claude-code
 ```
 
 Tested with `skills@1.9.1` (needs Node.js 22.20+). It copies the skill into Claude Code's skills folder; if `CLAUDE_CONFIG_DIR` is set, that folder is `$CLAUDE_CONFIG_DIR/skills`. Use the Skills CLI to update or remove that copy. Don't mix the two methods for the same agent.
@@ -57,14 +58,14 @@ From the film's project folder:
 
 ```sh
 mkdir -p .claude/skills
-ln -s ~/src/film-editor .claude/skills/film-editor
+ln -s ~/src/splice87 .claude/skills/splice87
 ```
 
 Or let the skill do it, along with the connector and deny-list files (step 4).
 
 ### Check that it is loaded
 
-From any folder, ask your agent "Which skills do you have for film editing?" or, in Claude Code, run `/film-editor`. The agent should name `film-editor`. If it doesn't, see [Troubleshooting](troubleshooting.md).
+From any folder, ask your agent "Which skills do you have for film editing?" or, in Claude Code, run `/splice87` (the former `/film-editor` still works). The agent should name `splice87`. If it doesn't, see [Troubleshooting](troubleshooting.md).
 
 ## 3. Connect Premiere Pro
 
@@ -72,7 +73,7 @@ From any folder, ask your agent "Which skills do you have for film editing?" or,
 2. Record where the server lives, once per machine. This writes `~/.film-editor/connector.json`:
 
    ```sh
-   S=~/.agents/skills/film-editor/scripts
+   S=~/.agents/skills/splice87/scripts
    python3 $S/session.py connector --node "$(command -v node)" --server /path/to/prmcp/dist/server.js
    python3 $S/session.py connector --check      # "files present"
    ```
@@ -90,7 +91,7 @@ python3 $S/session.py link --project "/path/to/My Film" --check
 
 | Created in the project | Purpose |
 |---|---|
-| `.claude/skills/film-editor` | link to the skill |
+| `.claude/skills/splice87` | link to the skill |
 | `.claude/settings.json` | denies ten risky connector tools: arbitrary ExtendScript, save-as, close project, proxies, relink, scratch disks, metadata writes, third-party voice generation |
 | `.mcp.json` | the `premiere-connector` server for Claude Code |
 | `.codex/config.toml` | the same server and deny list for Codex |
