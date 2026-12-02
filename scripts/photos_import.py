@@ -26,12 +26,18 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 INSTALL = ('missing dependency: osxphotos. Apple Photos import needs osxphotos on macOS, which this skill never '
            'installs. If you want it: `uv tool install osxphotos` or `python3 -m pip install --user osxphotos` '
            '(https://github.com/RhetTbull/osxphotos), or set FILM_EDITOR_OSXPHOTOS to its path.')
 MANIFEST = '.film-editor/ingest/photos-manifest.json'
 SIDECARS = {'.json', '.xmp', '.aae'}
+STAGING_PREFIX = 'photos-staging-'
+STAGING_MARKER = '.film-editor-photos-staging'
+STAGING_NAME = re.compile(r'^photos-staging-[A-Za-z0-9_]{8}$')
+STALE_STAGING_SECONDS = 6 * 3600
+DUPLICATE_SUFFIX = re.compile(r' \(\d+\)$')
 RUN = subprocess.run  # injectable: tests replace it with a fake osxphotos
 
 
@@ -269,9 +275,35 @@ def target_name(root, dest, name, uuid, sha, owned):
     raise ValueError(f'{name}: destination names are taken by different files; refusing overwrite')
 
 
-def publish(root, dest, staged, uuid, owned):
+def clean_stale_staging(ingest_dir):
+    """Remove staging folders a killed import left behind: only real directories whose name matches the
+    pattern AND that hold this tool's marker file. Anything else in the folder is left alone."""
+    removed = []
+    for path in sorted(ingest_dir.glob(STAGING_PREFIX + '*')):
+        marker = path / STAGING_MARKER
+        if (STAGING_NAME.match(path.name) and path.is_dir() and not path.is_symlink()
+                and marker.is_file() and not marker.is_symlink()
+                and time.time() - marker.stat().st_mtime > STALE_STAGING_SECONDS):   # never a concurrent run's folder
+            shutil.rmtree(path, ignore_errors=True)
+            removed.append(path.name)
+    return removed
+
+
+def stable_name(staged, original_filename):
+    """osxphotos renames a duplicate to 'IMG_0001 (1).JPG'; use the deterministic 'IMG_0001_<uuid8>.JPG' instead."""
+    stem = staged.stem
+    if DUPLICATE_SUFFIX.search(stem) and not DUPLICATE_SUFFIX.search(Path(original_filename or '').stem):
+        return DUPLICATE_SUFFIX.sub('', stem) + staged.suffix
+    return staged.name
+
+
+def publish(root, dest, staged, uuid, owned, original_filename=None):
     sha, size = digest(staged), staged.stat().st_size
-    path, adopted = target_name(root, dest, staged.name, uuid, sha, owned)
+    name = stable_name(staged, original_filename)
+    if name != staged.name:  # duplicate rename: the uuid-suffixed name is the first choice, not just the fallback
+        p = Path(name)
+        name = f'{p.stem}_{uuid[:8]}{p.suffix}'
+    path, adopted = target_name(root, dest, name, uuid, sha, owned)
     if not adopted:
         try:
             os.link(staged, path)  # exclusive: fails rather than replace anything
@@ -312,6 +344,7 @@ def ingest(root, sel, dest='00 - Source/photos', skip_live=False, exe=None):
     report, assets = inspect(root, sel, exe)
     ingest_dir = safe_output(root, '.film-editor/ingest')
     atomic_json(ingest_dir / 'photos-inspection.json', report)
+    clean_stale_staging(ingest_dir)
     location, manifest = load_manifest(root)
     manifest['selections'].append({'at': now(), 'selection': sel, 'osxphotos': report['tool']['osxphotos'],
                                    'assets': report['counts']['assets']})
@@ -326,8 +359,9 @@ def ingest(root, sel, dest='00 - Source/photos', skip_live=False, exe=None):
     unresolved = []
     if todo:
         safe_output(root, dest).mkdir(parents=True, exist_ok=True)
-        staging = Path(tempfile.mkdtemp(prefix='staging-', dir=ingest_dir))
+        staging = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=ingest_dir))
         try:
+            (staging / STAGING_MARKER).write_text('created by photos_import.py; safe to delete\n')
             uuids = staging / 'uuids.txt'
             uuids.write_text(''.join(a['uuid'] + '\n' for a in todo))
             out = staging / 'export'
@@ -359,13 +393,18 @@ def ingest(root, sel, dest='00 - Source/photos', skip_live=False, exe=None):
                     unresolved.append({'uuid': asset['uuid'], 'original_filename': base['original_filename'],
                                        'reason': reason})
                     continue
-                entry = dict(base, **publish(root, dest, primary, asset['uuid'], owned), size_verified=True,
-                             downloaded_from_icloud=base['cloud']['cloud_only'], imported_at=now(),
-                             source_kind='apple-photos', companions=[])
-                for f in files:
-                    if f != primary:  # live-photo video or RAW pair: hashed, but the library gives no size for it
-                        entry['companions'].append(dict(publish(root, dest, f, asset['uuid'], owned),
-                                                        size_verified=False))
+                original = base['original_filename']
+                try:
+                    entry = dict(base, **publish(root, dest, primary, asset['uuid'], owned, original),
+                                 size_verified=True, downloaded_from_icloud=base['cloud']['cloud_only'],
+                                 imported_at=now(), source_kind='apple-photos', companions=[])
+                    for f in files:
+                        if f != primary:  # live-photo video or RAW pair: hashed, but the library gives no size
+                            entry['companions'].append(dict(publish(root, dest, f, asset['uuid'], owned, original),
+                                                            size_verified=False))
+                except ValueError as e:  # names taken by other files: only this asset stays unresolved
+                    unresolved.append({'uuid': asset['uuid'], 'original_filename': original, 'reason': str(e)})
+                    continue
                 sidecar = None
                 for cand in (primary.with_name(primary.name + '.json'), primary.with_suffix('.json')):
                     if cand.is_file():
