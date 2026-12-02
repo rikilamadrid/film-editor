@@ -10,7 +10,10 @@ import time
 import zlib
 from pathlib import Path
 
-RECIPES = ('kinetic_type', 'lower_third', 'route_map', 'parallax')
+import adobe_ae_craft as craft
+
+LEGACY_RECIPES = ('kinetic_type', 'lower_third', 'route_map', 'parallax')
+RECIPES = LEGACY_RECIPES + tuple(craft.CRAFT)
 
 
 def number(value, name, low, high):
@@ -29,12 +32,15 @@ def validate(recipe, content=None, style=None):
     if recipe not in RECIPES:
         raise ValueError('unknown recipe')
     content, style = dict(content or {}), dict(style or {})
-    allowed = {'title', 'subtitle', 'width', 'height', 'duration', 'fps', 'points', 'route_kind', 'version', 'alpha_template'}
+    allowed = {'title', 'subtitle', 'label', 'width', 'height', 'duration', 'fps', 'points', 'route_kind', 'version', 'alpha_template'}
     if set(content) - allowed:
         raise ValueError('unknown content fields: ' + ', '.join(sorted(set(content) - allowed)))
     result = {'title': 'CUT FROM A DIFFERENT FRAME', 'subtitle': 'SPLICE 87 / MOTION STUDY', 'width': 640,
               'height': 360, 'duration': 3, 'fps': 24, 'points': [[.15, .65], [.45, .35], [.82, .55]],
               'route_kind': 'symbolic', 'version': 'v01', 'alpha_template': 'Lossless with Alpha'}
+    if recipe in craft.CRAFT:
+        title, subtitle, label = craft.DEFAULT_TEXT[recipe]
+        result.update(craft.DEFAULT_SIZE, title=title, subtitle=subtitle, label=label or 'SPLICE 87')
     result.update(content)
     for key in ('title', 'subtitle', 'alpha_template'):
         string(result[key], key)
@@ -55,15 +61,23 @@ def validate(recipe, content=None, style=None):
             raise ValueError('points must be [x,y] pairs')
         for n in p:
             number(n, 'point', .05, .95)
-    if set(style) - {'foreground', 'accent', 'font'}:
-        raise ValueError('supported style fields: foreground, accent, font')
-    result['foreground'] = style.get('foreground', '#F3EFE4')
-    result['accent'] = style.get('accent', '#FE6038')
+    if set(style) - {'foreground', 'accent', 'font', 'font_text', 'font_label'}:
+        raise ValueError('supported style fields: foreground, accent, font, font_text, font_label')
+    result['foreground'] = style.get('foreground', craft.PAPER if recipe in craft.CRAFT else '#F3EFE4')
+    result['accent'] = style.get('accent', craft.SAFELIGHT_LIT if recipe in craft.CRAFT else '#FE6038')
     for key in ('foreground', 'accent'):
         if not isinstance(result[key], str) or not re.fullmatch(r'#[0-9a-fA-F]{6}', result[key]):
             raise ValueError(key + ' must be #RRGGBB')
         result[key] = [int(result[key][i:i+2], 16) / 255 for i in (1, 3, 5)]
-    result['font'] = string(style.get('font', 'ArialMT'), 'font', 100)
+    result['font'] = string(style.get('font', craft.DISPLAY_FONT if recipe in craft.CRAFT else 'ArialMT'), 'font', 100)
+    if recipe in craft.CRAFT:
+        result['font_text'] = string(style.get('font_text', craft.TEXT_FONT), 'font_text', 100)
+        result['font_label'] = string(style.get('font_label', craft.LABEL_FONT), 'font_label', 100)
+        string(result['label'], 'label', 24)
+        result['recipe'] = recipe
+        craft.check_text(result)
+        return result
+    result.pop('label', None)
     result['recipe'] = recipe
     return result
 
@@ -193,6 +207,10 @@ def generate_jsx(config, output, diagnostics=True):
 
 
 def package_source(config, output, manifest):
+    if config['recipe'] in craft.CRAFT:
+        if manifest.get('generator_version') != 4:
+            raise ValueError('designed recipes use generator 4')
+        return craft.jsx(config, output)
     version = manifest.get('generator_version', 1)
     if type(version) is not int or version not in (1, 2, 3):
         raise ValueError('unsupported AE generator version')
@@ -252,10 +270,11 @@ def build(recipe, out, content=None, style=None, project=None):
     if out.exists():
         raise ValueError('output directory already exists; choose a new version')
     out.mkdir(parents=True, exist_ok=False)
-    (out / 'build.jsx').write_text(generate_jsx(config, out), encoding='utf-8')
+    designed = recipe in craft.CRAFT
+    (out / 'build.jsx').write_text(craft.jsx(config, out) if designed else generate_jsx(config, out), encoding='utf-8')
     (out / 'request.json').write_text(json.dumps({'recipe': recipe, 'content': content or {}, 'style': style or {}}, indent=2) + '\n')
     package = {'schema': 'splice87/adobe-package/1', 'app': 'after-effects', 'script': 'build.jsx',
-               'generator_version': 3,
+               'generator_version': 4 if designed else 3,
                'script_sha256': hashlib.sha256((out / 'build.jsx').read_bytes()).hexdigest(),
                'outputs': ['composition.aep', 'poster.png', 'ae-evidence.json', 'native-verification.json'],
                'evidence': 'ae-evidence.json', 'status': 'package-only'}
@@ -264,7 +283,7 @@ def build(recipe, out, content=None, style=None, project=None):
                'editable_sources': [(rel / 'composition.aep').as_posix(), (rel / 'build.jsx').as_posix(),
                                     (rel / 'request.json').as_posix(), (rel / 'package.json').as_posix()],
                'inputs': [], 'outputs': [(rel / 'composition.mov').as_posix(), (rel / 'poster.png').as_posix()],
-               'generator': 'adobe_ae.py 0.1', 'status': 'package-only', 'recipe': recipe}
+               'generator': 'adobe_ae.py ' + ('0.2' if designed else '0.1'), 'status': 'package-only', 'recipe': recipe}
     (out / 'composition.mov.splice87.json').write_text(json.dumps(sidecar, indent=2) + '\n')
     return out
 
@@ -341,6 +360,15 @@ def run_package(package):
     return {'status': 'native-created', 'rendered': False, 'evidence': verified, 'transport': result}
 
 
+def expected_shape(config):
+    """(layers, title position keys, title opacity keys) the native project must have."""
+    if config['recipe'] in craft.CRAFT:
+        return craft.expected(config)
+    layers = len(config['points']) + 3 if config['recipe'] == 'route_map' else (3 if config['recipe'] == 'parallax' else 2)
+    keys = 4 if config['recipe'] in ('kinetic_type', 'lower_third') else 0
+    return layers, keys, keys
+
+
 def verify_native(out, config):
     """Called while transport still holds the app lease; output evidence is local."""
     from adobe_common import AdobeError
@@ -359,17 +387,20 @@ def verify_native(out, config):
             evidence['recovery_scope'] = 'subsequent exact current-project observation and independent output checks; original error preserved'
         if observed and (evidence.get('status') != 'observed' or evidence.get('project_matches') is not True or evidence.get('queue_output_matches') is not True or evidence.get('clean') is not True):
             raise ValueError('inspection does not establish exact native project and queue identity')
-        layers = len(config['points']) + 3 if config['recipe'] == 'route_map' else (3 if config['recipe'] == 'parallax' else 2)
+        layers, pos_keys, opa_keys = expected_shape(config)
         if evidence.get('status') != ('observed' if observed else 'native-created') or evidence.get('layers') != layers or evidence.get('queued') is not True:
             raise ValueError('native readback missing required values')
         for field in ('width', 'height', 'fps', 'duration'):
             actual = evidence.get(field)
             if isinstance(actual, bool) or not isinstance(actual, (int, float)) or not math.isfinite(actual) or abs(actual - config[field]) > .0001:
                 raise ValueError('native readback mismatches requested ' + field)
-        expected_keys = 4 if config['recipe'] in ('kinetic_type', 'lower_third') else 0
-        for field in ('title_position_keys', 'title_opacity_keys'):
+        for field, expected_keys in (('title_position_keys', pos_keys), ('title_opacity_keys', opa_keys)):
             if evidence.get(field) != expected_keys:
                 raise ValueError('native animation key count mismatch: ' + field)
+        if config['recipe'] in craft.CRAFT:
+            if observed:
+                raise ValueError('designed recipes need their own native evidence, not a recovery observation')
+            craft.verify_craft(evidence, config)
         project = out / 'composition.aep'
         if project.is_symlink() or not project.is_file() or project.stat().st_size < 12:
             raise ValueError('native project missing or empty')
@@ -431,7 +462,10 @@ def lifecycle_jsx(config, output, action, report_name):
         raise ValueError('unsupported fixture lifecycle action')
     if not re.fullmatch(r'lifecycle-[0-9a-f]{32}\.json', report_name):
         raise ValueError('invalid lifecycle report name')
-    c = dict(config, directory=str(Path(output).resolve()), action=action, report=report_name)
+    layers, pos_keys, opa_keys = expected_shape(config)
+    c = dict(config, directory=str(Path(output).resolve()), action=action, report=report_name,
+             expect_layers=layers, expect_pos_keys=pos_keys, expect_opa_keys=opa_keys,
+             expect_items=3 if config['recipe'] == 'parallax_depth' else 1)  # comp + Solids folder + sky solid
     return '(function(){var C=' + json.dumps(c, ensure_ascii=True) + ';' + r'''
 var report=new File(C.directory+'/'+C.report);
 if(report.exists)return;
@@ -443,15 +477,14 @@ try {
  function guard(){
   if(!app.project||!app.project.file||app.project.file.fsName!==expected.fsName)throw Error('Different current project; fixture lifecycle refused');
   if(typeof app.project.dirty!=='boolean'||app.project.dirty!==false)throw Error('Project dirty state is unknown or changed; fixture lifecycle refused');
-  if(app.project.numItems!==1)throw Error('Unexpected extra project items');
-  var comp=app.project.item(1);
-  if(!(comp instanceof CompItem)||comp.name!=='SPLICE87_'+C.recipe||comp.width!==C.width||comp.height!==C.height||Math.abs(comp.duration-C.duration)>.0001||Math.abs(comp.frameRate-C.fps)>.0001)throw Error('Fixture comp identity differs');
-  var expectedLayers=C.recipe==='route_map'?C.points.length+3:(C.recipe==='parallax'?3:2);
-  if(comp.numLayers!==expectedLayers)throw Error('Fixture layer count differs');
+  if(app.project.numItems!==C.expect_items)throw Error('Unexpected extra project items');
+  var comp=null;for(var n=1;n<=app.project.numItems;n++){var it=app.project.item(n);if(it instanceof CompItem&&it.name==='SPLICE87_'+C.recipe){comp=it;}}
+  if(!comp||comp.name!=='SPLICE87_'+C.recipe||comp.width!==C.width||comp.height!==C.height||Math.abs(comp.duration-C.duration)>.0001||Math.abs(comp.frameRate-C.fps)>.0001)throw Error('Fixture comp identity differs');
+  if(comp.numLayers!==C.expect_layers)throw Error('Fixture layer count differs');
   var title=comp.layer('Title / editable');
   if(!title)throw Error('Fixture title missing');
-  var tr=title.property('ADBE Transform Group'), expectedKeys=(C.recipe==='kinetic_type'||C.recipe==='lower_third')?4:0;
-  if(tr.property('ADBE Position').numKeys!==expectedKeys||tr.property('ADBE Opacity').numKeys!==expectedKeys)throw Error('Fixture animation keys differ');
+  var tr=title.property('ADBE Transform Group');
+  if(tr.property('ADBE Position').numKeys!==C.expect_pos_keys||tr.property('ADBE Opacity').numKeys!==C.expect_opa_keys)throw Error('Fixture animation keys differ');
   if(app.project.renderQueue.numItems!==1)throw Error('Unexpected render queue items');
   var q=app.project.renderQueue.item(1),f=q.outputModule(1).file;
   if(q.comp.id!==comp.id||!f||f.fsName!==new File(C.directory+'/composition.mov').fsName)throw Error('Fixture queue identity differs');
