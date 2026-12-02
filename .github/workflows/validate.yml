@@ -70,6 +70,8 @@ jobs:
         run: python3 splice87/tests/test_delivery.py
       - name: Cleanup plans, fail-closed apply, verify and recovery (synthetic productions and vault)
         run: python3 splice87/tests/test_cleanup.py
+      - name: SPLICE 87 Studio generator (no render on Linux)
+        run: python3 splice87/tests/test_studio.py
       - name: Whole suite in one process (test isolation)
         run: python3 -m unittest discover -s splice87/tests
       - name: Shell syntax

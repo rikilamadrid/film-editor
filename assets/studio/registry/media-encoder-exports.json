@@ -1,0 +1,19 @@
+{
+  "id": "media-encoder-exports",
+  "section": "planned",
+  "title": "Adobe Media Encoder exports",
+  "app": "media-encoder",
+  "status": "planned",
+  "summary": "Queued platform versions with the same verification after export.",
+  "requires": [
+    "Media Encoder"
+  ],
+  "command": "",
+  "evidence": "Not implemented. Exports today go through Premiere and are checked by verify_export.py.",
+  "preview": {
+    "kind": "none",
+    "generate": "",
+    "path": ""
+  },
+  "editable_source": null
+}
