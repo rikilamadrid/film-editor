@@ -98,6 +98,7 @@ CAMERA = {".heic", ".heif", ".dng", ".cr2", ".cr3", ".arw", ".nef", ".raf", ".or
 ARCHIVES = {".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".dmg", ".sparseimage", ".sparsebundle"}
 TEXT = {".md", ".txt", ".json", ".jsonl", ".csv", ".srt", ".vtt", ".yaml", ".yml", ".toml"}
 BUILD_OUTPUTS = (".plan.json", ".native.json", ".edl.md", ".xml")
+PLAN_OUTPUT_KEYS = ("outputs", "produced", "renders", "stills")
 SOURCE_PARTS = {"footage", "originals", "original", "source", "sources", "camera", "raw", "takeout"}
 SKILL_CACHES = {"tmp", "temp", "cache", "caches", "frames", "previews", "thumbs", "sheets", "contact", "proof"}
 PREMIERE_PREVIEWS = {"adobe premiere pro video previews", "adobe premiere pro audio previews"}
@@ -214,18 +215,38 @@ def _walk_error(error):
     raise Refused(f"cannot read a folder of the production ({error}); nothing is planned")
 
 
+def fold(path):
+    return V.reference_key(os.path.normpath(str(path)))
+
+
+def recorded_buckets(root):
+    """Folders this tool parked files in, as recorded in the production's plan journals (folded real paths)."""
+    out = set()
+    base = root / CLEANUP_DIR
+    for j in base.glob("*/journal.jsonl") if base.is_dir() else []:
+        for e in read_jsonl(j):
+            if e.get("event") == "apply-started" and e.get("bucket"):
+                out.add(fold(os.path.realpath(e["bucket"])))
+    return out
+
+
 def scan_files(root):
-    """Every regular file and symlink under the production, symlinks never followed. Plan and quarantine folders
-    of this tool are skipped."""
+    """Every regular file and symlink under the production, symlinks never followed. This tool's plan and
+    quarantine folders, any "SPLICE 87 cleanup" bucket and any bucket a plan journal records are skipped (compared
+    case-insensitively and NFC-normalised, as APFS does)."""
     files, links = {}, []
     real_root = os.path.realpath(root)
+    prune = {fold(x) for x in PRUNE}
+    buckets = recorded_buckets(root)
+    bucket_prefix = fold(BUCKET.format(plan_id=""))
     for folder, dirs, names in os.walk(root, followlinks=False, onerror=_walk_error):
         f = Path(folder)
         rel_f = "" if f == root else posix(f.relative_to(root))
         keep = []
         for d in dirs:
             rel = f"{rel_f}/{d}" if rel_f else d
-            if rel in PRUNE:
+            if fold(rel) in prune or fold(d).startswith(bucket_prefix) or \
+                    fold(os.path.realpath(f / d)) in buckets:
                 continue
             if (f / d).is_symlink():
                 links.append(_link(f / d, rel, real_root))
@@ -401,15 +422,28 @@ def metadata_records(root, files, film=None, versions=None):
             ver = version_num(doc.get("version")) or version_num(doc.get("name")) or version_num(stem)
             rec = {"source": rel, "kind": "build plan", "version": ver, "film": f"{doc.get('name', '')} {stem}",
                    "outputs": set(), "inputs": set(), "folders": set()}
+            # outputs are only what the plan declares it produced: edit_build.py's own files (<name>.xml,
+            # .edl.md, .native.json beside <name>.plan.json) and paths listed under outputs/produced/renders/stills.
+            # Everything else a plan names is an input (a dependency), never an output; a folder's name counts for
+            # nothing.
             for suffix in BUILD_OUTPUTS:
                 sib = _rel_in(root, base / (stem + suffix))
                 if sib in files:
                     rec["outputs"].add(sib)
-            if base.name.casefold().startswith("build") and base != root:
-                rec["folders"].add(posix(base.relative_to(root)))
-            for s in _json_strings(doc):
+            produced = set()
+            for key in PLAN_OUTPUT_KEYS:
+                for s in _json_strings(doc.get(key) or []):
+                    for q in _resolve_ref(s, base, root):
+                        r = _rel_in(root, q)
+                        if r in files:
+                            rec["outputs"].add(r)
+                            produced |= keys_of(q)
+            for s in _json_strings({k: v for k, v in doc.items() if k not in PLAN_OUTPUT_KEYS}):
                 for q in _resolve_ref(s, base, root):
                     rec["inputs"] |= keys_of(q)
+            for o in list(rec["outputs"]):          # a path the plan also uses as an input is a dependency
+                if keys_of(root / o) & rec["inputs"] and o != rel:
+                    rec["outputs"].discard(o)
             records.append(rec)
             continue
         doc = None
@@ -567,12 +601,13 @@ class Context:
                     self.refs.setdefault(k, set()).add(f"symlink {link['path']}")
         self.delivery, self.delivery_folders, self.has_delivery = delivery_paths(root, self.files)
         self.records = metadata_records(root, self.files, film, versions)
-        self.retained_keys = {}
+        self.retained_keys, self.retained_inputs = {}, {}
         for rec in self.records:
             rec["retained"] = self.record_retained(rec)
             if rec["retained"]:
                 for k in rec["inputs"]:
                     self.retained_keys.setdefault(k, set()).add(rec["source"])
+                    self.retained_inputs.setdefault(k, set()).add(rec["source"])
                 for o in rec["outputs"]:
                     for k in keys_of(root / o):
                         self.retained_keys.setdefault(k, set()).add(rec["source"])
@@ -608,11 +643,12 @@ class Context:
             by |= self.refs.get(k, set())
         return sorted(by)
 
-    def retained_ref(self, rel):
+    def retained_ref(self, rel, inputs_only=False):
         keys = keys_of(self.root / rel)
+        table = self.retained_inputs if inputs_only else self.retained_keys
         by = set()
         for k in keys:
-            by |= self.retained_keys.get(k, set())
+            by |= table.get(k, set())
         return sorted(by)
 
     def attribution(self, rel):
@@ -670,7 +706,8 @@ class Context:
             why = ("used by another production (shared media): " if other else "referenced by ") + ", ".join(by[:3])
             return REQUIRED, None, why, None
         playback = "project-dependency" in self.cats
-        kept_by = [] if playback else self.retained_ref(rel)    # playback keeps no working media of the project
+        # playback removes the retained version's own outputs, never what its plans and specs use
+        kept_by = self.retained_ref(rel, inputs_only=playback)
         if kept_by:
             return REQUIRED, None, "used by retained metadata: " + ", ".join(kept_by[:3]), None
         if parts[0] == ".film-editor":
@@ -705,15 +742,12 @@ class Context:
             if ext in VIDEO | AUDIO | STILL or low.endswith(BUILD_OUTPUTS):
                 return REDUNDANT, category_of(rel), f"{vlabel(v)} is superseded ({', '.join(sources[:2])})", v
             return UNKNOWN, None, f"attributed to {vlabel(v)} but not a regenerable kind", v
-        if playback and not text and ext in VIDEO | AUDIO | STILL and \
-                (parts[0] in ("graphics", "editing") or "build" in parts[0]) and ext not in CAMERA:
-            return REDUNDANT, "project-dependency", "working media of the editable project (playback profile)", None
         if text:
             return self.text_class(rel, "document or record"), None, "document or record", None
         token = version_num(p.name)
         hint = f" (its name suggests {vlabel(token)}, but no metadata says so)" if token is not None else ""
-        if ext in STILL and not any(x in ("graphics", "exports", "editing") for x in parts):
-            return ORIGINAL, None, "photograph without derivation metadata: treated as an original", None
+        if ext in STILL | AUDIO | VIDEO and parts[0] != "exports":
+            return ORIGINAL, None, "media without derivation metadata: treated as an original" + hint, None
         return UNKNOWN, None, "no metadata attributes it to a version" + hint, None
 
     def text_class(self, rel, _why):
@@ -1102,19 +1136,53 @@ def load_plan(root, plan_id):
     return plan, d
 
 
+def bucket_mac(plan_id, bucket):
+    """Binds the bucket an apply parks files in to the plan's private key: a journal line naming another folder
+    (edited, or written by someone without FILM_EDITOR_HOME) is never trusted."""
+    import hmac
+    key = keys_dir() / f"{plan_id}.key"
+    if not key.is_file():
+        return None
+    return hmac.new(key.read_bytes(), f"{plan_id}\0{bucket}".encode(), hashlib.sha256).hexdigest()[:32]
+
+
 def journal_state(d):
+    """The journal, trusted only as far as it can be: the bucket must carry the keyed mark written when apply
+    started, and each moved file must be a safe relative path parked at exactly <bucket>/<path>. Anything else
+    is listed under `invalid` and never acted on."""
+    plan_id = d.name
     events = read_jsonl(d / "journal.jsonl")
+    buckets = []
+    for e in events:
+        if e.get("event") == "apply-started" and e.get("bucket"):
+            mac = bucket_mac(plan_id, e["bucket"])
+            if mac and e.get("bucket_mac") == mac and e["bucket"] not in buckets:
+                buckets.append(e["bucket"])
+    invalid = []
+    bucket = buckets[0] if len(buckets) == 1 else None
+    if len(buckets) > 1:
+        invalid.append("the journal names more than one bucket")
     moved, recovered = {}, set()
     for e in events:
-        if e.get("event") == "moved":
-            moved[e["path"]] = e
-            recovered.discard(e["path"])
-        elif e.get("event") == "recovered":
-            recovered.add(e["path"])
+        if e.get("event") not in ("moved", "recovered"):
+            continue
+        rel = e.get("path")
+        try:
+            V.safe_relative(rel)
+        except (V.VaultError, TypeError):
+            invalid.append(f"unsafe path in the journal: {rel!r}")
+            continue
+        if e["event"] == "moved":
+            if bucket is None or e.get("parked") != str(Path(bucket) / rel):
+                invalid.append(f"{rel}: parked outside the plan's recorded bucket ({e.get('parked')})")
+                continue
+            moved[rel] = e
+            recovered.discard(rel)
+        else:
+            recovered.add(rel)
     completed = any(e.get("event") == "completed" for e in events)
-    bucket = next((e.get("bucket") for e in events if e.get("event") == "apply-started" and e.get("bucket")), None)
     return {"events": events, "moved": {k: v for k, v in moved.items() if k not in recovered},
-            "recovered": recovered, "completed": completed, "bucket": bucket}
+            "recovered": recovered, "completed": completed, "bucket": bucket, "invalid": invalid}
 
 
 # ---------------------------------------------------------------- apply
@@ -1144,14 +1212,18 @@ def has_symlink_component(root, rel):
     return False
 
 
-def choose_bucket(root, plan, quarantine, previous):
+def choose_bucket(root, plan, quarantine, previous, pol):
     if quarantine:
         q = Path(quarantine).expanduser()
         if not q.is_dir() or q.is_symlink():
             raise Refused(f"--quarantine {q} must be an existing folder (not a symlink)")
-        q = q.resolve()
-        if q.is_relative_to(root) and not q.is_relative_to(root / ".film-editor"):
-            raise Refused("--quarantine inside the production must be under .film-editor/; choose another folder")
+        q = Path(os.path.realpath(q))
+        fq = fold(q)
+        for prod in [root, *other_productions(root, pol, plan.get("also_scan") or [])]:
+            fp = fold(os.path.realpath(prod))
+            if fq == fp or fq.startswith(fp + "/"):
+                raise Refused(f"--quarantine {q} is inside the production {prod.name}: parked files would be scanned "
+                              "and proposed again. Choose a folder outside every production")
         bucket = q / BUCKET.format(plan_id=plan["plan_id"])
     else:
         try:
@@ -1249,16 +1321,24 @@ def apply_plan(project, plan_id, confirm, exclude=(), quarantine=None, remove_ed
     except L.Refused as e:
         raise Refused(str(e))
     excluded = set()
+    real_root = fold(os.path.realpath(root))
     for x in exclude:
         x = Path(x).expanduser()
-        try:
-            rel = posix(x.resolve().relative_to(root)) if x.is_absolute() else posix(x)
-        except ValueError:
-            raise Refused(f"--exclude {x} is outside the production")
+        if x.is_absolute():
+            fx = fold(os.path.realpath(x))
+            if not fx.startswith(real_root + "/"):
+                raise Refused(f"--exclude {x} is outside the production; nothing moved")
+            rel = fx[len(real_root) + 1:]
+        else:
+            rel = fold(posix(x))
         excluded.add(rel.rstrip("/"))
 
-    def is_excluded(rel):
-        return any(_under(rel, x) for x in excluded)
+    def is_excluded(rel):          # compared like references: NFC, case-folded (APFS is case-insensitive)
+        return any(_under(fold(rel), x) for x in excluded)
+    unmatched = sorted(x for x in excluded if not any(_under(fold(c["path"]), x) for c in plan["candidates"]))
+    if unmatched:
+        raise Refused("--exclude names nothing the plan would move (check the spelling); nothing moved:\n  "
+                      + "\n  ".join(unmatched))
 
     # 1. the projects, build plans and delivery package are as the plan saw them
     ldoc = lifecycle_doc(root)
@@ -1342,9 +1422,12 @@ def apply_plan(project, plan_id, confirm, exclude=(), quarantine=None, remove_ed
             released = session.release_before_cleanup(root)
         except session.CleanupBlocked as e:
             raise Refused(f"{e}")
-    bucket = choose_bucket(root, plan, quarantine, js["bucket"])
+    if js["invalid"]:
+        raise Refused("the plan's journal does not verify; nothing moved:\n  " + "\n  ".join(js["invalid"][:10]))
+    bucket = choose_bucket(root, plan, quarantine, js["bucket"], pol)
     dev = root.stat().st_dev
-    append_jsonl(journal, {"event": "apply-started", "bucket": str(bucket), "free_bytes": free_bytes(root),
+    append_jsonl(journal, {"event": "apply-started", "bucket": str(bucket),
+                           "bucket_mac": bucket_mac(plan["plan_id"], str(bucket)), "free_bytes": free_bytes(root),
                            "excluded": sorted(excluded), "released": released, "pid": os.getpid()})
     contributed = copy_contributions(root, plan, journal) if plan["contributions"] else 0
     counts = {"moved": 0, "already_done": 0, "missing": 0, "excluded": 0}
@@ -1359,42 +1442,46 @@ def apply_plan(project, plan_id, confirm, exclude=(), quarantine=None, remove_ed
         if rel in js["moved"]:
             counts["already_done"] += 1
             continue
-        if not os.path.lexists(src):
-            if dst.is_file() and V.sha256(dst) == c["sha256"]:
-                append_jsonl(journal, {"event": "moved", "path": rel, "parked": str(dst), "sha256": c["sha256"],
-                                       "size": c["size"], "resumed": True})
-                counts["already_done"] += 1
-            else:
-                append_jsonl(journal, {"event": "skipped", "path": rel, "reason": "missing; nothing to move"})
-                counts["missing"] += 1
-            continue
-        if os.path.lexists(dst):
-            a, b = os.lstat(src), os.lstat(dst)
-            if (a.st_ino, a.st_dev) == (b.st_ino, b.st_dev):      # interrupted between link and unlink
-                os.unlink(src)
-                append_jsonl(journal, {"event": "moved", "path": rel, "parked": str(dst), "sha256": c["sha256"],
-                                       "size": c["size"], "resumed": True})
-                counts["moved"] += 1
-                moved_bytes += c["size"]
+        try:        # any OSError (unreadable, vanished, a failed unlink on resume) stops the run, journalled
+            if not os.path.lexists(src):
+                if dst.is_file() and V.sha256(dst) == c["sha256"]:
+                    append_jsonl(journal, {"event": "moved", "path": rel, "parked": str(dst), "sha256": c["sha256"],
+                                           "size": c["size"], "resumed": True})
+                    counts["already_done"] += 1
+                else:
+                    append_jsonl(journal, {"event": "skipped", "path": rel, "reason": "missing; nothing to move"})
+                    counts["missing"] += 1
                 continue
-            stopped = f"{rel}: something else is already at {dst}"
-            break
-        before = os.lstat(src)
-        if [before.st_size, before.st_mtime_ns, before.st_ctime_ns, before.st_ino, before.st_dev] != signature(c) \
-                or V.sha256(src) != c["sha256"] or os.lstat(src).st_mtime_ns != before.st_mtime_ns:
-            stopped = f"{rel} changed right before it was moved"
-            break
-        append_jsonl(journal, {"event": "moving", "path": rel, "parked": str(dst)})
-        try:
-            park(src, dst, dev)
-        except (OSError, Refused) as e:
+            if os.path.lexists(dst):
+                a, b = os.lstat(src), os.lstat(dst)
+                if (a.st_ino, a.st_dev) == (b.st_ino, b.st_dev):      # interrupted between link and unlink
+                    os.unlink(src)
+                    append_jsonl(journal, {"event": "moved", "path": rel, "parked": str(dst), "sha256": c["sha256"],
+                                           "size": c["size"], "resumed": True})
+                    counts["moved"] += 1
+                    moved_bytes += c["size"]
+                    continue
+                stopped = f"{rel}: something else is already at {dst}"
+                break
+            before = os.lstat(src)
+            if [before.st_size, before.st_mtime_ns, before.st_ctime_ns, before.st_ino, before.st_dev] != signature(c) \
+                    or V.sha256(src) != c["sha256"] or os.lstat(src).st_mtime_ns != before.st_mtime_ns:
+                stopped = f"{rel} changed right before it was moved"
+                break
+            append_jsonl(journal, {"event": "moving", "path": rel, "parked": str(dst)})
+            try:
+                park(src, dst, dev)
+            except (OSError, Refused) as e:
+                stopped = f"{rel}: {e}"
+                break
+            append_jsonl(journal, {"event": "moved", "path": rel, "parked": str(dst), "sha256": c["sha256"], "size": c["size"]})
+            counts["moved"] += 1
+            moved_bytes += c["size"]
+            if AFTER_MOVE:
+                AFTER_MOVE(c)
+        except OSError as e:
             stopped = f"{rel}: {e}"
             break
-        append_jsonl(journal, {"event": "moved", "path": rel, "parked": str(dst), "sha256": c["sha256"], "size": c["size"]})
-        counts["moved"] += 1
-        moved_bytes += c["size"]
-        if AFTER_MOVE:
-            AFTER_MOVE(c)
     free_after = free_bytes(root)
     if stopped:
         append_jsonl(journal, {"event": "stopped", "reason": stopped, "free_bytes": free_after})
@@ -1491,11 +1578,25 @@ def recover(project, plan_id, paths=(), pol=None):
     plan, d = load_plan(root, plan_id)
     js = journal_state(d)
     wanted = [posix(p).rstrip("/") for p in paths]
-    done, refused = [], []
+    done, refused = [], list(js["invalid"])
+    planned = {c["path"] for c in plan["candidates"]}
+    real_root = os.path.realpath(root)
     for rel, e in sorted(js["moved"].items()):
         if wanted and not any(_under(rel, w) for w in wanted):
             continue
-        src, dst = Path(e["parked"]), root / rel
+        if rel not in planned:
+            refused.append(f"{rel}: not a candidate of this plan; left in place")
+            continue
+        try:
+            src = V.safe_under(Path(js["bucket"]), rel)      # no symlink between the bucket and the parked file
+        except V.VaultError as err:
+            refused.append(f"{rel}: {err}; left in place")
+            continue
+        dst = root / rel
+        if has_symlink_component(root, rel) or \
+                not os.path.realpath(dst.parent).startswith(real_root + os.sep) and dst.parent != root:
+            refused.append(f"{rel}: its folder is now a symlink or outside the production; left in the Trash")
+            continue
         if os.path.lexists(dst):
             refused.append(f"{rel}: something is already at the original path; left in the Trash")
             continue
@@ -1504,10 +1605,6 @@ def recover(project, plan_id, paths=(), pol=None):
             continue
         if V.sha256(src) != e["sha256"]:
             refused.append(f"{rel}: the parked copy's SHA-256 differs from the journal; left in place")
-            continue
-        parent = dst.parent
-        if has_symlink_component(root, posix(parent.relative_to(root))) if parent != root else False:
-            refused.append(f"{rel}: its folder is now a symlink; left in the Trash")
             continue
         park(src, dst, root.stat().st_dev)
         if V.sha256(dst) != e["sha256"]:
