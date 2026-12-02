@@ -56,6 +56,18 @@ The blueprint divides the reference into five equal parts and scales them to you
 
 Use it as a starting structure in the paper edit, then let the footage and the story override it. Record in `editing/decisions.md` which principles were taken from which reference.
 
+## 4b. Conformance gate: re-measure the cut
+
+```
+python3 scripts/reference_fingerprint.py EXPORT OUT_DIR --label v03 --review --cuts-file CUTS.txt
+python3 scripts/reference_gate.py OUT_DIR/NAME.fingerprint.json OUT_DIR/v03.fingerprint.json OUT_DIR [--music-json YOUR_TRACK.music.json]
+python3 scripts/reference_gate.py --self-check OUT_DIR/NAME.fingerprint.json OUT_DIR/v03.fingerprint.json OUT_DIR
+```
+
+It reads the two fingerprints (no media) and writes `v03.conformance.json` and `.md`. Each metric shows the reference value, the export value, the tolerance and PASS, NEAR, MISS or N/A, with a plain hint about what to adjust. It compares cut rate, median shot length, spread (interquartile range over the median), the share of shots under 1 s and over 4 s, the pacing curve (correlation of shot length over normalised time, with the fifth that departs most), time on black, cuts on the beat (only with a beat grid of tempo confidence 1.5 or more, shown next to the share expected by chance), loudness, loudness range, quiet moments and loudness shape, and on-screen text when both films were run with `--ocr`. `--self-check` reads the blueprint inside the reference fingerprint, or a bare blueprint JSON, and compares running time and, for each of the five sections, the number of shots, mean shot length and black, plus the intensity shape. Change tolerances with `--tol METRIC=PASS,NEAR` or `--tolerances FILE.json`. `--strict` exits 2 on any MISS.
+
+Run it on your own rough and fine cuts before presenting them. A MISS is a question to answer by looking: keep the difference when the story needs it and say so in `editing/decisions.md`. The gate measures resemblance to the reference, not quality, and it inherits every limit of the fingerprint (the shot list most of all; pass the timeline's cut list for the export). It never measures shot content, continuity or how the mix sounds.
+
 ## 5. Several references, one original treatment
 
 One reference invites imitation. Select two or three that differ from the authorised brief/library, then combine by dimension: for example structure from one, pacing curve from another, typography from a third. State in the treatment what comes from where and what is new. If two references conflict on a dimension, choose by the brief, not by averaging.

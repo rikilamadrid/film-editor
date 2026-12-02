@@ -38,6 +38,7 @@ The director can enter at any stage, say "resume", or give a direct instruction 
 - **Resume:** continue from `editing/state.md`.
 - **Stage name or number:** go to that stage. If its minimum inputs are missing, backfill them quickly (see "Entering mid-way" in `references/workflow.md`). Don't make the director repeat the whole workflow.
 - **Direct instruction:** do it inside the current stage's safety rules, report it, and log it in `editing/decisions.md` if it changes the cut.
+- **Match, learn from or review against a reference film or Reel:** fingerprint the reference and your export (`scripts/reference_fingerprint.py`, the export with `--review --cuts-file`), then run `scripts/reference_gate.py` (`--self-check` against the blueprint you cut to). Run the gate on your own rough and fine cuts before presenting them, and present its MISS rows as questions, not verdicts (`references/creative-reference.md`).
 
 | # | Stage | Main output |
 |---|---|---|
