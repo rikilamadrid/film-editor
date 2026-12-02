@@ -519,6 +519,25 @@ class VaultTests(unittest.TestCase):
         again = self.vault.reclaim_apply(plan_path, confirm_code, trash_dir=trash)
         self.assertEqual(again['already_done'], 2)
 
+    def test_reclaim_apply_rescans_project_references(self):
+        # issue #12: references are read again at apply time, not taken from the plan
+        _, trash = self.reclaim_fixture()
+        plan_path, confirm_code = self.plan()
+        loose = self.source / 'footage/loose.mov'
+        later = self.source / 'later.prproj'
+        later.write_bytes(gzip.compress(f'<P><FilePath>{loose}</FilePath></P>'.encode()))
+        with self.assertRaisesRegex(V.VaultError, 'after the plan'):
+            self.vault.reclaim_apply(plan_path, confirm_code, trash_dir=trash)
+        self.assertTrue(loose.exists())
+        # a project copied in with an older modification time is not caught by age: its reference still protects
+        created = V.dt.datetime.fromisoformat(json.loads(plan_path.read_text())['created_at']).timestamp()
+        os.utime(later, (created - 60, created - 60))
+        result = self.vault.reclaim_apply(plan_path, confirm_code, trash_dir=trash)
+        self.assertEqual((result['trashed'], result['skipped']), (0, 1))
+        self.assertTrue(loose.exists())
+        skipped = [e for e in self.journal_events() if e.get('action') == 'skipped']
+        self.assertIn('at apply time', skipped[-1]['reason'])
+
     def test_reclaim_apply_skips_when_vault_copy_no_longer_matches(self):
         _, trash = self.reclaim_fixture()
         plan_path, confirm_code = self.plan()
