@@ -1,0 +1,1703 @@
+#!/usr/bin/env python3
+"""Safe production cleanup: Inventory -> Plan -> Approve -> Apply -> Verify -> Recover.
+
+Standard library only. Harness-neutral. Built on storage.py (policy, retention hints), vault.py (Premiere
+reference scan, keyed plan tokens, the volume's Trash), lifecycle.py (states, protected productions, sequence graph
+walk) and session.py (leases). See references/cleanup.md.
+
+  cleanup.py inventory       --project ROOT [--json]                 read-only: what takes up space (alias: space)
+  cleanup.py approve-version --project ROOT --version v04 [--keep v02 ...] [--film TEXT] [--by WHO]
+  cleanup.py closeout        --project ROOT [--profile final-cut|full|playback] [--version v04] [--keep v02 ...]
+  cleanup.py apply           --project ROOT --plan ID --confirm TOKEN [--exclude PATH ...] [--quarantine DIR]
+                             [--remove-editable-project]             (playback only: the second confirmation)
+  cleanup.py verify          --project ROOT --plan ID
+  cleanup.py recover         --project ROOT --plan ID [--path REL ...]
+  cleanup.py checkpoint      --project ROOT --plan ID                copies the .prproj before Premiere consolidation
+  cleanup.py status | list   --project ROOT [--plan ID]
+
+Planning writes only <project>/.film-editor/cleanup/<plan_id>/ (plan.json, summary.md) and a per-plan key in
+FILM_EDITOR_HOME/cleanup-keys/. A file is proposed for removal only when it is (1) of a derived, regenerable kind,
+(2) attributed by metadata to a version that is not retained (build plans, graphics specs, export sidecars,
+versions.json; a name token alone never counts) or is a skill-managed cache, and (3) referenced by nothing retained:
+no .prproj of this production or of any other production under the storage policy's production_roots, no
+retained build plan or graphics spec, not the delivery package. Unknown files are kept. Sources, camera originals
+and archives (.zip, ...) are never proposed.
+
+Apply fails closed: keyed token, leases, the projects and build plans unchanged since the plan, a fresh
+classification that still finds every candidate redundant, the vault archive re-verified when the plan relied on
+it, every file re-stated and re-hashed right before it moves. Files are moved (never deleted) into
+"SPLICE 87 cleanup <plan_id>" in the volume's Trash, or --quarantine DIR on the same volume, or
+<project>/.film-editor/quarantine/<plan_id>/. Every move is journalled, so an interrupted apply resumes, and
+`recover` moves files back. Premiere sequences are never removed offline: the plan lists them as premiere_actions.
+
+Exit codes: 0 ok, 2 refused or verification problems, 1 usage error.
+"""
+import argparse
+import datetime as dt
+import errno
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lifecycle as L  # noqa: E402
+import storage as S  # noqa: E402
+import vault as V  # noqa: E402
+
+SCHEMA = 1
+PLAN_KIND = "film-editor/cleanup-plan"
+VERSIONS_KIND = "film-editor/versions"
+VERSIONS_FILE = ".film-editor/versions.json"
+CLEANUP_DIR = ".film-editor/cleanup"
+QUARANTINE_DIR = ".film-editor/quarantine"
+BUCKET = "SPLICE 87 cleanup {plan_id}"
+PRUNE = {CLEANUP_DIR, QUARANTINE_DIR}
+
+# classes
+ORIGINAL, REQUIRED, DELIVERABLE = "protected-original", "required-final-dependency", "approved-deliverable"
+RECORD, CONTRIBUTION, REDUNDANT, UNKNOWN = "retained-record", "reusable-contribution", "redundant", "unknown"
+CLASSES = [ORIGINAL, REQUIRED, DELIVERABLE, RECORD, CONTRIBUTION, REDUNDANT, UNKNOWN]
+
+CATEGORIES = {
+    "superseded-export": "Older exports of superseded versions",
+    "superseded-build": "Superseded build folders, timeline XML and plans",
+    "experiment": "Experiment renders tied only to superseded versions",
+    "graphics-render": "Outdated motion-graphic renders (specs kept)",
+    "audio-intermediate": "Redundant audio intermediates",
+    "superseded-composition": "Superseded photo compositions",
+    "superseded-render": "Other superseded renders",
+    "cache-temp": "Caches, temporary previews and scratch renders",
+    "discovery": "Discovery artifacts and scratchpads (regenerable analysis)",
+    "project-backup": "Obsolete Premiere auto-saves and project backups (newest kept)",
+    "editable-project": "The editable Premiere project (playback profile only)",
+    "project-dependency": "Project-specific working media (playback profile only)",
+}
+VERSION_CATS = {"superseded-export", "superseded-build", "experiment", "graphics-render", "audio-intermediate",
+                "superseded-composition", "superseded-render"}
+PROFILE_CATS = {
+    "approve-version": VERSION_CATS | {"cache-temp"},
+    "full": {"cache-temp"},
+    "final-cut": VERSION_CATS | {"cache-temp", "discovery", "project-backup"},
+    "playback": VERSION_CATS | {"cache-temp", "discovery", "project-backup", "editable-project", "project-dependency"},
+}
+PROFILES = ("final-cut", "full", "playback")
+
+VIDEO = {".mp4", ".mov", ".m4v", ".mxf", ".webm", ".mkv", ".avi", ".mts", ".m2ts"}
+AUDIO = {".wav", ".aif", ".aiff", ".mp3", ".m4a", ".aac", ".flac", ".caf"}
+STILL = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".gif", ".exr", ".dpx", ".webp", ".bmp"}
+CAMERA = {".heic", ".heif", ".dng", ".cr2", ".cr3", ".arw", ".nef", ".raf", ".orf", ".rw2", ".raw", ".srw", ".pef",
+          ".insv", ".insp", ".braw", ".r3d"}
+ARCHIVES = {".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".dmg", ".sparseimage", ".sparsebundle"}
+TEXT = {".md", ".txt", ".json", ".jsonl", ".csv", ".srt", ".vtt", ".yaml", ".yml", ".toml"}
+BUILD_OUTPUTS = (".plan.json", ".native.json", ".edl.md", ".xml")
+SOURCE_PARTS = {"footage", "originals", "original", "source", "sources", "camera", "raw", "takeout"}
+SKILL_CACHES = {"tmp", "temp", "cache", "caches", "frames", "previews", "thumbs", "sheets", "contact", "proof"}
+PREMIERE_PREVIEWS = {"adobe premiere pro video previews", "adobe premiere pro audio previews"}
+AUTOSAVE_PARTS = {"adobe premiere pro auto-save", "auto-save", "autosave", "backups", "backup", "project backups"}
+CONTRIB_HINTS = ("motion", "art-direction", "art direction", "technique", "spec", "titles", "creative-continuity",
+                 "look", "style", "treatment")
+CONTRIB_MAX = 256 * 1024
+VERSION_TOKEN = re.compile(r"(?<![A-Za-z0-9])v(\d{1,4})(?![0-9])", re.I)
+ABS_PATH = re.compile(r"(?:file://)?(?:~|/(?:Users|Volumes|private|var|tmp|home|Library|opt|mnt|media|srv))"
+                      r"/[^\s\"'<>|]*")
+
+AFTER_MOVE = None        # test hook: called with the candidate after each move (simulates a crash)
+
+
+class Refused(Exception):
+    pass
+
+
+def now():
+    return dt.datetime.now(dt.timezone.utc).isoformat()
+
+
+def posix(path):
+    return Path(path).as_posix()
+
+
+def version_num(text):
+    if text is None:
+        return None
+    if isinstance(text, int):
+        return text
+    found = VERSION_TOKEN.findall(str(text))
+    return int(found[-1]) if found else None
+
+
+def vlabel(n):
+    return None if n is None else f"v{n:02d}"
+
+
+def slug(name):
+    return re.sub(r"[^a-z0-9]+", "-", str(name).casefold()).strip("-") or "production"
+
+
+def keys_of(path):
+    """Comparison keys for a path: as given (normalised) and resolved, NFC case-folded (vault.reference_key)."""
+    out = {V.reference_key(os.path.normpath(str(path)))}
+    try:
+        out.add(V.reference_key(os.path.realpath(path)))
+    except (OSError, RuntimeError):
+        pass
+    return out
+
+
+def free_bytes(path):
+    st = os.statvfs(path)
+    return st.f_bavail * st.f_frsize
+
+
+def ffprobe_ok(path):
+    if not shutil.which("ffprobe"):
+        return None
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                       capture_output=True, text=True)
+    return r.returncode == 0 and not r.stderr.strip()
+
+
+def append_jsonl(path, record):
+    import fcntl
+    path = Path(path)
+    if path.is_symlink():
+        raise Refused(f"refusing a symlink journal: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    line = (json.dumps({"at": now(), **record}, ensure_ascii=False, sort_keys=True) + "\n").encode()
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        os.write(fd, line)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def read_jsonl(path):
+    out = []
+    if Path(path).is_file():
+        for line in Path(path).read_text(errors="replace").splitlines():
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue          # a torn last line from a crash is ignored, never repaired in place
+    return out
+
+
+# ---------------------------------------------------------------- the production and its facts
+
+def production_root(project, pol):
+    p = Path(project).expanduser()
+    if p.is_symlink():
+        raise Refused(f"{p} is a symlink: name the production folder itself")
+    try:
+        root = p.resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise Refused(f"production folder not found: {p}")
+    if not root.is_dir():
+        raise Refused(f"not a folder: {root}")
+    prod = L.production_of(root, pol)
+    if prod is None or Path(L.resolved(prod)) != root:
+        raise Refused(f"{root} is not a production folder (no .prproj, CLAUDE.md or .film-editor/, or it lies inside "
+                      f"{prod}): name the production folder itself")
+    return root
+
+
+def _walk_error(error):
+    raise Refused(f"cannot read a folder of the production ({error}); nothing is planned")
+
+
+def scan_files(root):
+    """Every regular file and symlink under the production, symlinks never followed. Plan and quarantine folders
+    of this tool are skipped."""
+    files, links = {}, []
+    real_root = os.path.realpath(root)
+    for folder, dirs, names in os.walk(root, followlinks=False, onerror=_walk_error):
+        f = Path(folder)
+        rel_f = "" if f == root else posix(f.relative_to(root))
+        keep = []
+        for d in dirs:
+            rel = f"{rel_f}/{d}" if rel_f else d
+            if rel in PRUNE:
+                continue
+            if (f / d).is_symlink():
+                links.append(_link(f / d, rel, real_root))
+                continue
+            keep.append(d)
+        dirs[:] = keep
+        for n in names:
+            p = f / n
+            rel = f"{rel_f}/{n}" if rel_f else n
+            st = os.lstat(p)
+            if stat.S_ISLNK(st.st_mode):
+                links.append(_link(p, rel, real_root))
+            elif stat.S_ISREG(st.st_mode):
+                files[rel] = {"path": rel, "size": st.st_size, "allocated": st.st_blocks * 512, "nlink": st.st_nlink,
+                              "inode": st.st_ino, "device": st.st_dev, "mtime_ns": st.st_mtime_ns,
+                              "ctime_ns": st.st_ctime_ns}
+    return files, links
+
+
+def _link(p, rel, real_root):
+    target = os.readlink(p)
+    real = os.path.realpath(p)
+    inside = real == real_root or real.startswith(real_root + os.sep)
+    return {"path": rel, "target": target, "inside": inside, "resolved": real}
+
+
+def signature(info):
+    return [info["size"], info["mtime_ns"], info["ctime_ns"], info["inode"], info["device"]]
+
+
+def is_autosave(rel):
+    parts = [x.casefold() for x in Path(rel).parts[:-1]]
+    name = Path(rel).name.casefold()
+    return any(p in AUTOSAVE_PARTS for p in parts) or re.search(r"(backup|auto-?save)", name) is not None
+
+
+def project_refs(prproj):
+    """Absolute keys of every path a .prproj references: tag-based (vault.dependencies: FilePath, PathURL, relative
+    paths) plus any absolute path in the text (over-matching only protects more). (keys, parsed, error)."""
+    keys = set()
+    rep = V.dependencies(prproj)
+    error = None
+    for item in rep["projects"]:
+        if item["errors"]:
+            error = "; ".join(item["errors"])
+        for d in item["dependencies"]:
+            kind, local = V._decode_reference(d["stored_path"])
+            if local and kind != "relative":
+                keys |= keys_of(local)
+            if d.get("resolved_path"):
+                keys |= keys_of(d["resolved_path"])
+    for raw in S.prproj_refs(prproj):
+        keys |= keys_of(raw)
+    try:
+        text = S.prproj_text(prproj)
+    except OSError:
+        text = ""
+    for m in re.finditer(r"(/[^<>\"\r\n]+?\.[A-Za-z0-9]{1,8})(?=[<\"])", text or ""):
+        raw = (m.group(1).replace("&apos;", "'").replace("&quot;", '"').replace("&lt;", "<")
+               .replace("&gt;", ">").replace("&amp;", "&"))
+        keys |= keys_of(raw)
+    return keys, error is None, error
+
+
+def project_files(folder):
+    for d, dirs, names in os.walk(folder, followlinks=False, onerror=_walk_error):
+        dirs[:] = [x for x in dirs if not os.path.islink(os.path.join(d, x))]
+        for n in names:
+            if n.lower().endswith(".prproj") and not os.path.islink(os.path.join(d, n)):
+                yield Path(d) / n
+
+
+def other_productions(root, pol, also_scan=()):
+    out = []
+    for r in pol.get("production_roots") or []:
+        r = Path(r).expanduser()
+        if not r.is_dir():
+            continue
+        for child in sorted(r.iterdir()):
+            # a symlinked production is read too (read-only): it may share this production's media
+            real = child.resolve()
+            if child.is_dir() and not real.is_relative_to(root) and not root.is_relative_to(real):
+                out.append(real)
+    for extra in also_scan:
+        e = Path(extra).expanduser().resolve()
+        if e.is_dir() and e != root and not root.is_relative_to(e):
+            out.append(e)
+    return list(dict.fromkeys(out))
+
+
+def _json_strings(doc):
+    if isinstance(doc, str):
+        yield doc
+    elif isinstance(doc, dict):
+        for v in doc.values():
+            yield from _json_strings(v)
+    elif isinstance(doc, list):
+        for v in doc:
+            yield from _json_strings(v)
+
+
+def _load_json(path, limit=8 * 1024 * 1024):
+    try:
+        if path.stat().st_size > limit:
+            return None
+        return json.loads(path.read_text())
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+
+
+def _resolve_ref(s, base, root):
+    """Paths a JSON string may name: absolute, relative to the JSON's folder, or to the production root."""
+    if not isinstance(s, str) or not s or len(s) > 1024 or "\n" in s:
+        return []
+    if s.lower().startswith("file://"):
+        s = V._decode_reference(s)[1] or ""
+    out = []
+    cands = [Path(s)] if s.startswith("/") else [base / s, root / s] if ("/" in s or "." in s) else []
+    for c in cands:
+        if os.path.lexists(c):
+            out.append(Path(os.path.normpath(c)))
+    return out
+
+
+def _rel_in(root, p):
+    try:
+        return posix(Path(os.path.normpath(p)).relative_to(root))
+    except ValueError:
+        return None
+
+
+def _spec_outputs(doc):
+    """File names a graphics package spec says it produced."""
+    out = []
+    for key in ("graphics_layers", "photos", "renders", "outputs"):
+        for item in doc.get(key) or []:
+            if isinstance(item, str):
+                out.append(item)
+            elif isinstance(item, dict):
+                out.extend(v for k, v in item.items() if k in ("file", "output", "render", "path") and isinstance(v, str))
+    return out
+
+
+def load_versions(root):
+    p = root / VERSIONS_FILE
+    if not p.is_file():
+        return None
+    try:
+        doc = json.loads(p.read_text())
+    except ValueError as e:
+        raise Refused(f"{p} is not valid JSON ({e}); fix it or move it aside")
+    if doc.get("kind") != VERSIONS_KIND or not isinstance(doc.get("films"), dict):
+        raise Refused(f"{p} is not a versions record (kind {VERSIONS_KIND!r} expected)")
+    return doc
+
+
+def metadata_records(root, files, film=None, versions=None):
+    """What the production's own metadata says about versions. Each record: source, version, film text, outputs
+    (rels it attributes to that version), inputs (path keys it depends on), folders (whole build folders)."""
+    records = []
+    for rel in sorted(files):
+        low = rel.casefold()
+        if not low.endswith(".json") or low.startswith(CLEANUP_DIR):
+            continue
+        p = root / rel
+        base = p.parent
+        name = Path(rel).name
+        if name.casefold().endswith(".plan.json"):
+            doc = _load_json(p)
+            if not isinstance(doc, dict):
+                continue
+            stem = name[:-len(".plan.json")]
+            ver = version_num(doc.get("version")) or version_num(doc.get("name")) or version_num(stem)
+            rec = {"source": rel, "kind": "build plan", "version": ver, "film": f"{doc.get('name', '')} {stem}",
+                   "outputs": set(), "inputs": set(), "folders": set()}
+            for suffix in BUILD_OUTPUTS:
+                sib = _rel_in(root, base / (stem + suffix))
+                if sib in files:
+                    rec["outputs"].add(sib)
+            if base.name.casefold().startswith("build") and base != root:
+                rec["folders"].add(posix(base.relative_to(root)))
+            for s in _json_strings(doc):
+                for q in _resolve_ref(s, base, root):
+                    rec["inputs"] |= keys_of(q)
+            records.append(rec)
+            continue
+        doc = None
+        if name.casefold() == "package.json" or name.casefold().endswith(".spec.json"):
+            doc = _load_json(p)
+        if isinstance(doc, dict) and any(k in doc for k in ("graphics_layers", "photos", "renders", "outputs")):
+            ver = (version_num(doc.get("version")) or version_num(doc.get("for_version"))
+                   or version_num(doc.get("sequence")) or version_num(doc.get("name")))
+            rec = {"source": rel, "kind": "graphics spec", "version": ver,
+                   "film": f"{doc.get('name', '')} {doc.get('sequence', '')} {doc.get('film', '')}",
+                   "outputs": set(), "inputs": set(), "folders": set()}
+            produced = set()
+            for s in _spec_outputs(doc):
+                for q in _resolve_ref(s, base, root):
+                    produced |= keys_of(q)
+                    r = _rel_in(root, q)
+                    if r in files:
+                        rec["outputs"].add(r)
+            for s in _json_strings(doc):
+                for q in _resolve_ref(s, base, root):
+                    if not (keys_of(q) & produced):
+                        rec["inputs"] |= keys_of(q)
+            records.append(rec)
+    # export sidecars: <file>.json, <stem>.json, <stem>.qa.json beside the file or in its qa/ folder
+    for rel in sorted(files):
+        ext = Path(rel).suffix.lower()
+        if ext not in VIDEO | AUDIO | STILL:
+            continue
+        p = root / rel
+        for side in (p.parent / (p.name + ".json"), p.parent / (p.stem + ".json"), p.parent / (p.stem + ".qa.json"),
+                     p.parent / "qa" / (p.stem + ".qa.json")):
+            srel = _rel_in(root, side)
+            if srel not in files:
+                continue
+            doc = _load_json(side)
+            if not isinstance(doc, dict):
+                continue
+            ver = None
+            for k in ("version", "sequence", "source_sequence", "film_version", "name"):
+                ver = ver or version_num(doc.get(k))
+            if ver is None:
+                continue
+            records.append({"source": srel, "kind": "sidecar", "version": ver,
+                            "film": " ".join(str(doc.get(k, "")) for k in ("sequence", "name", "film", "title")),
+                            "outputs": {rel}, "inputs": set(), "folders": set()})
+    # versions.json: explicit artifacts per version
+    for fkey, fdoc in ((versions or {}).get("films") or {}).items():
+        for vkey, vdoc in ((fdoc or {}).get("versions") or {}).items():
+            ver = version_num(vkey)
+            rec = {"source": VERSIONS_FILE, "kind": "versions record", "version": ver,
+                   "film": "" if fkey == "*" else fkey, "outputs": set(), "inputs": set(), "folders": set()}
+            for a in (vdoc or {}).get("artifacts") or []:
+                for q in _resolve_ref(a, root, root):
+                    r = _rel_in(root, q)
+                    if r is None:
+                        continue
+                    if q.is_dir() and not q.is_symlink():
+                        rec["folders"].add(r)
+                    elif r in files:
+                        rec["outputs"].add(r)
+            records.append(rec)
+    return records
+
+
+def delivery_paths(root, files):
+    """Everything the delivery package names (files, and whole folders it names), as rels and keys."""
+    p = root / "exports" / "delivery.json"
+    rels, folders = set(), set()
+    if not p.is_file():
+        return rels, folders, False
+    rels.add("exports/delivery.json")
+    doc = _load_json(p)
+    for s in _json_strings(doc or {}):
+        for q in _resolve_ref(s, p.parent, root):
+            r = _rel_in(root, q)
+            if r is None:
+                continue
+            if q.is_dir() and not q.is_symlink():
+                folders.add(r)
+            else:
+                rels.add(r)
+    return rels, folders, doc is not None
+
+
+def _under(rel, folder):
+    return rel == folder or rel.startswith(folder.rstrip("/") + "/")
+
+
+def sequences_of(prproj):
+    root = L._read_prproj(prproj)
+    names = []
+    for seq in (el for el in root.iter() if L._local(el.tag) == "Sequence"):
+        name = next((c.text.strip() for c in seq if L._local(c.tag) == "Name" and c.text), None)
+        if name:
+            names.append(name)
+    return list(dict.fromkeys(names))
+
+
+# ---------------------------------------------------------------- classification
+
+class Context:
+    """Everything one classification needs; built fresh at plan time and again at apply time."""
+
+    def __init__(self, root, pol, operation, profile, approved, keep, film, lifecycle_doc, versions, also_scan=()):
+        self.root, self.pol, self.operation, self.profile = root, pol, operation, profile
+        self.approved = set(approved)
+        self.keep = set(keep)
+        self.film = film.casefold() if film else None
+        self.lifecycle = lifecycle_doc
+        self.versions = versions
+        self.cats = PROFILE_CATS["approve-version" if operation == "approve-version" else profile] if operation else set()
+        self.blockers, self.uncertainties = [], []
+        self.files, self.links = scan_files(root)
+        self.real_root = os.path.realpath(root)
+        self.permanent = {x.casefold() for x in S.config(root).get("permanent_dirs") or []}
+        # Premiere projects of this production: main projects and auto-saves/backups
+        self.projects = sorted(r for r in self.files if r.lower().endswith(".prproj"))
+        self.main_projects = [r for r in self.projects if not is_autosave(r)]
+        self.backups = [r for r in self.projects if is_autosave(r)]
+        newest = max(self.backups, key=lambda r: self.files[r]["mtime_ns"], default=None)
+        self.candidate_projects = set()
+        if "project-backup" in self.cats:
+            self.candidate_projects |= {r for r in self.backups if r != newest}
+        if "editable-project" in self.cats:
+            self.candidate_projects |= set(self.projects)
+        self.newest_backup = newest
+        # references from every project that stays, here and in every other production
+        self.refs = {}
+        for rel in self.projects:
+            if rel in self.candidate_projects:
+                continue
+            keys, parsed, err = project_refs(self.root / rel)
+            if not parsed:
+                self.blockers.append(f"cannot read the Premiere project {rel} ({err}): its references are unknown")
+            for k in keys:
+                self.refs.setdefault(k, set()).add(rel)
+        self.other_projects = []
+        for prod in other_productions(root, pol, also_scan):
+            try:
+                found = list(project_files(prod))
+            except Refused as e:
+                self.blockers.append(f"cannot scan {prod.name} for shared media: {e}")
+                continue
+            for pj in found:
+                keys, parsed, err = project_refs(pj)
+                st = pj.stat()
+                self.other_projects.append({"path": str(pj), "mtime_ns": st.st_mtime_ns, "size": st.st_size})
+                if not parsed and not keys:
+                    self.blockers.append(f"cannot read {pj} (another production) to check shared media ({err})")
+                for k in keys:
+                    self.refs.setdefault(k, set()).add(f"{prod.name}: {pj.name}")
+        for link in self.links:                 # a link inside the production keeps its target
+            if link["inside"]:
+                for k in keys_of(link["resolved"]):
+                    self.refs.setdefault(k, set()).add(f"symlink {link['path']}")
+        self.delivery, self.delivery_folders, self.has_delivery = delivery_paths(root, self.files)
+        self.records = metadata_records(root, self.files, film, versions)
+        self.retained_keys = {}
+        for rec in self.records:
+            rec["retained"] = self.record_retained(rec)
+            if rec["retained"]:
+                for k in rec["inputs"]:
+                    self.retained_keys.setdefault(k, set()).add(rec["source"])
+                for o in rec["outputs"]:
+                    for k in keys_of(root / o):
+                        self.retained_keys.setdefault(k, set()).add(rec["source"])
+        self.attrib = {}
+        for rec in self.records:
+            for o in rec["outputs"]:
+                self.attrib.setdefault(o, []).append(rec)
+        self.folder_records = [(f, rec) for rec in self.records for f in rec["folders"]]
+
+    # -- versions
+    def film_matches(self, text):
+        return self.film is None or self.film in str(text or "").casefold()
+
+    def version_retained(self, v):
+        if v is None:
+            return True
+        if v in self.approved or v in self.keep:
+            return True
+        if self.operation == "approve-version":
+            return v > max(self.approved)          # newer work in progress is never superseded by an approval
+        return not self.approved                   # no recorded approval: nothing is superseded
+
+    def record_retained(self, rec):
+        if not self.film_matches(rec["film"]) and rec["source"] != VERSIONS_FILE:
+            return True                            # another film's record
+        return self.version_retained(rec["version"])
+
+    # -- per file
+    def referenced(self, rel):
+        keys = keys_of(self.root / rel)
+        by = set()
+        for k in keys:
+            by |= self.refs.get(k, set())
+        return sorted(by)
+
+    def retained_ref(self, rel):
+        keys = keys_of(self.root / rel)
+        by = set()
+        for k in keys:
+            by |= self.retained_keys.get(k, set())
+        return sorted(by)
+
+    def attribution(self, rel):
+        recs = list(self.attrib.get(rel, []))
+        recs += [rec for f, rec in self.folder_records if _under(rel, f)]
+        if not recs:
+            return None, [], None
+        versions = {r["version"] for r in recs}
+        sources = sorted({r["source"] for r in recs})
+        if len(versions) != 1 or None in versions:
+            return None, sources, f"metadata disagrees about its version ({', '.join(sorted(map(str, versions)))})"
+        v = versions.pop()
+        token = version_num(Path(rel).name)
+        if token is not None and token != v:
+            return None, sources, f"its name says {vlabel(token)} but its metadata says {vlabel(v)}"
+        if any(r["retained"] for r in recs):
+            return v, sources, "retained"
+        return v, sources, None
+
+    def is_source(self, rel):
+        parts = Path(rel).parts
+        top = parts[0]
+        if S.SOURCE_DIR_RE.match(top) or top.casefold() in self.permanent:
+            return True
+        return any(p.casefold() in SOURCE_PARTS for p in parts[:-1])
+
+    def classify(self, rel):
+        """(class, category or None, reason, version)."""
+        info = self.files[rel]
+        p = Path(rel)
+        ext = p.suffix.lower()
+        low = rel.casefold()
+        parts = [x.casefold() for x in p.parts]
+        if ext in ARCHIVES or low.endswith(".tar.gz"):
+            return ORIGINAL, None, "archive file: never removed", None
+        if ext in CAMERA:
+            return ORIGINAL, None, "camera original: never removed", None
+        if self.is_source(rel):
+            return ORIGINAL, None, "in a source folder: never removed", None
+        if ext == ".prproj":
+            if rel in self.candidate_projects:
+                if is_autosave(rel):
+                    return REDUNDANT, "project-backup", "older Premiere auto-save or backup (the newest is kept)", None
+                return REDUNDANT, "editable-project", "editable project: removed only by the playback profile", None
+            if is_autosave(rel):
+                return RECORD, None, "Premiere auto-save or backup", None
+            return REQUIRED, None, "the editable Premiere project", None
+        if rel in self.delivery or any(_under(rel, f) for f in self.delivery_folders):
+            return DELIVERABLE, None, "named by the delivery package (exports/delivery.json)", None
+        if parts[0] == "exports" and len(parts) > 1 and parts[1] in ("publication", "thumbnails", "qa"):
+            return DELIVERABLE, None, "publication asset or QA record", None
+        by = self.referenced(rel)
+        if by:
+            other = [b for b in by if ":" in b and not b.startswith("symlink")]
+            why = ("used by another production (shared media): " if other else "referenced by ") + ", ".join(by[:3])
+            return REQUIRED, None, why, None
+        playback = "project-dependency" in self.cats
+        kept_by = [] if playback else self.retained_ref(rel)    # playback keeps no working media of the project
+        if kept_by:
+            return REQUIRED, None, "used by retained metadata: " + ", ".join(kept_by[:3]), None
+        if parts[0] == ".film-editor":
+            if len(parts) > 2 and parts[1] in SKILL_CACHES:
+                return REDUNDANT, "cache-temp", f"skill cache (.film-editor/{parts[1]}), regenerable", None
+            if len(parts) > 2 and parts[1] == "analysis" and "discovery" in self.cats:
+                return REDUNDANT, "discovery", "footage analysis, regenerable with analyze_footage.py", None
+            return RECORD, None, "production metadata, QA or provenance record", None
+        if "__pycache__" in parts or any(x in PREMIERE_PREVIEWS for x in parts[:-1]):
+            return REDUNDANT, "cache-temp", "regenerable cache or Premiere render preview", None
+        if len(parts) > 2 and parts[0] == "editing" and parts[1] in ("scratch", "scratchpad", "tmp") \
+                and "discovery" in self.cats and ext not in TEXT:
+            return REDUNDANT, "discovery", "editing scratchpad render", None
+        v, sources, note = self.attribution(rel)
+        text = ext in TEXT and not low.endswith(BUILD_OUTPUTS)
+        if note and note != "retained":
+            return UNKNOWN, None, note, None
+        if v is not None and note == "retained" and not self.approved:
+            return RECORD, None, f"belongs to {vlabel(v)} ({sources[0]}); no approved version recorded yet", v
+        if v is not None and note == "retained":
+            if playback and not text and parts[0] != "exports" and \
+                    (ext in VIDEO | AUDIO | STILL or low.endswith(BUILD_OUTPUTS)):
+                return REDUNDANT, "project-dependency", \
+                    f"working media of retained {vlabel(v)}: the playback profile keeps only deliverables", v
+            if parts[0] == "exports":
+                return DELIVERABLE, None, f"export of retained version {vlabel(v)} ({sources[0]})", v
+            return REQUIRED, None, f"belongs to retained version {vlabel(v)} ({sources[0]})", v
+        if v is not None:
+            if text:
+                return self.text_class(rel, f"record of superseded {vlabel(v)}, kept (text)"), None, \
+                    f"record of superseded {vlabel(v)}, kept (text)", v
+            if ext in VIDEO | AUDIO | STILL or low.endswith(BUILD_OUTPUTS):
+                return REDUNDANT, category_of(rel), f"{vlabel(v)} is superseded ({', '.join(sources[:2])})", v
+            return UNKNOWN, None, f"attributed to {vlabel(v)} but not a regenerable kind", v
+        if playback and not text and ext in VIDEO | AUDIO | STILL and \
+                (parts[0] in ("graphics", "editing") or "build" in parts[0]) and ext not in CAMERA:
+            return REDUNDANT, "project-dependency", "working media of the editable project (playback profile)", None
+        if text:
+            return self.text_class(rel, "document or record"), None, "document or record", None
+        token = version_num(p.name)
+        hint = f" (its name suggests {vlabel(token)}, but no metadata says so)" if token is not None else ""
+        if ext in STILL and not any(x in ("graphics", "exports", "editing") for x in parts):
+            return ORIGINAL, None, "photograph without derivation metadata: treated as an original", None
+        return UNKNOWN, None, "no metadata attributes it to a version" + hint, None
+
+    def text_class(self, rel, _why):
+        low = rel.casefold()
+        if Path(rel).suffix.lower() in TEXT and (self.files[rel]["size"] <= CONTRIB_MAX) and \
+                (low.startswith(("editing/experiments/", "graphics/", "editing/motion", "editing/art"))
+                 or any(h in Path(low).name for h in CONTRIB_HINTS)):
+            return CONTRIBUTION
+        return RECORD
+
+    def classify_all(self):
+        out = {}
+        for rel in sorted(self.files):
+            cls, cat, why, v = self.classify(rel)
+            if cls == REDUNDANT and cat not in self.cats:
+                cls = REQUIRED if cat in ("editable-project", "project-dependency") else RECORD
+                why, cat = f"{why}; not removed by this profile", None
+            out[rel] = {"class": cls, "category": cat, "reason": why, "version": vlabel(v)}
+        return out
+
+
+def category_of(rel):
+    p = Path(rel)
+    parts = [x.casefold() for x in p.parts]
+    ext = p.suffix.lower()
+    if parts[0] == "exports":
+        return "superseded-export"
+    if rel.casefold().endswith(BUILD_OUTPUTS) or any(x.startswith("build") for x in parts[:-1]):
+        return "superseded-build"
+    if any(x in ("experiments", "experiment") for x in parts[:-1]):
+        return "experiment"
+    if any(x in ("graphics", "motion", "renders") for x in parts[:-1]) and ext in VIDEO | STILL:
+        return "graphics-render"
+    if ext in AUDIO:
+        return "audio-intermediate"
+    if ext in STILL:
+        return "superseded-composition"
+    return "superseded-render"
+
+
+# ---------------------------------------------------------------- versions record
+
+def resolve_versions(root, operation, version, keep, film, ldoc, versions):
+    """(approved version numbers, keep numbers, film key, notes)."""
+    fkey = film or "*"
+    fdoc = ((versions or {}).get("films") or {}).get(fkey) or {}
+    notes = []
+    approved = set()
+    if version:
+        n = version_num(version)
+        if n is None:
+            raise Refused(f"--version {version!r} is not a version (v04)")
+        approved.add(n)
+    elif operation == "closeout":
+        n = version_num(fdoc.get("final")) or version_num(fdoc.get("approved"))
+        if n is not None:
+            approved.add(n)
+            notes.append(f"approved version from {VERSIONS_FILE}: {vlabel(n)}")
+        else:
+            for seq in ldoc.get("deliverables") or []:
+                if film and film.casefold() not in seq.casefold():
+                    continue
+                n = version_num(seq)
+                if n is not None:
+                    approved.add(n)
+            if approved:
+                notes.append("approved versions from the lifecycle deliverables: "
+                             + ", ".join(vlabel(n) for n in sorted(approved)))
+    else:
+        raise Refused("approve-version needs --version (the version the director approved, e.g. v04)")
+    keeps = {version_num(k) for k in keep}
+    if None in keeps:
+        raise Refused("--keep takes versions such as v02")
+    keeps |= {version_num(k) for k in fdoc.get("keep") or [] if version_num(k) is not None}
+    return approved, keeps, fkey, notes
+
+
+def record_versions(root, plan):
+    p = root / VERSIONS_FILE
+    doc = load_versions(root) or {"schema": SCHEMA, "kind": VERSIONS_KIND, "films": {}}
+    fdoc = doc["films"].setdefault(plan["film_key"], {})
+    entry = {"at": now(), "operation": plan["operation"], "plan_id": plan["plan_id"], "by": plan.get("by"),
+             "version": plan["approved_version"], "keep": plan["keep"], "profile": plan.get("profile")}
+    if plan["operation"] == "approve-version":
+        fdoc["approved"] = plan["approved_version"]
+    else:
+        fdoc["final"] = plan["approved_version"]
+    fdoc["keep"] = sorted(set(fdoc.get("keep") or []) | set(plan["keep"]))
+    hist = fdoc.setdefault("history", [])
+    if not any(h.get("plan_id") == plan["plan_id"] for h in hist):
+        hist.append(entry)
+    L.write_atomic(p, doc)
+
+
+# ---------------------------------------------------------------- vault (only when configured)
+
+def vault_state(ldoc, vault_config=None, inspector=None):
+    cfg = Path(vault_config) if vault_config else S.home_dir() / "vault.json"
+    if not cfg.is_file():
+        return {"configured": False, "used": False, "status": "no Film Vault configured (not needed)"}
+    archive = ldoc.get("archive")
+    if not archive:
+        return {"configured": True, "used": False, "status": "no vault archive recorded for this production"}
+    try:
+        vault = V.Vault(cfg, inspector=inspector)
+        vroot, _ = vault.connected()
+        folder, doc = vault.load_manifest(vroot, archive)
+        if doc.get("status") != "verified":
+            raise V.VaultError("the archive is not marked verified")
+        vault.verify_files(folder, doc)
+        return {"configured": True, "used": True, "status": "verified", "archive": archive,
+                "manifest_sha256": V.sha256(folder / "manifest.json"), "file_count": doc.get("file_count"),
+                "verified_at": now()}
+    except (V.VaultError, OSError, ValueError, KeyError) as e:
+        return {"configured": True, "used": False, "archive": archive, "status": f"not verified: {e}"}
+
+
+# ---------------------------------------------------------------- plan
+
+def plan_dir(root, plan_id):
+    if not re.fullmatch(r"[0-9TZ]+-[0-9a-f]{6}", str(plan_id)):
+        raise Refused(f"not a plan id: {plan_id!r}")
+    return root / CLEANUP_DIR / plan_id
+
+
+def keys_dir():
+    return S.home_dir() / "cleanup-keys"
+
+
+def lifecycle_doc(root):
+    try:
+        return L.load(root)
+    except L.Refused as e:
+        raise Refused(str(e))
+
+
+def tracked_state(ctx):
+    """What must not change between plan and apply: this production's projects and build plans, the delivery
+    package, and every project of the other productions scanned."""
+    watch = [r for r in ctx.files if r.lower().endswith((".prproj", ".plan.json"))] + \
+        [r for r in ("exports/delivery.json",) if r in ctx.files]
+    return {"files": {r: [ctx.files[r]["size"], ctx.files[r]["mtime_ns"], ctx.files[r]["inode"]] for r in sorted(watch)},
+            "other_projects": {o["path"]: [o["size"], o["mtime_ns"]] for o in ctx.other_projects}}
+
+
+def make_plan(project, operation, version=None, keep=(), film=None, profile="final-cut", by=None, pol=None,
+              vault_config=None, inspector=None, also_scan=()):
+    """Inventory and classify; write plan.json and summary.md. Changes nothing else."""
+    pol = pol if pol is not None else S.load_policy()
+    started_ns = time.time_ns()
+    root = production_root(project, pol)
+    if operation == "approve-version":
+        allowed, profile = ("active", "editing", "review", "approved"), None
+    elif operation == "closeout":
+        if profile not in PROFILES:
+            raise Refused(f"unknown profile {profile!r}; profiles: {', '.join(PROFILES)}")
+        allowed = ("approved", "local-cleanup")
+    else:
+        raise Refused(f"unknown operation {operation!r}")
+    try:
+        L.gate(root, allowed, f"cleanup {operation}", pol)
+    except L.Refused as e:
+        raise Refused(str(e))
+    ldoc = lifecycle_doc(root)
+    versions = load_versions(root)
+    approved, keeps, fkey, notes = resolve_versions(root, operation, version, keep, film, ldoc, versions)
+    ctx = Context(root, pol, operation, profile, approved, keeps, film, ldoc, versions, also_scan)
+    ctx.uncertainties += notes
+    if operation == "closeout" and not approved:
+        ctx.blockers.append("no approved version is recorded (versions.json or lifecycle deliverables): pass --version")
+    classes = ctx.classify_all()
+    candidates = []
+    for rel, c in classes.items():
+        if c["class"] != REDUNDANT:
+            continue
+        info = ctx.files[rel]
+        digest = V.sha256(root / rel)
+        st = os.lstat(root / rel)
+        if [st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_dev] != signature(info):
+            ctx.uncertainties.append(f"{rel} changed while it was being read; not proposed")
+            continue
+        candidates.append({**info, "category": c["category"], "reason": c["reason"], "version": c["version"],
+                           "sha256": digest})
+    protected = {}
+    for rel, c in classes.items():
+        if c["class"] == REDUNDANT:
+            continue
+        b = protected.setdefault(c["class"], {"count": 0, "bytes": 0})
+        b["count"] += 1
+        b["bytes"] += ctx.files[rel]["size"]
+    unknown = [{"path": r, "reason": c["reason"]} for r, c in classes.items() if c["class"] == UNKNOWN]
+    # Premiere consolidation: sequences of non-retained versions (never removed offline)
+    premiere_actions, retained_sequences, offline_before, exclusive = [], {}, [], {"files": 0, "bytes": 0}
+    if operation == "approve-version" or profile == "final-cut":
+        for rel in ctx.main_projects:
+            try:
+                names = sequences_of(root / rel)
+            except Exception as e:  # noqa: BLE001 - any parse failure blocks the plan
+                ctx.blockers.append(f"cannot list the sequences of {rel} ({type(e).__name__}: {e})")
+                continue
+            keep_names, drop = [], []
+            deliverables = set(ldoc.get("deliverables") or [])
+            for n in names:
+                v = version_num(n)
+                if n in deliverables or ("APPROVED" in n and operation == "approve-version") or v is None \
+                        or not ctx.film_matches(n) or ctx.version_retained(v):
+                    keep_names.append(n)
+                    if v is None and n not in deliverables:
+                        ctx.uncertainties.append(f"sequence {n!r} in {rel} has no version in its name: kept")
+                else:
+                    drop.append(n)
+            retained_sequences[rel] = keep_names
+            for n in drop:
+                premiere_actions.append({"action": "remove_sequence", "project": rel, "sequence": n,
+                                         "version": vlabel(version_num(n))})
+            if drop:
+                kept_media = {p for items in L.sequence_media(root / rel, set(keep_names)).values()
+                              for m in items for p in m["paths"]}
+                drop_media = {p for items in L.sequence_media(root / rel, set(drop)).values()
+                              for m in items for p in m["paths"]}
+                for p in sorted(drop_media - kept_media):
+                    r = _rel_in(root, Path(os.path.realpath(p)))
+                    if r in classes and classes[r]["class"] not in (ORIGINAL, DELIVERABLE):
+                        exclusive["files"] += 1
+                        exclusive["bytes"] += ctx.files[r]["size"]
+            for items in L.sequence_media(root / rel, set(keep_names)).values():
+                for m in items:
+                    offline_before += [p for p in m["paths"] if not os.path.exists(p)]
+    elif profile == "full":
+        for rel in ctx.main_projects:
+            try:
+                retained_sequences[rel] = sequences_of(root / rel)
+                for items in L.sequence_media(root / rel, set(retained_sequences[rel])).values():
+                    for m in items:
+                        offline_before += [p for p in m["paths"] if not os.path.exists(p)]
+            except Exception as e:  # noqa: BLE001
+                ctx.blockers.append(f"cannot list the sequences of {rel} ({type(e).__name__}: {e})")
+    deliverables = []
+    for rel, c in classes.items():
+        if c["class"] == DELIVERABLE and Path(rel).suffix.lower() in VIDEO | AUDIO | STILL | {".json", ".md", ".txt"}:
+            deliverables.append({"path": rel, "size": ctx.files[rel]["size"], "sha256": V.sha256(root / rel)})
+    contributions = []
+    if operation == "closeout" and profile in ("final-cut", "playback"):
+        contributions = [{"path": r, "size": ctx.files[r]["size"]} for r, c in classes.items() if c["class"] == CONTRIBUTION]
+    vstate = vault_state(ldoc, vault_config, inspector) if operation == "closeout" else \
+        {"configured": None, "used": False, "status": "not used by version cleanup"}
+    if operation == "closeout" and vstate["configured"] and not vstate["used"]:
+        ctx.uncertainties.append(f"vault: {vstate['status']}; originals stay local (they are never removed)")
+    links_out = [l for l in ctx.links if not l["inside"]]
+    plan_id = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:6]
+    try:
+        recovery = V.default_trash(root)
+    except OSError:
+        recovery = None
+    recovery = str(recovery / BUCKET.format(plan_id=plan_id)) if recovery else str(root / QUARANTINE_DIR / plan_id)
+    linked = [c for c in candidates if c["nlink"] > 1]
+    estimate = {"logical_bytes": sum(c["size"] for c in candidates),
+                "allocated_bytes": sum(c["allocated"] for c in candidates),
+                "hard_linked_count": len(linked), "hard_linked_bytes": sum(c["size"] for c in linked),
+                "recoverable_estimate_bytes": sum(c["allocated"] for c in candidates if c["nlink"] == 1),
+                "trash_note": "Files are moved to the Trash or a quarantine folder on the same volume: no space is "
+                              "freed until the director empties it. Hard-linked files free nothing while another "
+                              "link remains.",
+                "apfs_caveat": V.APFS_CAVEAT}
+    by_cat = {}
+    for c in candidates:
+        b = by_cat.setdefault(c["category"], {"count": 0, "bytes": 0, "label": CATEGORIES[c["category"]]})
+        b["count"] += 1
+        b["bytes"] += c["size"]
+    plan = {"schema": SCHEMA, "kind": PLAN_KIND, "plan_id": plan_id, "created_at": now(), "created_ns": started_ns,
+            "operation": operation, "profile": profile, "project": str(root), "production": root.name,
+            "film_key": fkey, "film": film, "by": by,
+            "approved_version": vlabel(max(approved)) if approved else None,
+            "approved_versions": [vlabel(n) for n in sorted(approved)], "keep": [vlabel(n) for n in sorted(keeps)],
+            "lifecycle_state": ldoc.get("state"), "lifecycle_recorded": not ldoc.get("unrecorded"),
+            "versions_recorded": versions is not None,
+            "requires_second_confirmation": profile == "playback",
+            "candidates": sorted(candidates, key=move_order), "by_category": by_cat,
+            "also_scan": [str(Path(x).expanduser().resolve()) for x in also_scan],
+            "protected": protected, "unknown": unknown[:200], "unknown_count": len(unknown),
+            "symlinks": {"count": len(ctx.links), "pointing_outside": len(links_out),
+                         "note": "symlinks are never followed, never proposed, and their targets never touched"},
+            "premiere_actions": premiere_actions, "after_consolidation": exclusive,
+            "retained_sequences": retained_sequences, "offline_before": sorted(set(offline_before)),
+            "retained_deliverables": sorted(deliverables, key=lambda d: d["path"]),
+            "contributions": contributions, "vault": vstate, "estimate": estimate,
+            "recovery_location": recovery, "tracked": tracked_state(ctx),
+            "blockers": ctx.blockers, "uncertainties": ctx.uncertainties,
+            "delivery_package": ctx.has_delivery,
+            "note": "Proposal only. Nothing was moved. Apply needs the director's approval and the token."}
+    key = os.urandom(32)
+    kd = keys_dir()
+    kd.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(kd / f"{plan_id}.key", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as out:
+        out.write(key)
+    plan["token"] = V.plan_token(plan, key)
+    d = plan_dir(root, plan_id)
+    d.mkdir(parents=True)
+    V.write_json(d / "plan.json", plan, exclusive=True)
+    (d / "summary.md").write_text(summary_md(plan))
+    return plan, d
+
+
+def move_order(c):
+    """Build plans move last: they attribute their siblings, so an interrupted apply still classifies the rest."""
+    return (c["path"].casefold().endswith(".plan.json"), c["path"])
+
+
+def gb(n):
+    if n >= 1024 ** 3:
+        return f"{n / 1024 ** 3:.2f} GB"
+    if n >= 1024 ** 2:
+        return f"{n / 1024 ** 2:.1f} MB"
+    return f"{n / 1024:.1f} KB" if n >= 1024 else f"{n} B"
+
+
+def summary_md(plan):
+    op = "Version cleanup" if plan["operation"] == "approve-version" else f"Closeout ({plan['profile']} profile)"
+    e = plan["estimate"]
+    lines = [f"# {op}: {plan['production']}", "",
+             f"Plan `{plan['plan_id']}`, made {plan['created_at']}. Approved version: "
+             f"{plan['approved_version'] or 'none recorded'}" + (f"; also kept: {', '.join(plan['keep'])}" if plan["keep"] else "")
+             + f". Lifecycle: {plan['lifecycle_state']}" + ("" if plan["lifecycle_recorded"] else " (not recorded)") + ".", ""]
+    if plan["profile"] == "playback":
+        lines += ["**This plan removes the editable Premiere project and its project-specific working media. After it, "
+                  "the film can be played and published but its timeline can no longer be re-edited.** Applying "
+                  "needs a second, separate confirmation (`--remove-editable-project`). Source media is never removed.", ""]
+    lines += ["## Proposed for removal (moved to the Trash, recoverable)", ""]
+    if plan["by_category"]:
+        lines += ["| Category | Files | Size |", "|---|---:|---:|"]
+        for cat, b in sorted(plan["by_category"].items(), key=lambda kv: -kv[1]["bytes"]):
+            lines.append(f"| {b['label']} | {b['count']} | {gb(b['bytes'])} |")
+        lines.append("")
+    else:
+        lines += ["Nothing is redundant under this plan's rules.", ""]
+    lines += [f"Logical size {gb(e['logical_bytes'])}; recoverable estimate {gb(e['recoverable_estimate_bytes'])} "
+              f"once the Trash is emptied ({e['hard_linked_count']} hard-linked files excluded from the estimate). "
+              + e["trash_note"], "", f"_{e['apfs_caveat']}_", "", "## Kept", "",
+              "| Class | Files | Size |", "|---|---:|---:|"]
+    for cls in CLASSES:
+        if cls in plan["protected"]:
+            lines.append(f"| {cls} | {plan['protected'][cls]['count']} | {gb(plan['protected'][cls]['bytes'])} |")
+    lines.append("")
+    if plan["unknown_count"]:
+        lines += [f"{plan['unknown_count']} files are **unknown** and kept (no metadata says what they are), for example:", ""]
+        lines += [f"- `{u['path']}`: {u['reason']}" for u in plan["unknown"][:8]] + [""]
+    if plan["premiere_actions"]:
+        a = plan["after_consolidation"]
+        lines += ["## Premiere consolidation (done in Premiere, never offline)", "",
+                  "Run `cleanup.py checkpoint` first, then remove these sequences through the Premiere connector and "
+                  "make a new plan: files used only by them stay until then "
+                  f"({a['files']} files, {gb(a['bytes'])}).", ""]
+        lines += [f"- {x['project']}: `{x['sequence']}`" for x in plan["premiere_actions"]] + [""]
+    if plan["contributions"]:
+        lines += [f"## Reusable creative contributions ({len(plan['contributions'])})", "",
+                  "Copied (text only, private paths removed) to FILM_EDITOR_HOME/contributions/ before anything moves:", ""]
+        lines += [f"- `{c['path']}`" for c in plan["contributions"][:20]] + [""]
+    lines += ["## Vault", "", f"{plan['vault']['status']}", ""]
+    if plan["blockers"]:
+        lines += ["## Blockers (apply is refused)", ""] + [f"- {b}" for b in plan["blockers"]] + [""]
+    if plan["uncertainties"]:
+        lines += ["## Uncertainties", ""] + [f"- {u}" for u in plan["uncertainties"][:30]] + [""]
+    lines += ["## Next", "", f"Recovery location: `{plan['recovery_location']}`.", "",
+              f"Approve: `cleanup.py apply --project \"{plan['project']}\" --plan {plan['plan_id']} --confirm {plan['token']}`"
+              + (" --remove-editable-project" if plan["profile"] == "playback" else "")
+              + " (add `--exclude PATH` to keep something). To cancel, do nothing.", ""]
+    return "\n".join(lines)
+
+
+def load_plan(root, plan_id):
+    d = plan_dir(root, plan_id)
+    p = d / "plan.json"
+    if not p.is_file() or p.is_symlink():
+        raise Refused(f"no cleanup plan {plan_id} in {root}")
+    plan = json.loads(p.read_text())
+    if plan.get("kind") != PLAN_KIND or plan.get("schema") != SCHEMA or plan.get("plan_id") != plan_id:
+        raise Refused("not a current cleanup plan; make a new one")
+    key = keys_dir() / f"{plan_id}.key"
+    if not key.is_file():
+        raise Refused("this plan was not made with this FILM_EDITOR_HOME (key missing); make a new plan")
+    if V.plan_token(plan, key.read_bytes()) != plan.get("token"):
+        raise Refused("the plan was edited after it was made; make a new plan")
+    if Path(plan["project"]) != root:
+        raise Refused("the plan belongs to another production")
+    return plan, d
+
+
+def journal_state(d):
+    events = read_jsonl(d / "journal.jsonl")
+    moved, recovered = {}, set()
+    for e in events:
+        if e.get("event") == "moved":
+            moved[e["path"]] = e
+            recovered.discard(e["path"])
+        elif e.get("event") == "recovered":
+            recovered.add(e["path"])
+    completed = any(e.get("event") == "completed" for e in events)
+    bucket = next((e.get("bucket") for e in events if e.get("event") == "apply-started" and e.get("bucket")), None)
+    return {"events": events, "moved": {k: v for k, v in moved.items() if k not in recovered},
+            "recovered": recovered, "completed": completed, "bucket": bucket}
+
+
+# ---------------------------------------------------------------- apply
+
+def lease_blockers(root):
+    """Leases of this project held by another live session (session.py), without changing anything."""
+    import session
+    env = session.environment()
+    out = []
+    for name, path in (("Premiere lease", S.home_dir() / "premiere-lease.json"), ("project lease", session.lease_path(root))):
+        lease = session.load(path)
+        if not lease or (name == "Premiere lease" and lease.get("project") != str(root)):
+            continue
+        state, lease = session.lease_state(path, env)
+        if state == "held":
+            out.append(f"the {name} of {root.name} is held by another live session "
+                       f"({session.describe(lease.get('holder'))})")
+    return out
+
+
+def has_symlink_component(root, rel):
+    cur = root
+    for part in Path(rel).parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return True
+    return False
+
+
+def choose_bucket(root, plan, quarantine, previous):
+    if quarantine:
+        q = Path(quarantine).expanduser()
+        if not q.is_dir() or q.is_symlink():
+            raise Refused(f"--quarantine {q} must be an existing folder (not a symlink)")
+        q = q.resolve()
+        if q.is_relative_to(root) and not q.is_relative_to(root / ".film-editor"):
+            raise Refused("--quarantine inside the production must be under .film-editor/; choose another folder")
+        bucket = q / BUCKET.format(plan_id=plan["plan_id"])
+    else:
+        try:
+            trash = V.default_trash(root)
+        except OSError:
+            trash = None
+        bucket = (trash.resolve() / BUCKET.format(plan_id=plan["plan_id"])) if trash else root / QUARANTINE_DIR / plan["plan_id"]
+    if previous and Path(previous) != bucket:
+        if quarantine:
+            raise Refused(f"this plan was already partly applied into {previous}; resume without --quarantine or with "
+                          "the same folder")
+        bucket = Path(previous)
+    parent = bucket.parent
+    while not parent.exists():
+        parent = parent.parent
+    if parent.stat().st_dev != root.stat().st_dev:
+        raise Refused(f"{bucket} is on another volume: moving would copy. Choose a folder on the production's volume")
+    return bucket
+
+
+def park(src, dst, dev):
+    """Move one file within the volume, never replacing anything at the destination."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.parent.stat().st_dev != dev:
+        raise Refused(f"{dst.parent} is on another device; nothing moved")
+    try:
+        os.link(src, dst)                       # exclusive: fails if anything is there
+        os.unlink(src)
+    except OSError as e:
+        if e.errno in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP) and not os.path.lexists(dst):
+            os.rename(src, dst)                 # a filesystem without hard links
+        else:
+            raise
+
+
+def scrub(text, root):
+    text = text.replace(str(root), "<production>")
+    text = text.replace(str(Path.home()), "~")
+    return ABS_PATH.sub("<path>", text)
+
+
+def copy_contributions(root, plan, journal):
+    """Text specs and notes worth reusing, with private paths removed, into FILM_EDITOR_HOME/contributions/."""
+    out = S.home_dir() / "contributions" / slug(plan["production"])
+    index_path = out / "index.json"
+    index = _load_json(index_path) if index_path.is_file() else None
+    index = index if isinstance(index, dict) else {"schema": SCHEMA, "kind": "film-editor/contributions",
+                                                   "production": slug(plan["production"]), "items": []}
+    have = {i["source"] for i in index["items"]}
+    copied = 0
+    for c in plan["contributions"]:
+        if c["path"] in have:
+            continue
+        src = root / c["path"]
+        if src.is_symlink() or not src.is_file() or has_symlink_component(root, c["path"]):
+            continue
+        try:
+            text = src.read_text()
+        except (OSError, UnicodeDecodeError):
+            continue
+        name = re.sub(r"[^A-Za-z0-9._-]+", "_", c["path"].replace("/", "__"))
+        out.mkdir(parents=True, exist_ok=True)
+        body = scrub(text, root)
+        (out / name).write_text(body)
+        index["items"].append({"file": name, "source": c["path"], "plan_id": plan["plan_id"], "at": now(),
+                               "sha256": hashlib.sha256(body.encode()).hexdigest()})
+        copied += 1
+    if copied:
+        L.write_atomic(index_path, index)
+        append_jsonl(journal, {"event": "contributions", "copied": copied, "folder": str(out)})
+    return copied
+
+
+def apply_plan(project, plan_id, confirm, exclude=(), quarantine=None, remove_editable_project=False, pol=None,
+               vault_config=None, inspector=None, also_scan=()):
+    pol = pol if pol is not None else S.load_policy()
+    root = production_root(project, pol)
+    plan, d = load_plan(root, plan_id)
+    if confirm != plan["token"]:
+        raise Refused("the confirmation token does not match this plan; nothing moved")
+    journal = d / "journal.jsonl"
+    js = journal_state(d)
+    if js["completed"]:
+        return {"status": "already-done", "plan_id": plan_id, "moved": len(js["moved"]),
+                "note": "this plan was applied completely before; nothing to do"}
+    if plan["blockers"]:
+        raise Refused("the plan has blockers; resolve them and make a new plan:\n  " + "\n  ".join(plan["blockers"]))
+    if plan["requires_second_confirmation"] and not remove_editable_project:
+        raise Refused("the playback profile removes the editable project (the timeline can no longer be re-edited): "
+                      "apply needs the second, separate confirmation --remove-editable-project. Nothing moved")
+    allowed = ("active", "editing", "review", "approved") if plan["operation"] == "approve-version" else \
+        ("approved", "local-cleanup")
+    try:
+        L.gate(root, allowed, f"cleanup {plan['operation']} apply", pol)
+    except L.Refused as e:
+        raise Refused(str(e))
+    excluded = set()
+    for x in exclude:
+        x = Path(x).expanduser()
+        try:
+            rel = posix(x.resolve().relative_to(root)) if x.is_absolute() else posix(x)
+        except ValueError:
+            raise Refused(f"--exclude {x} is outside the production")
+        excluded.add(rel.rstrip("/"))
+
+    def is_excluded(rel):
+        return any(_under(rel, x) for x in excluded)
+
+    # 1. the projects, build plans and delivery package are as the plan saw them
+    ldoc = lifecycle_doc(root)
+    approved = {version_num(v) for v in plan["approved_versions"]}
+    keeps = {version_num(v) for v in plan["keep"]}
+    ctx = Context(root, pol, plan["operation"], plan["profile"], approved, keeps, plan.get("film"), ldoc,
+                  load_versions(root), list(plan.get("also_scan") or []) + list(also_scan))
+    now_state = tracked_state(ctx)
+    planned = {c["path"] for c in plan["candidates"]}
+    stale = []
+    for rel, sig in now_state["files"].items():
+        if plan["tracked"]["files"].get(rel) != sig:
+            stale.append(f"{rel} is new or changed since the plan")
+    for rel in plan["tracked"]["files"]:
+        if rel not in now_state["files"] and rel not in planned:     # a planned file moved by an earlier run is fine
+            stale.append(f"{rel} is gone since the plan")
+    for path, sig in now_state["other_projects"].items():
+        if sig[1] > plan["created_ns"] or plan["tracked"]["other_projects"].get(path) != sig:
+            stale.append(f"{path} (another production) is new or changed since the plan")
+    for rel, sig in now_state["files"].items():
+        if sig[1] > plan["created_ns"] and f"{rel} is new or changed since the plan" not in stale:
+            stale.append(f"{rel} was saved after the plan")
+    if stale:
+        raise Refused("the plan is stale; the project was opened or changed after it was made. Make a new plan. "
+                      "Nothing moved:\n  " + "\n  ".join(stale[:10]))
+    if ctx.blockers:
+        raise Refused("refused at apply time:\n  " + "\n  ".join(ctx.blockers))
+    # 2. a fresh classification still finds every pending candidate redundant (references read again now)
+    fresh = ctx.classify_all()
+    pending, changed = [], []
+    for c in plan["candidates"]:
+        if is_excluded(c["path"]) or c["path"] in js["moved"]:
+            continue
+        p = root / c["path"]
+        if not os.path.lexists(p):
+            continue                                  # handled below (already parked, or gone)
+        f = fresh.get(c["path"])
+        if not f or f["class"] != REDUNDANT:
+            changed.append(f"{c['path']}: now {f['class'] if f else 'not a regular file'}"
+                           + (f" ({f['reason']})" if f else ""))
+            continue
+        if has_symlink_component(root, c["path"]) or not os.path.realpath(p).startswith(ctx.real_root + os.sep):
+            changed.append(f"{c['path']}: its path now goes through a symlink or leaves the production")
+            continue
+        st = os.lstat(p)
+        sig = [st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_dev]
+        half = Path(js["bucket"]) / c["path"] if js["bucket"] else None
+        if half is not None and os.path.lexists(half) and \
+                (os.lstat(half).st_ino, os.lstat(half).st_dev) == (st.st_ino, st.st_dev):
+            sig[2] = c["ctime_ns"]          # interrupted between link and unlink: the new link changed only ctime
+        if not stat.S_ISREG(st.st_mode) or sig != signature(c):
+            changed.append(f"{c['path']}: changed since the plan")
+            continue
+        pending.append(c)
+    if changed:
+        raise Refused("the production changed since the plan; make a new plan. Nothing moved:\n  " + "\n  ".join(changed[:10]))
+    # 3. the vault archive the plan relied on is still verified
+    if plan["vault"].get("used"):
+        now_v = vault_state(ldoc, vault_config, inspector)
+        if not now_v.get("used") or now_v.get("manifest_sha256") != plan["vault"].get("manifest_sha256"):
+            raise Refused(f"the vault archive {plan['vault'].get('archive')} no longer verifies as it did when the plan "
+                          f"was made ({now_v['status']}); nothing moved")
+    # 4. nothing pending is open
+    busy = S.open_paths([root / c["path"] for c in pending]) if pending else set()
+    warnings = []
+    if busy is None:
+        warnings.append("open files could not be checked (lsof unavailable)")
+    elif busy:
+        names = [c["path"] for c in pending if str(root / c["path"]) in busy or os.path.realpath(root / c["path"]) in busy]
+        if names:
+            raise Refused("files are open in another program; close them and apply again. Nothing moved:\n  "
+                          + "\n  ".join(names[:10]))
+    # 5. leases: another live session's project or Premiere lease refuses; at closeout our own are released first
+    held = lease_blockers(root)
+    if held:
+        raise Refused("; ".join(held) + ": nothing of the project is moved")
+    released = []
+    if plan["operation"] == "closeout":
+        import session
+        try:
+            released = session.release_before_cleanup(root)
+        except session.CleanupBlocked as e:
+            raise Refused(f"{e}")
+    bucket = choose_bucket(root, plan, quarantine, js["bucket"])
+    dev = root.stat().st_dev
+    append_jsonl(journal, {"event": "apply-started", "bucket": str(bucket), "free_bytes": free_bytes(root),
+                           "excluded": sorted(excluded), "released": released, "pid": os.getpid()})
+    contributed = copy_contributions(root, plan, journal) if plan["contributions"] else 0
+    counts = {"moved": 0, "already_done": 0, "missing": 0, "excluded": 0}
+    moved_bytes = 0
+    stopped = None
+    for c in plan["candidates"]:
+        rel = c["path"]
+        if is_excluded(rel):
+            counts["excluded"] += 1
+            continue
+        src, dst = root / rel, bucket / rel
+        if rel in js["moved"]:
+            counts["already_done"] += 1
+            continue
+        if not os.path.lexists(src):
+            if dst.is_file() and V.sha256(dst) == c["sha256"]:
+                append_jsonl(journal, {"event": "moved", "path": rel, "parked": str(dst), "sha256": c["sha256"],
+                                       "size": c["size"], "resumed": True})
+                counts["already_done"] += 1
+            else:
+                append_jsonl(journal, {"event": "skipped", "path": rel, "reason": "missing; nothing to move"})
+                counts["missing"] += 1
+            continue
+        if os.path.lexists(dst):
+            a, b = os.lstat(src), os.lstat(dst)
+            if (a.st_ino, a.st_dev) == (b.st_ino, b.st_dev):      # interrupted between link and unlink
+                os.unlink(src)
+                append_jsonl(journal, {"event": "moved", "path": rel, "parked": str(dst), "sha256": c["sha256"],
+                                       "size": c["size"], "resumed": True})
+                counts["moved"] += 1
+                moved_bytes += c["size"]
+                continue
+            stopped = f"{rel}: something else is already at {dst}"
+            break
+        before = os.lstat(src)
+        if [before.st_size, before.st_mtime_ns, before.st_ctime_ns, before.st_ino, before.st_dev] != signature(c) \
+                or V.sha256(src) != c["sha256"] or os.lstat(src).st_mtime_ns != before.st_mtime_ns:
+            stopped = f"{rel} changed right before it was moved"
+            break
+        append_jsonl(journal, {"event": "moving", "path": rel, "parked": str(dst)})
+        try:
+            park(src, dst, dev)
+        except (OSError, Refused) as e:
+            stopped = f"{rel}: {e}"
+            break
+        append_jsonl(journal, {"event": "moved", "path": rel, "parked": str(dst), "sha256": c["sha256"], "size": c["size"]})
+        counts["moved"] += 1
+        moved_bytes += c["size"]
+        if AFTER_MOVE:
+            AFTER_MOVE(c)
+    free_after = free_bytes(root)
+    if stopped:
+        append_jsonl(journal, {"event": "stopped", "reason": stopped, "free_bytes": free_after})
+        raise Refused(f"apply stopped (nothing further moved): {stopped}. {counts['moved']} files were moved and are "
+                      f"recoverable with `cleanup.py recover`; apply again after a new plan")
+    if plan["operation"] == "approve-version" or plan["approved_version"]:
+        record_versions(root, plan)
+    append_jsonl(journal, {"event": "completed", "free_bytes": free_after, **counts})
+    first = next(e for e in read_jsonl(journal) if e.get("event") == "apply-started")
+    return {"status": "applied", "plan_id": plan_id, **counts, "contributions_copied": contributed,
+            "bucket": str(bucket), "logical_bytes_moved": moved_bytes,
+            "estimate": plan["estimate"], "measured_free_change_bytes": free_after - first["free_bytes"],
+            "warnings": warnings, "released_leases": released,
+            "note": "moved, not deleted: space is freed only when the Trash (or quarantine folder) is emptied"}
+
+
+# ---------------------------------------------------------------- verify, recover, checkpoint
+
+def verify_plan(project, plan_id, pol=None, vault_config=None, inspector=None):
+    pol = pol if pol is not None else S.load_policy()
+    root = production_root(project, pol)
+    plan, d = load_plan(root, plan_id)
+    js = journal_state(d)
+    problems, notes = [], []
+    for item in plan["retained_deliverables"]:
+        p = root / item["path"]
+        if not p.is_file():
+            problems.append(f"deliverable missing: {item['path']}")
+            continue
+        if p.stat().st_size != item["size"] or V.sha256(p) != item["sha256"]:
+            problems.append(f"deliverable changed: {item['path']}")
+            continue
+        if p.suffix.lower() in VIDEO | AUDIO | STILL:
+            ok = ffprobe_ok(p)
+            if ok is False:
+                problems.append(f"deliverable does not decode: {item['path']}")
+            elif ok is None:
+                notes.append("ffprobe not available: deliverables checked by size and SHA-256")
+    projects_checked = 0
+    for rel, names in plan["retained_sequences"].items():
+        p = root / rel
+        if not p.is_file():
+            if plan["profile"] == "playback":
+                notes.append(f"{rel} was removed by the approved playback plan (no timeline re-editing)")
+                continue
+            problems.append(f"Premiere project missing: {rel}")
+            continue
+        try:
+            media = L.sequence_media(p, set(names))
+        except Exception as e:  # noqa: BLE001
+            problems.append(f"Premiere project does not parse: {rel} ({type(e).__name__}: {e})")
+            continue
+        projects_checked += 1
+        before = set(plan["offline_before"])
+        for seq, items in media.items():
+            for m in items:
+                for path in m["paths"]:
+                    if not os.path.exists(path) and path not in before:
+                        problems.append(f"{seq}: media no longer resolves: {path}")
+    if plan["vault"].get("used"):
+        v = vault_state(lifecycle_doc(root), vault_config, inspector)
+        if not v.get("used"):
+            problems.append(f"vault archive: {v['status']}")
+    recovery = []
+    in_bucket = 0
+    for rel, e in sorted(js["moved"].items()):
+        parked = Path(e["parked"])
+        present = parked.is_file()
+        in_bucket += e["size"] if present else 0
+        recovery.append({"original": str(root / rel), "parked": str(parked), "sha256": e["sha256"], "size": e["size"],
+                         "in_bucket": present})
+    L.write_atomic(d / "recovery.json", {"schema": SCHEMA, "kind": "film-editor/cleanup-recovery", "plan_id": plan_id,
+                                         "written_at": now(), "items": recovery})
+    runs = [e for e in js["events"] if e.get("event") in ("apply-started", "completed", "stopped")]
+    measured, start = 0, None
+    for e in runs:
+        if e["event"] == "apply-started":
+            start = e.get("free_bytes")
+        elif start is not None and e.get("free_bytes") is not None:
+            measured += e["free_bytes"] - start
+            start = None
+    return {"ok": not problems, "plan_id": plan_id, "problems": problems, "notes": sorted(set(notes)),
+            "deliverables_checked": len(plan["retained_deliverables"]), "projects_checked": projects_checked,
+            "moved": len(js["moved"]), "recovery_manifest": str(d / "recovery.json"),
+            "estimated_recoverable_bytes": plan["estimate"]["recoverable_estimate_bytes"],
+            "logical_bytes_in_trash": in_bucket, "measured_free_change_bytes": measured,
+            "note": "space is freed only when the Trash or quarantine is emptied; the measured change is statvfs "
+                    "free space across the apply runs"}
+
+
+def recover(project, plan_id, paths=(), pol=None):
+    pol = pol if pol is not None else S.load_policy()
+    root = production_root(project, pol)
+    plan, d = load_plan(root, plan_id)
+    js = journal_state(d)
+    wanted = [posix(p).rstrip("/") for p in paths]
+    done, refused = [], []
+    for rel, e in sorted(js["moved"].items()):
+        if wanted and not any(_under(rel, w) for w in wanted):
+            continue
+        src, dst = Path(e["parked"]), root / rel
+        if os.path.lexists(dst):
+            refused.append(f"{rel}: something is already at the original path; left in the Trash")
+            continue
+        if not src.is_file() or src.is_symlink():
+            refused.append(f"{rel}: no longer in {src.parent} (emptied?)")
+            continue
+        if V.sha256(src) != e["sha256"]:
+            refused.append(f"{rel}: the parked copy's SHA-256 differs from the journal; left in place")
+            continue
+        parent = dst.parent
+        if has_symlink_component(root, posix(parent.relative_to(root))) if parent != root else False:
+            refused.append(f"{rel}: its folder is now a symlink; left in the Trash")
+            continue
+        park(src, dst, root.stat().st_dev)
+        if V.sha256(dst) != e["sha256"]:
+            refused.append(f"{rel}: restored bytes differ from the journal")
+            continue
+        append_jsonl(d / "journal.jsonl", {"event": "recovered", "path": rel, "from": str(src), "sha256": e["sha256"]})
+        done.append(rel)
+    if wanted and not done and not refused:
+        refused.append("no moved file matches " + ", ".join(wanted))
+    return {"recovered": done, "refused": refused, "plan_id": plan_id}
+
+
+def checkpoint(project, plan_id, pol=None):
+    """Copy the production's main .prproj files into the plan folder before sequences are removed in Premiere."""
+    pol = pol if pol is not None else S.load_policy()
+    root = production_root(project, pol)
+    plan, d = load_plan(root, plan_id)
+    out = d / "checkpoint"
+    out.mkdir(exist_ok=True)
+    saved = []
+    for rel in plan["retained_sequences"]:
+        src = root / rel
+        if not src.is_file() or src.is_symlink():
+            continue
+        dst = out / rel.replace("/", "__")
+        if dst.exists():
+            dst = out / f"{dst.stem} {dt.datetime.now().strftime('%Y%m%d-%H%M%S')}{dst.suffix}"
+        shutil.copy2(src, dst)
+        saved.append({"project": rel, "copy": str(dst), "sha256": V.sha256(dst)})
+    append_jsonl(d / "journal.jsonl", {"event": "checkpoint", "copies": saved})
+    return {"plan_id": plan_id, "checkpoint": saved, "premiere_actions": plan["premiere_actions"],
+            "next": "remove the listed sequences through the Premiere connector, save, then make a new plan"}
+
+
+def plan_list(project, pol=None):
+    pol = pol if pol is not None else S.load_policy()
+    root = production_root(project, pol)
+    out = []
+    base = root / CLEANUP_DIR
+    for d in sorted(base.iterdir()) if base.is_dir() else []:
+        p = d / "plan.json"
+        if not p.is_file():
+            continue
+        try:
+            plan = json.loads(p.read_text())
+        except ValueError:
+            continue
+        js = journal_state(d)
+        state = "applied" if js["completed"] else "partly applied" if js["moved"] else "planned"
+        if js["recovered"]:
+            state += f", {len(js['recovered'])} recovered"
+        out.append({"plan_id": plan.get("plan_id"), "operation": plan.get("operation"), "profile": plan.get("profile"),
+                    "approved_version": plan.get("approved_version"), "created_at": plan.get("created_at"),
+                    "candidates": len(plan.get("candidates") or []), "logical_bytes": plan.get("estimate", {}).get("logical_bytes"),
+                    "moved": len(js["moved"]), "state": state})
+    return out
+
+
+def inventory(project, pol=None, also_scan=()):
+    """Read-only: what takes up space, by class and by category, under the recorded approval if there is one."""
+    pol = pol if pol is not None else S.load_policy()
+    root = production_root(project, pol)
+    try:
+        ldoc = L.load(root)
+    except L.Refused as e:
+        raise Refused(str(e))
+    versions = load_versions(root)
+    fdoc = ((versions or {}).get("films") or {}).get("*") or {}
+    approved = {version_num(fdoc.get("final") or fdoc.get("approved"))} - {None}
+    keeps = {version_num(k) for k in fdoc.get("keep") or []} - {None}
+    ctx = Context(root, pol, "approve-version" if approved else None, None, approved, keeps, None, ldoc, versions, also_scan)
+    if not approved:
+        ctx.cats = {"cache-temp"}
+    classes = ctx.classify_all()
+    by_class, by_cat, total, alloc = {}, {}, 0, 0
+    for rel, c in classes.items():
+        info = ctx.files[rel]
+        total += info["size"]
+        alloc += info["allocated"]
+        b = by_class.setdefault(c["class"], {"count": 0, "bytes": 0})
+        b["count"] += 1
+        b["bytes"] += info["size"]
+        if c["category"]:
+            k = by_cat.setdefault(c["category"], {"count": 0, "bytes": 0, "label": CATEGORIES[c["category"]]})
+            k["count"] += 1
+            k["bytes"] += info["size"]
+    parked = 0
+    q = root / QUARANTINE_DIR
+    if q.is_dir():
+        for dp, _, fn in os.walk(q, followlinks=False):
+            parked += sum(os.lstat(os.path.join(dp, f)).st_size for f in fn)
+    largest = sorted(ctx.files.values(), key=lambda i: -i["size"])[:10]
+    return {"production": root.name, "project": str(root), "files": len(ctx.files), "logical_bytes": total,
+            "allocated_bytes": alloc, "by_class": by_class, "reclaimable_by_category": by_cat,
+            "approved_version": vlabel(max(approved)) if approved else None,
+            "largest": [{"path": i["path"], "bytes": i["size"], "class": classes[i["path"]]["class"]} for i in largest],
+            "quarantined_bytes": parked, "symlinks": len(ctx.links), "blockers": ctx.blockers,
+            "note": "read-only. Reclaimable here assumes the recorded approval; make a plan to see exactly. "
+                    + V.APFS_CAVEAT}
+
+
+# ---------------------------------------------------------------- CLI
+
+def print_inventory(r):
+    print(f"{r['production']}: {r['files']} files, {gb(r['logical_bytes'])} logical, {gb(r['allocated_bytes'])} allocated")
+    for cls in CLASSES:
+        if cls in r["by_class"]:
+            print(f"  {cls:28} {r['by_class'][cls]['count']:6}  {gb(r['by_class'][cls]['bytes'])}")
+    if r["reclaimable_by_category"]:
+        print(f"reclaimable (approved {r['approved_version'] or 'none'}):")
+        for cat, b in r["reclaimable_by_category"].items():
+            print(f"  {b['label']:58} {b['count']:5}  {gb(b['bytes'])}")
+    print("largest:")
+    for i in r["largest"][:5]:
+        print(f"  {gb(i['bytes']):>10}  {i['path']}  [{i['class']}]")
+    if r["quarantined_bytes"]:
+        print(f"already parked in {QUARANTINE_DIR}: {gb(r['quarantined_bytes'])}")
+    for b in r["blockers"]:
+        print(f"BLOCKER: {b}")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("inventory", "space", "approve-version", "closeout", "apply", "verify", "recover", "checkpoint",
+                 "status", "list"):
+        c = sub.add_parser(name)
+        c.add_argument("--project", required=True)
+        c.add_argument("--json", action="store_true")
+        c.add_argument("--also-scan", action="append", default=[],
+                       help="another folder whose .prproj files may share this production's media")
+        if name in ("approve-version", "closeout"):
+            c.add_argument("--version")
+            c.add_argument("--keep", action="append", default=[])
+            c.add_argument("--film", help="limit to one film's sequences and artifacts (text in their names)")
+            c.add_argument("--by", help="who asked (recorded)")
+            c.add_argument("--vault-config")
+        if name == "closeout":
+            c.add_argument("--profile", choices=PROFILES, default="final-cut")
+        if name in ("apply", "verify", "recover", "checkpoint", "status"):
+            c.add_argument("--plan", required=name != "status")
+        if name == "apply":
+            c.add_argument("--confirm", required=True, help="the token printed with the plan")
+            c.add_argument("--exclude", action="append", default=[], help="keep this file or folder (repeatable)")
+            c.add_argument("--quarantine", help="park files here instead of the Trash (same volume)")
+            c.add_argument("--remove-editable-project", action="store_true",
+                           help="playback profile only: the second confirmation that the timeline can no longer be re-edited")
+            c.add_argument("--vault-config")
+        if name == "verify":
+            c.add_argument("--vault-config")
+        if name == "recover":
+            c.add_argument("--path", action="append", default=[])
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd in ("inventory", "space"):
+            r = inventory(a.project, also_scan=a.also_scan)
+            print(json.dumps(r, indent=1)) if a.json else print_inventory(r)
+            return 0
+        if a.cmd in ("approve-version", "closeout"):
+            plan, d = make_plan(a.project, a.cmd, version=a.version, keep=a.keep, film=a.film,
+                                profile=getattr(a, "profile", None) or "final-cut", by=a.by,
+                                vault_config=a.vault_config, also_scan=a.also_scan)
+            if a.json:
+                print(json.dumps({"plan_id": plan["plan_id"], "token": plan["token"], "plan": str(d / "plan.json"),
+                                  "summary": str(d / "summary.md"), "blockers": plan["blockers"]}, indent=1))
+            else:
+                print((d / "summary.md").read_text())
+                print(f"plan: {d / 'plan.json'}")
+            return 2 if plan["blockers"] else 0
+        if a.cmd == "apply":
+            r = apply_plan(a.project, a.plan, a.confirm, a.exclude, a.quarantine, a.remove_editable_project,
+                           vault_config=a.vault_config, also_scan=a.also_scan)
+        elif a.cmd == "verify":
+            r = verify_plan(a.project, a.plan, vault_config=a.vault_config)
+        elif a.cmd == "recover":
+            r = recover(a.project, a.plan, a.path)
+        elif a.cmd == "checkpoint":
+            r = checkpoint(a.project, a.plan)
+        else:
+            r = plan_list(a.project)
+            if getattr(a, "plan", None):
+                r = [p for p in r if p["plan_id"] == a.plan]
+        print(json.dumps(r, indent=1, ensure_ascii=False))
+        if isinstance(r, dict) and (r.get("ok") is False or r.get("refused")):
+            return 2
+        return 0
+    except Refused as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

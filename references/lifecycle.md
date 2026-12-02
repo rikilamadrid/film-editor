@@ -60,6 +60,10 @@ python3 scripts/lifecycle.py exception --project "<root>" --reason "upload pendi
 Kept files must still be identical on the vault (rule 4). The exception is reported at every startup until the
 files go.
 
+Removing superseded versions while the production stays active, and the final closeout after approval
+(`final-cut`, `full` or `playback` profiles), are `scripts/cleanup.py` (`references/cleanup.md`): version cleanup
+leaves the state unchanged, closeout needs Approved or Local cleanup.
+
 This tool **deletes no media**. The removal itself is `vault.py reclaim-plan` (read-only proposal) and, after the
 director approves the plan, `vault.py reclaim-apply` with the printed token (re-verified against the vault, moved to
 the Trash). When Archived is recorded, the record is written beside the vault envelope
