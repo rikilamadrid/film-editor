@@ -866,8 +866,9 @@ def skill_routes_youtube_requests_to_the_reference():
         assert p.lower() in ref.lower(), f"routing example missing: {p}"
     for s in ("yt_archive.py", "yt_acquire.py", "remaster.py"):
         assert f"scripts/{s}" in ref
-    readme = (ROOT / "README.md").read_text()
-    assert "## YouTube Archive & Creative Remastering" in readme
+    readme = (ROOT / "README.md").read_text()          # the README stays short: it links the dedicated guide
+    assert "docs/youtube-archive.md" in readme
+    assert (ROOT / "docs/youtube-archive.md").read_text().startswith("# YouTube Archive")
 
 
 def main():

@@ -219,34 +219,21 @@ def fold(path):
     return V.reference_key(os.path.normpath(str(path)))
 
 
-def recorded_buckets(root):
-    """Folders this tool parked files in, as recorded in the production's plan journals (folded real paths)."""
-    out = set()
-    base = root / CLEANUP_DIR
-    for j in base.glob("*/journal.jsonl") if base.is_dir() else []:
-        for e in read_jsonl(j):
-            if e.get("event") == "apply-started" and e.get("bucket"):
-                out.add(fold(os.path.realpath(e["bucket"])))
-    return out
-
-
 def scan_files(root):
     """Every regular file and symlink under the production, symlinks never followed. This tool's plan and
-    quarantine folders, any "SPLICE 87 cleanup" bucket and any bucket a plan journal records are skipped (compared
-    case-insensitively and NFC-normalised, as APFS does)."""
+    quarantine folders are skipped (compared case-insensitively and NFC-normalised, as APFS does). Nothing else is
+    pruned: a user quarantine can never be inside a production, so no journal or folder name may hide files
+    (or a .prproj's references) from the scan."""
     files, links = {}, []
     real_root = os.path.realpath(root)
     prune = {fold(x) for x in PRUNE}
-    buckets = recorded_buckets(root)
-    bucket_prefix = fold(BUCKET.format(plan_id=""))
     for folder, dirs, names in os.walk(root, followlinks=False, onerror=_walk_error):
         f = Path(folder)
         rel_f = "" if f == root else posix(f.relative_to(root))
         keep = []
         for d in dirs:
             rel = f"{rel_f}/{d}" if rel_f else d
-            if fold(rel) in prune or fold(d).startswith(bucket_prefix) or \
-                    fold(os.path.realpath(f / d)) in buckets:
+            if fold(rel) in prune:
                 continue
             if (f / d).is_symlink():
                 links.append(_link(f / d, rel, real_root))

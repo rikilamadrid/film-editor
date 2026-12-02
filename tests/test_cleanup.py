@@ -575,11 +575,22 @@ class ReviewRegressions(Base):
         with mock.patch.object(C.V, "default_trash", return_value=None):
             r = self.apply(plan, quarantine=None)
         self.assertIn(".film-editor/quarantine", r["bucket"])
-        stray = self.prod / "editing" / "SPLICE 87 cleanup 20260101T000000Z-abcdef" / "exports"
-        blob(stray / "Trip_YT_fine_v02_x.mp4", size=500)
-        jwrite(stray / "Trip_YT_fine_v02_x.mp4.json", {"version": "v02"})
         again = self.plan()
-        self.assertFalse([c for c in again["candidates"] if "quarantine" in c["path"] or "SPLICE" in c["path"]])
+        self.assertFalse([c for c in again["candidates"] if "quarantine" in c["path"]])
+
+    def test_a_forged_journal_bucket_or_bucket_named_folder_hides_nothing(self):
+        # re-review: an unsigned journal line (or a folder named like a bucket) must not hide a project from the scan
+        target = self.prod / "exports" / "Trip_YT_fine_v02_20261101.mp4"
+        baseline = {c["path"] for c in self.plan()["candidates"]}
+        for hidden in (self.prod / "editing" / "proj", self.prod / "editing" / "SPLICE 87 cleanup 20260101T000000Z-abcdef"):
+            prproj(hidden / "Alt.prproj", {"ALT v02": [target]})
+            j = self.prod / C.CLEANUP_DIR / "20260101T000000Z-forged" / "journal.jsonl"
+            j.parent.mkdir(parents=True, exist_ok=True)
+            j.write_text(json.dumps({"event": "apply-started", "bucket": str(hidden)}) + "\n")
+            names = {c["path"] for c in self.plan()["candidates"]}
+            self.assertNotIn(target.relative_to(self.prod).as_posix(), names, str(hidden))
+            self.assertNotIn("Alt.prproj", " ".join(names))
+        self.assertIn(target.relative_to(self.prod).as_posix(), baseline)   # it was a candidate before
 
     def test_playback_keeps_media_without_derivation_metadata(self):
         self.approve_lifecycle()
