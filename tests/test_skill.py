@@ -314,7 +314,7 @@ def connector_recorded_and_adapters_rendered():
         codex = tomllib.loads((proj / ".codex" / "config.toml").read_text())["mcp_servers"]["premiere-connector"]
         assert codex["command"] == str(node.resolve()) and "execute_extendscript" in codex["disabled_tools"]
         deny = json.loads((proj / ".claude" / "settings.json").read_text())["permissions"]["deny"]
-        assert len(deny) == len(codex["disabled_tools"]) == 10
+        assert len(deny) == len(codex["disabled_tools"]) == 11
         rc, out = session("link", "--project", proj, "--check", home=home)
         assert rc == 0 and "differs" not in out, out
         rc, out = session("link", "--project", proj, home=home)          # idempotent
@@ -565,7 +565,7 @@ SECRET_PATTERNS = {
     "Slack token": r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
     "private key": r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
     "absolute home path": r"(?<![\w<])/(?:Users|home)/(?!runner\b|<|USER\b|you\b|me\b|example\b)[a-z][\w.-]+",
-    "email address": r"[\w.+-]+@(?!example\.(?:com|org)\b|users\.noreply\.github\.com\b|anthropic\.com\b)(?:[\w-]+\.)+[A-Za-z]{2,}\b",
+    "email address": r"(?<![\w.+-])(?!noreply@github\.com\b)[\w.+-]+@(?!example\.(?:com|org)\b|users\.noreply\.github\.com\b|anthropic\.com\b)(?:[\w-]+\.)+[A-Za-z]{2,}\b",
 }
 MEDIA = {".mp4", ".mov", ".m4v", ".mxf", ".wav", ".aif", ".aiff", ".mp3", ".m4a", ".prproj", ".jpg", ".jpeg",
          ".png", ".heic", ".tif", ".tiff", ".psd", ".aep", ".mogrt", ".cube"}

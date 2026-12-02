@@ -10,7 +10,8 @@
       "mcp__premiere-connector__create_proxy",
       "mcp__premiere-connector__relink_media",
       "mcp__premiere-connector__set_scratch_disks",
-      "mcp__premiere-connector__set_xmp_metadata"
+      "mcp__premiere-connector__set_xmp_metadata",
+      "mcp__premiere-connector__quit_app"
     ]
   }
 }
