@@ -1,6 +1,6 @@
 # Creative radar (living, lightweight)
 
-A starter radar: reusable principles and recipes drawn from admired creators and from contemporary independent work. Not a link dump and not a style to copy. Started 2026-11-27. Sources and longer studies: `references/creative-library.md`; the director's personal pins and taste: `~/.film-editor/library/INDEX.md` and `~/.film-editor/creative-profile.md`.
+A starter radar: reusable principles and recipes drawn from admired creators and from contemporary independent work. Not a link dump and not a style to copy. Started 2026-11-27. Sources and longer studies: `references/creative-library.md`; the director's personal pins and taste: `~/.splice87/library/INDEX.md` and `~/.splice87/creative-profile.md`.
 
 **Evidence rule.** No entry comes from watching or listening. Each is labelled **[written sources]** (creator-written text, interviews, official descriptions) or **[descriptions]** (second-hand descriptions). Never claim to have watched a work. Recipes are our interpretation and must be tested on our own footage.
 

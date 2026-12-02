@@ -10,6 +10,21 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 Nothing yet.
 
+## 1.12.1 — 2026-12-02
+
+Completes the local move to the SPLICE 87 name.
+
+### Added
+- `install.sh migrate-home`: moves the personal data folder `~/.film-editor` to `~/.splice87` and leaves `~/.film-editor` as a link to it, so every path recorded in manifests, journals and project adapters stays valid. Refused while a process has a file open in it, while a Premiere lease is recorded, or when both folders exist; `--dry-run` shows the step.
+- `scripts/splice_home.py`: one resolver for the data folder (`FILM_EDITOR_HOME`, then `SPLICE87_HOME`, then `~/.splice87`, falling back to `~/.film-editor` until it is migrated), used by every script.
+
+### Changed
+- `install.sh` repairs links that reach the repository through an old path (for example after renaming the checkout folder and leaving a link behind), so links point at the canonical location; `status` shows the data folder.
+- Documentation names `~/.splice87/` as the data folder.
+
+### Unchanged on purpose
+- `FILM_EDITOR_HOME` (still honoured first), each production's `.film-editor/` metadata folder, archive manifests, JSON kinds and the vault marker.
+
 ## 1.12.0 — 2026-12-02
 
 SPLICE 87. Film Editor becomes SPLICE 87 ("Cut from a different frame."), an autonomous multidisciplinary creative studio, with a new visual identity, safe production cleanup as a first-class capability, and a short practical README. Every 1.11 creative capability is unchanged.

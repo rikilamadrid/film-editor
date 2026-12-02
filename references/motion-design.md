@@ -1,6 +1,6 @@
 # Motion design
 
-Use this when a film needs titles, chapter cards, lower thirds, maps, split screens, animated photographs, borders or textures. Read `references/premiere.md` first for what the connector can do. Background, sources and the renderer comparison: `~/.film-editor/research/motion-design.md`.
+Use this when a film needs titles, chapter cards, lower thirds, maps, split screens, animated photographs, borders or textures. Read `references/premiere.md` first for what the connector can do. Background, sources and the renderer comparison: `~/.splice87/research/motion-design.md`.
 
 Graphics serve the film. One idea per graphic. If removing it loses nothing, remove it. "None" is a valid motion-graphics vocabulary for a treatment.
 

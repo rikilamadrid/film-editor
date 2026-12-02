@@ -62,7 +62,7 @@ prmcp is MIT-licensed, by zahediamrei, based on antipaster/Adobe-Premiere-Pro-MC
 | Purpose | Attribute questions on face crops (child or adult, age band, glasses) for per-window subject verdicts, and focused per-frame questions (looking direction, an object held up) for eyelines, cutaways and event checks (`scripts/vlm_client.py`) |
 | Required | Optional. Everything else works without it |
 | Platforms | Any platform llama.cpp supports; validated on macOS (Apple silicon) |
-| Install | You install llama.cpp (for example `brew install llama.cpp`) and download a vision GGUF with its mmproj file (validated: Qwen2.5-VL-7B Q4_K_M, about 5 GB) into `~/.film-editor/models`. Run `llama-server` bound to 127.0.0.1. Weights are never bundled |
+| Install | You install llama.cpp (for example `brew install llama.cpp`) and download a vision GGUF with its mmproj file (validated: Qwen2.5-VL-7B Q4_K_M, about 5 GB) into `~/.splice87/models`. Run `llama-server` bound to 127.0.0.1. Weights are never bundled |
 | Permissions | None beyond file access; the server listens on loopback only |
 | Privacy | Local only: frames and crops go to a process on this machine. Answers refer to people by role, never by name |
 | Status | **Tested** in two personal productions, sharing one server. Identity recognition by the model is **unreliable** and not offered; attributes are |

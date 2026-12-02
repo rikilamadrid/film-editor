@@ -58,9 +58,11 @@ import sys
 import time
 import tomllib
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from splice_home import data_home, default_home  # noqa: E402
 
 HOME = Path.home()
-DATA = Path(os.environ.get("FILM_EDITOR_HOME", HOME / ".film-editor"))
+DATA = data_home()
 SKILL = Path(__file__).resolve().parents[1]
 REGISTER = DATA / "environments.json"
 PREMIERE_LEASE = DATA / "premiere-lease.json"
@@ -667,7 +669,7 @@ def cmd_status(a):
 
     print(f"environment : {env['harness']} · {env['config_dir']} · account {env['account']}"
           + (" · HARNESS OVERRIDDEN ON THE COMMAND LINE" if env["harness_overridden"] else ""))
-    if REGISTER != HOME / ".film-editor" / "environments.json":
+    if REGISTER != default_home(HOME) / "environments.json":
         print(f"register    : {REGISTER} (not the default)")
     standing = " — standing authorisation, do not ask again" if auth == "authorised" else ""
     print(f"authorised  : {auth}{standing}" + (f" ({entry['label']}, {entry['authorised_on']}; scope: {entry.get('scope', 'not recorded')}; "
@@ -924,7 +926,7 @@ def release_before_cleanup(project, harness=None):
     live session. Returns [(name, outcome)]."""
     project = Path(project).resolve()
     env = environment(harness)
-    data = Path(os.environ.get("FILM_EDITOR_HOME", HOME / ".film-editor"))      # at call time, not import
+    data = data_home()      # at call time, not import
     out = []
     for name, path in (("premiere lease", data / "premiere-lease.json"), ("project lease", lease_path(project))):
         lease = load(path)

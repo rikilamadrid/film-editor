@@ -10,7 +10,7 @@ The aim is to learn how a film works and carry over principles. Never copy anoth
 - **Public URL:** do not download it yourself. Read what the page offers (title, description, transcript, written breakdowns) and say that this is all you have. If the director wants the measured analysis, they download the file where the site's terms allow and give you the path.
 - **Openly licensed material** (Creative Commons, public domain): record the licence and attribution in a `SOURCE.md` next to the file.
 
-Keep reference files and their analysis out of footage folders: `<project root>/.film-editor/references/` for a project, `~/.film-editor/library/` for keepers.
+Keep reference files and their analysis out of footage folders: `<project root>/.film-editor/references/` for a project, `~/.splice87/library/` for keepers.
 
 ## 2. Measure
 
@@ -63,7 +63,7 @@ One reference invites imitation. Select two or three that differ from the author
 Carry over: structure, pacing shape, the kind of shot that opens and closes, how sound leads picture, how much text and where, palette temperature and contrast.
 Do not carry over: specific shots or shot order, a title design, a logo animation, the music, a signature transition used as a trademark.
 
-## 6. The library (`~/.film-editor/library/`)
+## 6. The library (`~/.splice87/library/`)
 
 A small, persistent set of references the director has chosen, so their taste is learned once.
 
@@ -77,13 +77,13 @@ Three places for taste, kept separate:
 
 | Where | Holds | Changes when |
 |---|---|---|
-| `~/.film-editor/creative-profile.md` | lasting preferences across all films | The director says yes to "keep this for future projects?" |
-| `~/.film-editor/library/` | references and what they like in each | they save a reference or a project teaches a lesson |
+| `~/.splice87/creative-profile.md` | lasting preferences across all films | The director says yes to "keep this for future projects?" |
+| `~/.splice87/library/` | references and what they like in each | they save a reference or a project teaches a lesson |
 | `<project>/editing/decisions.md` | choices for this film only | any project decision |
 
 ## Contemporary radar and evidence (2026-11-27)
 
-Use `creative-library.md` for the concise portable radar and saved creator studies; `creative-intelligence.md` defines renewal. The current request to establish this library authorises those entries. Preserve user-specific applications and taste in the existing `~/.film-editor/library/`; do not build a second media database.
+Use `creative-library.md` for the concise portable radar and saved creator studies; `creative-intelligence.md` defines renewal. The current request to establish this library authorises those entries. Preserve user-specific applications and taste in the existing `~/.splice87/library/`; do not build a second media database.
 
 A public player may be inspected through permitted browser playback without extracting/downloading its media. Log URL, player time and the still actually observed; sampled frames do not prove motion or sound. If no player access is available, use creator statements and accessible stills, label them accurately and continue production. Do not invent timecodes or stall the project waiting for reference access. Published chapter labels are navigation locators only.
 

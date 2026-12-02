@@ -27,6 +27,8 @@ import sys
 import unicodedata
 import urllib.parse
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from splice_home import data_home  # noqa: E402
 
 SCHEMA = 1
 VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
@@ -363,7 +365,7 @@ def log_event(folder, event, **fields):
 
 def home():
     """FILM_EDITOR_HOME, read at call time (never captured at import, so tests and callers can set it)."""
-    return Path(os.environ.get("FILM_EDITOR_HOME", Path.home() / ".film-editor"))
+    return data_home()
 
 
 def archives_root():

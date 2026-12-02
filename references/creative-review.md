@@ -95,4 +95,4 @@ An independent audio reviewer gets the export, the previous export, the mix plan
 
 ## After the review
 
-The editor reads the review with the director. The director decides which notes to take. Accepted notes go into `editing/review-notes.md` and are applied on a new sequence version; rejected ones are recorded with the reason, so the next review does not raise them again. Notes about the tools or this procedure go to `~/.film-editor/HANDOFF.md`.
+The editor reads the review with the director. The director decides which notes to take. Accepted notes go into `editing/review-notes.md` and are applied on a new sequence version; rejected ones are recorded with the reason, so the next review does not raise them again. Notes about the tools or this procedure go to `~/.splice87/HANDOFF.md`.

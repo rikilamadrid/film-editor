@@ -10,7 +10,7 @@ Scope: project (this film only) or profile-candidate (ask the director before pr
 
 ## Profile candidates
 
-<!-- Notes that may be lasting preferences. Promote to ~/.film-editor/creative-profile.md only after a yes. -->
+<!-- Notes that may be lasting preferences. Promote to ~/.splice87/creative-profile.md only after a yes. -->
 
 | Date | Note | Asked | Answer |
 |---|---|---|---|

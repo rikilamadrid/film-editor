@@ -36,6 +36,8 @@ import unicodedata
 import urllib.parse
 import uuid
 import xml.etree.ElementTree as ET
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from splice_home import data_home  # noqa: E402
 
 SCHEMA = 1
 MARKER = '.film-editor-vault.json'
@@ -188,7 +190,7 @@ def read_json(path):
 
 
 def home_dir():
-    return Path(os.environ.get('FILM_EDITOR_HOME', Path.home() / '.film-editor')).expanduser()
+    return data_home()
 
 
 class Journal:

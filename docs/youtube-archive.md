@@ -106,7 +106,7 @@ flowchart LR
 
 | Layer | Where it lives |
 |---|---|
-| Archive manifest, details, recommendations, analysis proxies | `~/.film-editor/archives/youtube/<name>/` (or `--archive DIR`) |
+| Archive manifest, details, recommendations, analysis proxies | `~/.splice87/archives/youtube/<name>/` (or `--archive DIR`) |
 | Acquired YouTube copy, recovered masters and Takeout files | `<project>/00 - Source/youtube/<id>/`, `<project>/00 - Source/recovered/<id>/`, `<project>/00 - Source/takeout/` (read-only) |
 | Source ledger, assessment, frames, plans, previews, Premiere package | `<project>/.film-editor/remaster/<id>/` |
 | Final exports | `<project>/exports/` (versioned, never overwritten) |
@@ -171,7 +171,7 @@ separate editing copy.
 ## Analysis and editorial assessment
 
 ```sh
-python3 scripts/remaster.py assess "00 - Source/youtube/VIDEO_ID/VIDEO_ID.mp4" .film-editor/remaster/VIDEO_ID --archive ~/.film-editor/archives/youtube/yourhandle --video-id VIDEO_ID
+python3 scripts/remaster.py assess "00 - Source/youtube/VIDEO_ID/VIDEO_ID.mp4" .film-editor/remaster/VIDEO_ID --archive ~/.splice87/archives/youtube/yourhandle --video-id VIDEO_ID
 ```
 
 The assessment script computes technical proxies for shots and pacing, exposure, contrast, white balance and shot-to-shot consistency, saturation, sharpness,
@@ -255,7 +255,7 @@ plan a separately approved release and links between editions. Verify current pl
 
 | Setting | Effect |
 |---|---|
-| `FILM_EDITOR_HOME` | where archives live (default `~/.film-editor`) |
+| `FILM_EDITOR_HOME` | where archives live (default `~/.splice87`) |
 | `--archive DIR` | use a specific archive folder |
 | `FILM_EDITOR_YOUTUBE_API_KEY` or `YOUTUBE_API_KEY`, or `{"api_key": "…"}` in `FILM_EDITOR_HOME/youtube.json` (mode 600) | enables `--backend api`; the key is redacted from every message and log |
 | `FILM_EDITOR_YTDLP` | path to a specific yt-dlp executable |

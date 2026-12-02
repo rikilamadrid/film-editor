@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPLICE 87 installer (formerly film-editor): links this repository into agent skill folders. One copy, many agents.
 #
-#   ./install.sh [install|update|uninstall|status] [options]
+#   ./install.sh [install|update|uninstall|status|migrate-home] [options]
 #
 #   install    link ~/.agents/skills/splice87 -> this repository (Codex and other Agent Skills clients)
 #              and ~/.claude/skills/splice87 -> ~/.agents/skills/splice87 (Claude Code).
@@ -11,6 +11,12 @@
 #   update     git pull --ff-only in this repository, then re-check the links
 #   uninstall  remove only links that resolve to this repository or to its compat stub; nothing else is touched
 #   status     show each target and what it points to
+#   migrate-home  move the personal data folder ~/.film-editor to ~/.splice87 and leave ~/.film-editor as a link to
+#              it, so every path recorded before stays valid. Refused while any process has a file open in it, while
+#              a Premiere lease is held, or when both folders exist. FILM_EDITOR_HOME / SPLICE87_HOME still override.
+#
+# Links already pointing at this repository through another path (for example the old checkout location, now a
+# link) are repaired to point at the canonical path.
 #
 # Options:
 #   --claude-dir DIR     a Claude Code config folder to link into (repeatable; default ~/.claude).
@@ -19,7 +25,7 @@
 #   --no-legacy          do not create or migrate the legacy film-editor links
 #   --agents-dir DIR     the shared Agent Skills folder (default ~/.agents/skills)
 #   --replace-existing   if a target is a real folder or a link to somewhere else, move it aside to
-#                        $FILM_EDITOR_HOME/backups/ (default ~/.film-editor/backups/) instead of stopping
+#                        <data home>/backups/ (FILM_EDITOR_HOME, SPLICE87_HOME, ~/.splice87 or ~/.film-editor)
 #   --dry-run            print what would happen
 #
 # Idempotent: running install twice changes nothing. It never deletes a real folder or file.
@@ -37,9 +43,15 @@ CLAUDE_DIRS=""
 NO_CLAUDE=0
 REPLACE=0
 DRY=0
-BACKUPS="${FILM_EDITOR_HOME:-$HOME/.film-editor}/backups"
+NEW_HOME="$HOME/.splice87"
+OLD_HOME="$HOME/.film-editor"
+if [ -n "${FILM_EDITOR_HOME:-}" ]; then DATA_HOME=$FILM_EDITOR_HOME
+elif [ -n "${SPLICE87_HOME:-}" ]; then DATA_HOME=$SPLICE87_HOME
+elif [ -e "$NEW_HOME" ] || [ ! -e "$OLD_HOME" ]; then DATA_HOME=$NEW_HOME
+else DATA_HOME=$OLD_HOME; fi
+BACKUPS="$DATA_HOME/backups"
 
-case "${1:-}" in install|update|uninstall|status) ACTION=$1; shift ;; esac
+case "${1:-}" in install|update|uninstall|status|migrate-home) ACTION=$1; shift ;; esac
 while [ $# -gt 0 ]; do
   case "$1" in
     --claude-dir) CLAUDE_DIRS="$CLAUDE_DIRS
@@ -49,7 +61,7 @@ $2"; shift 2 ;;
     --agents-dir) AGENTS_DIR=$2; shift 2 ;;
     --replace-existing) REPLACE=1; shift ;;
     --dry-run) DRY=1; shift ;;
-    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -71,7 +83,13 @@ RC=0
 link() {
   target=$1; source=$2; expect=$3; migrate=${4:-}
   if [ -L "$target" ] || [ -e "$target" ]; then
-    if [ "$(real "$target")" = "$expect" ]; then echo "ok        $target"; return 0; fi
+    if [ "$(real "$target")" = "$expect" ]; then
+      if [ -L "$target" ] && [ "$(readlink "$target")" != "$source" ]; then     # right place, old path: repair
+        was=$(readlink "$target"); run rm "$target"; run ln -s "$source" "$target"
+        echo "repaired  $target -> $source (was $was)"; return 0
+      fi
+      echo "ok        $target"; return 0
+    fi
     if [ "$migrate" = migrate ] && [ -L "$target" ] && [ "$(real "$target")" = "$REPO" ]; then
       run rm "$target"; run ln -s "$source" "$target"
       echo "migrated  $target -> $source (was a link to this repository)"; return 0
@@ -140,12 +158,36 @@ case "$ACTION" in
     unlink_ours "$LEGACY_PRIMARY"
     unlink_ours "$PRIMARY"
     ;;
+  migrate-home)
+    if [ -L "$OLD_HOME" ] && [ "$(real "$OLD_HOME")" = "$(real "$NEW_HOME")" ] && [ -n "$(real "$NEW_HOME")" ]; then
+      echo "ok        $OLD_HOME -> $(readlink "$OLD_HOME") (already migrated)"
+    elif [ ! -e "$OLD_HOME" ] && [ ! -L "$OLD_HOME" ]; then
+      echo "nothing to migrate: no $OLD_HOME (new data goes to $NEW_HOME)"
+    elif [ -L "$OLD_HOME" ] || [ ! -d "$OLD_HOME" ]; then
+      echo "REFUSED   $OLD_HOME is not a real folder; nothing changed" >&2; RC=2
+    elif [ -e "$NEW_HOME" ] || [ -L "$NEW_HOME" ]; then
+      echo "REFUSED   both $OLD_HOME and $NEW_HOME exist; compare and merge them by hand; nothing changed" >&2; RC=2
+    else
+      busy=""
+      if command -v lsof >/dev/null 2>&1; then busy=$(lsof +D "$OLD_HOME" 2>/dev/null | awk 'NR>1{print $1" (pid "$2")"}' | sort -u | tr '\n' ' '); fi
+      if [ -n "$busy" ]; then
+        echo "REFUSED   files in $OLD_HOME are open by: $busy- run again when they finish; nothing changed" >&2; RC=2
+      elif [ -f "$OLD_HOME/premiere-lease.json" ]; then
+        echo "REFUSED   a Premiere lease is recorded in $OLD_HOME; release it first; nothing changed" >&2; RC=2
+      else
+        run mv "$OLD_HOME" "$NEW_HOME"
+        run ln -s .splice87 "$OLD_HOME"
+        echo "migrated  $OLD_HOME -> $NEW_HOME ($OLD_HOME is now a link to it; recorded paths stay valid)"
+      fi
+    fi
+    ;;
   status)
     echo "repository $REPO"
     status_of "$PRIMARY"
     for_claude status_of "$NAME"
     status_of "$LEGACY_PRIMARY"
     for_claude status_of "$LEGACY"
+    if [ -L "$OLD_HOME" ]; then echo "data home $NEW_HOME ($OLD_HOME links to it)"; else echo "data home $DATA_HOME"; fi
     ;;
 esac
 exit $RC

@@ -3,7 +3,7 @@
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | The agent doesn't know the skill | Not linked for this profile | `./install.sh status`. If you use several Claude Code profiles (`CLAUDE_CONFIG_DIR`), add `--claude-dir <that folder>`. In Claude Code, `/reload-skills` or restart |
-| `install.sh` prints `IN THE WAY` | An older copy or a link to elsewhere exists | Compare it with your clone, then `./install.sh --replace-existing` (it's moved to `~/.film-editor/backups/`) |
+| `install.sh` prints `IN THE WAY` | An older copy or a link to elsewhere exists | Compare it with your clone, then `./install.sh --replace-existing` (it's moved to `~/.splice87/backups/`) |
 | `link` prints `NOT SET` (exit 3) | Connector paths not recorded | `session.py connector --node … --server …` |
 | `link` prints `SKIPPED` (exit 2) | A project file differs from the adapter | Merge by hand, keeping the ten denied tools |
 | `link` refuses the folder | Not a project root, or a footage folder | Point at the folder with the `.prproj` or `CLAUDE.md` |

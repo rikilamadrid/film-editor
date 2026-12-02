@@ -7,9 +7,9 @@ The director may use several accounts and two harnesses (Claude Code and Codex):
 | What | Location | Notes |
 |---|---|---|
 | Skill (one copy) | the git clone of this repository | `install.sh` links `~/.agents/skills/splice87` to the clone and `~/.claude/skills/splice87` (plus any `--claude-dir` profile) to `~/.agents/skills/splice87`. The legacy name `film-editor` is kept as links to `compat/film-editor`, a stub that defers to the main skill. Never keep a second copy: update with `install.sh update`. Codex is expected to discover `~/.agents/skills`; that has not been tried. |
-| Personal data | `~/.film-editor/` (override with `FILM_EDITOR_HOME`) | `creative-profile.md`, `working-preferences.md`, `research/`, `library/`, `environments.json`, `premiere-lease.json`, `connector.json` |
+| Personal data | `~/.splice87/` (override with `FILM_EDITOR_HOME`) | `creative-profile.md`, `working-preferences.md`, `research/`, `library/`, `environments.json`, `premiere-lease.json`, `connector.json` |
 | Project state | `<project root>/editing/` and `<project root>/.film-editor/` | Resume point is `editing/state.md`. Leases and the handoff log are in `.film-editor/`. |
-| Connector | prmcp ([github.com/zahediamrei/prmcp](https://github.com/zahediamrei/prmcp), MCP server `premiere-connector`): its server (`dist/server.js`), the CEP panel, key in `~/Library/Application Support/Premiere Connector/` | One install per machine, shared by every environment. Never reinstall it for a new account. Its paths are recorded in `~/.film-editor/connector.json`. |
+| Connector | prmcp ([github.com/zahediamrei/prmcp](https://github.com/zahediamrei/prmcp), MCP server `premiere-connector`): its server (`dist/server.js`), the CEP panel, key in `~/Library/Application Support/Premiere Connector/` | One install per machine, shared by every environment. Never reinstall it for a new account. Its paths are recorded in `~/.splice87/connector.json`. |
 
 Keep film state, preferences and research in those places, never in a harness's own memory. One thing cannot be avoided: every harness stores its own transcripts and tool output in its config folder (`~/.claude*`, `~/.codex*`), and the conversation itself goes to that account's provider. So whatever an agent reads or is shown in a session is in that account's records. This is why viewing personal material is decided per environment (below).
 
@@ -25,7 +25,7 @@ Keep film state, preferences and research in those places, never in a harness's 
 | `.codex/config.toml` | `assets/harness/codex-config.toml` | rendered | Codex, once the project is trusted: server plus the same ten tools in `disabled_tools` |
 | `AGENTS.md` | `CLAUDE.md` | link | Codex reads the same project instructions |
 
-`mcp.json` and `codex-config.toml` are templates: `link` fills their `{{NODE}}` and `{{SERVER}}` placeholders from `~/.film-editor/connector.json` (`{"node": "<path to node>", "server": "<path to prmcp dist/server.js>"}`) or from `FILM_EDITOR_CONNECTOR_NODE` / `FILM_EDITOR_CONNECTOR_SERVER`. The three config files are copies, so a harness that writes project settings cannot change the shared originals. `link --check` reports a copy that has drifted; merge by hand and keep the deny list.
+`mcp.json` and `codex-config.toml` are templates: `link` fills their `{{NODE}}` and `{{SERVER}}` placeholders from `~/.splice87/connector.json` (`{"node": "<path to node>", "server": "<path to prmcp dist/server.js>"}`) or from `FILM_EDITOR_CONNECTOR_NODE` / `FILM_EDITOR_CONNECTOR_SERVER`. The three config files are copies, so a harness that writes project settings cannot change the shared originals. `link --check` reports a copy that has drifted; merge by hand and keep the deny list.
 
 The deny list exists in four places: `assets/harness/claude-settings.json` and `assets/harness/codex-config.toml` (the sources for the adapters), any user-level harness settings that list it (for example a profile's `settings.json` from the connector install), and `DENIED` in the sandbox runner `validate/run.mjs`. Change them together. Four of the ten tools are also removed in the server itself (`hardening.patch`); the other six (`save_project_as`, `close_project`, `create_proxy`, `relink_media`, `set_scratch_disks`, `set_xmp_metadata`) are blocked only by these client-side lists. `session.py` checks that the list is configured for the current environment and refuses the Premiere lease if it is not. It cannot prove that the harness has loaded it: in a new environment, confirm once that a denied tool is refused before doing real work.
 
@@ -71,7 +71,7 @@ What the register and leases are: a shared record that cooperating sessions read
 
 Permission to look at personal frames, contact sheets, text read from them, or audio is recorded in `editing/state.md` with the environment it was given for. A yes in one environment is not a yes in another: in an employer or client environment the material would enter that organisation's account records. Default there is no viewing; ask the director, naming the environment, and record their answer.
 
-A session in an employer or client environment touches only the film project, the skill and `~/.film-editor/`. It does not open that organisation's repositories, credentials, connectors or data, and does not use them for film work.
+A session in an employer or client environment touches only the film project, the skill and `~/.splice87/`. It does not open that organisation's repositories, credentials, connectors or data, and does not use them for film work.
 
 ## Handing off (changing account or harness)
 
@@ -79,7 +79,7 @@ A change of account or harness continues the same initiative. It is not a new on
 
 Before leaving, the outgoing session:
 
-1. Brings `editing/state.md` up to date (stage, active sequence, what is half-done, open decisions). For skill development, update `~/.film-editor/HANDOFF.md` instead.
+1. Brings `editing/state.md` up to date (stage, active sequence, what is half-done, open decisions). For skill development, update `~/.splice87/HANDOFF.md` instead.
 2. Stops what would carry on without it, listing it with the harness's own tools (the script cannot see inside a harness). Two kinds:
    - **Agents** (`--agents`): sub-agents running inside this session's process. They end when it exits. Research agents writing notes should finish or be stopped with their partial notes kept.
    - **Continuations** (`--continuations`): anything that can outlive the process: scheduled wake-ups, cron jobs, loops, cloud tasks, background shells or other processes.
@@ -90,7 +90,7 @@ Before leaving, the outgoing session:
 What the next session then sees:
 
 - **Agents left running:** once the outgoing process is confirmed gone (its pid no longer exists, or the pid now belongs to a process with another start time), `status` reports them as stopped and `claim` clears them by itself, logging `agents-cleared` with the reason. While that process is still alive, or cannot be checked, they block like continuations. Handoff records written before this change have a single `agents` field; it is read the same way, and `status` says so.
-- **Continuations left running:** they block claims until the director confirms they have stopped (`claim --outstanding-cleared`). They accumulate: a later handoff, including one from a session that does not hold the lease, never clears an earlier one. A Premiere claim in any project is also blocked by continuations recorded in another project (index: `~/.film-editor/outstanding.json`; an unreadable index blocks, a missing one does not).
+- **Continuations left running:** they block claims until the director confirms they have stopped (`claim --outstanding-cleared`). They accumulate: a later handoff, including one from a session that does not hold the lease, never clears an earlier one. A Premiere claim in any project is also blocked by continuations recorded in another project (index: `~/.splice87/outstanding.json`; an unreadable index blocks, a missing one does not).
 
 If the session dies first (usage limit, crash), step 4 never happens. The next session sees a stale lease and treats it as an unclean stop: check `status` for a live process in the project and for reclaimable tasks, and ask the director whether the old session had continuations set to run on their own. A harness that is only paused at a usage limit is still a live process and still holds its lease; the director closes it before another session can claim.
 

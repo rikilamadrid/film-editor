@@ -35,12 +35,12 @@ Approve per project and say what's in scope, for example: "Downscaled frames and
 
 - Discovery reads public metadata only. Titles and descriptions you browse are read by the agent like any metadata; descriptions are printed only on request.
 - Downloads need a recorded authorisation (your own videos, a licence, or permission), never use browser cookies and never bypass DRM, sign-in, age or membership gates. Private videos come from your YouTube Studio download or Google Takeout.
-- Archives live in `~/.film-editor/archives/youtube/`; acquired media, thumbnails, captions and analysis stay in the project. Logs hold IDs, counts and states, never keys, cookies or descriptions. An API key is redacted from every message.
+- Archives live in `~/.splice87/archives/youtube/`; acquired media, thumbnails, captions and analysis stay in the project. Logs hold IDs, counts and states, never keys, cookies or descriptions. An API key is redacted from every message.
 - Thumbnails and representative frames are images of your films: the same viewing consent applies as for frames.
 
 ## Your data and the skill
 
-- Your preferences, taste, sonic profile, reference library, session register and connector paths live in `~/.film-editor/` (or `$FILM_EDITOR_HOME`). A film's decisions and notes live in its project folder. Neither is ever part of this repository.
+- Your preferences, taste, sonic profile, reference library, session register and connector paths live in `~/.splice87/` (or `$FILM_EDITOR_HOME`). A film's decisions and notes live in its project folder. Neither is ever part of this repository.
 - The skill keeps no film state in a harness's memory or config folder. The harness still keeps its own conversation transcripts there, which the skill can't prevent.
 - Profile files change only with your agreement.
 

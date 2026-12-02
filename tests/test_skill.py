@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import unicodedata
 from pathlib import Path
@@ -414,6 +415,101 @@ def install_migrates_an_old_style_install():
         assert (home / ".agents/skills/splice87").resolve() == ROOT and (home / ".claude/skills/splice87").resolve() == ROOT
         rc, out = install(home)
         assert rc == 0 and "migrated" not in out and "linked" not in out, out        # idempotent afterwards
+
+
+@case
+def install_repairs_links_that_reach_the_repository_through_an_old_path():
+    """After the checkout moves (the old folder left as a link to the new one), links are re-pointed at the
+    canonical path instead of being reported ok through the old one."""
+    with tempfile.TemporaryDirectory() as t:
+        home = Path(t)
+        old = home / "old-checkout"
+        old.symlink_to(ROOT)
+        (home / ".agents/skills").mkdir(parents=True)
+        (home / ".agents/skills/splice87").symlink_to(old)
+        rc, out = install(home)
+        assert rc == 0 and "repaired" in out, out
+        assert os.readlink(home / ".agents/skills/splice87") == str(ROOT)
+        rc, out = install(home)
+        assert rc == 0 and "repaired" not in out and "linked" not in out, out
+
+
+@case
+def migrate_home_moves_the_data_folder_and_leaves_a_link():
+    with tempfile.TemporaryDirectory() as t:
+        home = Path(t)
+        old, new = home / ".film-editor", home / ".splice87"
+        (old / "contributions").mkdir(parents=True)
+        (old / "vault.json").write_text('{"x": 1}')
+        env = {"FILM_EDITOR_HOME": ""}
+        rc, out = install(home, "migrate-home", "--dry-run", env=env)
+        assert rc == 0 and old.is_dir() and not old.is_symlink() and not new.exists(), out
+        rc, out = install(home, "migrate-home", env=env)
+        assert rc == 0 and "migrated" in out, out
+        assert new.is_dir() and not new.is_symlink() and (new / "vault.json").read_text() == '{"x": 1}'
+        assert old.is_symlink() and old.resolve() == new.resolve() and (old / "contributions").is_dir()
+        rc, out = install(home, "migrate-home", env=env)
+        assert rc == 0 and "already migrated" in out, out
+        rc, out = install(home, "status", env=env)
+        assert "data home" in out and ".splice87" in out, out
+
+
+@case
+def migrate_home_refuses_when_both_exist_or_a_lease_is_held():
+    with tempfile.TemporaryDirectory() as t:
+        home = Path(t)
+        old, new = home / ".film-editor", home / ".splice87"
+        old.mkdir(); new.mkdir()
+        rc, out = install(home, "migrate-home", env={"FILM_EDITOR_HOME": ""})
+        assert rc == 2 and "REFUSED" in out and old.is_dir() and not old.is_symlink(), out
+        new.rmdir()
+        (old / "premiere-lease.json").write_text("{}")
+        rc, out = install(home, "migrate-home", env={"FILM_EDITOR_HOME": ""})
+        assert rc == 2 and "Premiere lease" in out and not new.exists(), out
+
+
+@case
+def migrate_home_refuses_while_a_file_is_open():
+    if not shutil.which("lsof"):
+        raise Skip("lsof not available")
+    with tempfile.TemporaryDirectory() as t:
+        home = Path(t)
+        old = home / ".film-editor"
+        old.mkdir()
+        f = old / "journal.jsonl"
+        f.write_text("")
+        holder = subprocess.Popen([sys.executable, "-c", "import sys,time; f=open(sys.argv[1],'a'); time.sleep(30)", str(f)])
+        try:
+            time.sleep(0.5)
+            rc, out = install(home, "migrate-home", env={"FILM_EDITOR_HOME": ""})
+            assert rc == 2 and "open by" in out and not (home / ".splice87").exists(), out
+        finally:
+            holder.kill(); holder.wait()
+
+
+@case
+def data_home_resolution():
+    sys.path.insert(0, str(SCRIPTS))
+    import splice_home as H
+    with tempfile.TemporaryDirectory() as t:
+        home = Path(t)
+        assert H.default_home(home) == home / ".splice87"                    # fresh machine: the new name
+        (home / ".film-editor").mkdir()
+        assert H.default_home(home) == home / ".film-editor"                 # not migrated yet: unchanged
+        (home / ".splice87").mkdir()
+        assert H.default_home(home) == home / ".splice87"
+    saved = {k: os.environ.get(k) for k in ("FILM_EDITOR_HOME", "SPLICE87_HOME")}
+    try:
+        os.environ["FILM_EDITOR_HOME"], os.environ["SPLICE87_HOME"] = "/tmp/a", "/tmp/b"
+        assert str(H.data_home()) == "/tmp/a"                                # the stable variable wins
+        del os.environ["FILM_EDITOR_HOME"]
+        assert str(H.data_home()) == "/tmp/b"
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 @case

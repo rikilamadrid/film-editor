@@ -50,6 +50,8 @@ import sys
 import time
 import unicodedata
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from splice_home import data_home  # noqa: E402
 
 GB = 1024 ** 3
 DEFAULT_POLICY = {
@@ -90,7 +92,7 @@ CACHE_PARTS = {"frames", "sheet", "sheets", "contact", "contacts", "proof", "__p
 
 # ---------------------------------------------------------------- disk + tiers
 def home_dir():
-    return Path(os.environ.get("FILM_EDITOR_HOME", Path.home() / ".film-editor")).expanduser()
+    return data_home()
 
 
 def policy_path():

@@ -42,7 +42,7 @@ Conventions:
 ## 4. Creative treatment proposals
 
 - **Purpose:** offer distinct directions before committing.
-- **Inputs:** brief, catalogue, profile, the reference library (`~/.film-editor/library/INDEX.md`), and any reference the director names for this film.
+- **Inputs:** brief, catalogue, profile, the reference library (`~/.splice87/library/INDEX.md`), and any reference the director names for this film.
 - **Steps:** if the director gives a reference, fingerprint it first (`references/creative-reference.md`). Write three treatments that differ in kind, not just tempo: give each a different dominant language (`references/creative-languages.md`). Fill every field of `assets/templates/treatments.md`, including reference influences, editing grammar, pacing curve, motion graphics vocabulary and suitability for the footage. Each treatment names the technique cards it would use and the ones it would leave out (`creative_direction.py suggest`, `technique_search.py --ids`), and a seed family for its look. Recommend one and say why. Where the director wants to compare directions on screen, build a 10–20 s proof-of-concept sequence for each in Premiere (stage 7 safety rules apply), named `{PROJ} treatment-A poc v01`.
 - **Output:** `editing/treatments.md`.
 - **Gate:** the director picks a treatment or merges several. Then fix the film's look with `scripts/motion_kit.py style … --out editing/art-direction.json` and complete `editing/creative-direction.md`.
@@ -120,7 +120,7 @@ Conventions:
   4. **Audio gate (equal to the picture gate):** `audio_qa.py` on the reference mix (with `--stems` for masking) and on the export. Technical findings are corrected automatically; judgement findings are fixed or marked designed with a reason (`references/audio-aware-editing.md` §8); a matched-loudness A/B against the previous version; an independent audio review; the director listens. A film is not finished because its picture is cut and its loudness passes.
 - **Output:** the graded and mixed sequence, with settings logged in `editing/decisions.md`, and the audio QA report.
 - **Gate:** the director approves the look and the mix.
-- **Load:** `references/premiere.md`, `references/craft.md`, `references/sound-design.md`, `references/sound-mixing.md`, `references/audio-aware-editing.md`, `references/delivery-qa.md`, `~/.film-editor/sonic-profile.md`.
+- **Load:** `references/premiere.md`, `references/craft.md`, `references/sound-design.md`, `references/sound-mixing.md`, `references/audio-aware-editing.md`, `references/delivery-qa.md`, `~/.splice87/sonic-profile.md`.
 
 ## 11. Platform adaptations
 
@@ -135,7 +135,7 @@ Conventions:
 
 - **Purpose:** catch problems before delivery, using independent evidence rather than Premiere's own reports.
 - **Inputs:** a candidate export of each deliverable.
-- **Steps:** export to a new versioned file. Run `scripts/verify_export.py` and the pre-delivery audio gate, `scripts/audio_qa.py EXPORT --platform youtube|reel`, against the spec. Correct technical audio findings automatically. Every judgement finding gets a fix or a `designed` reason. Check the result against `~/.film-editor/sonic-profile.md`. Also check the timeline: gaps, offline media, framing and scale, transition durations, title legibility, colour consistency, abrupt audio cuts, clipping, and licensing status. **Continuity check:** compare against the previous delivered version using `editing/creative-continuity.md` and confirm that no approved element (a title card, a sequence, a sound moment, a technique) has disappeared; any removal needs the director's explicit instruction. **Creative QA (`references/creative-review.md`):** confirm in the rendered export, from sampled frames and measurements, that every technique chosen in `editing/creative-direction.md` actually appears, and that nothing was used only because it was available:
+- **Steps:** export to a new versioned file. Run `scripts/verify_export.py` and the pre-delivery audio gate, `scripts/audio_qa.py EXPORT --platform youtube|reel`, against the spec. Correct technical audio findings automatically. Every judgement finding gets a fix or a `designed` reason. Check the result against `~/.splice87/sonic-profile.md`. Also check the timeline: gaps, offline media, framing and scale, transition durations, title legibility, colour consistency, abrupt audio cuts, clipping, and licensing status. **Continuity check:** compare against the previous delivered version using `editing/creative-continuity.md` and confirm that no approved element (a title card, a sequence, a sound moment, a technique) has disappeared; any removal needs the director's explicit instruction. **Creative QA (`references/creative-review.md`):** confirm in the rendered export, from sampled frames and measurements, that every technique chosen in `editing/creative-direction.md` actually appears, and that nothing was used only because it was available:
 - every graphic passes `motion_render --check --strict` in each delivered orientation;
 - map places and routes match their sources (each manifest's honesty flags);
 - graphic SFX land on their cues;
@@ -244,7 +244,7 @@ For every note, decide:
 
 - **Project decision:** it applies to this film. Log it in `decisions.md` with the scope `project`.
 - **Continuity:** every note also goes into `editing/creative-continuity.md` (liked, change, rejected, preserve, outstanding).
-- **Listening feedback:** when the director comments on how a passage sounds (painful, too loud, too quiet, distracting, choppy, unnatural, or good), record it with `audio_qa.py feedback FILE --start A --end B --note "their words"`. Then interpret the measured relationship to its context and update `~/.film-editor/sonic-profile.md` when it repeats (`references/audio-aware-editing.md` §9).
-- **Profile candidate:** it sounds like lasting taste ("I never want…", "I always prefer…"). Log it with the scope `profile-candidate` and ask whether to keep it for future projects. Change `~/.film-editor/creative-profile.md` only after a yes, noting the date and the source project.
+- **Listening feedback:** when the director comments on how a passage sounds (painful, too loud, too quiet, distracting, choppy, unnatural, or good), record it with `audio_qa.py feedback FILE --start A --end B --note "their words"`. Then interpret the measured relationship to its context and update `~/.splice87/sonic-profile.md` when it repeats (`references/audio-aware-editing.md` §9).
+- **Profile candidate:** it sounds like lasting taste ("I never want…", "I always prefer…"). Log it with the scope `profile-candidate` and ask whether to keep it for future projects. Change `~/.splice87/creative-profile.md` only after a yes, noting the date and the source project.
 
 When a note conflicts with the profile, the note wins for this project. Never change the profile silently.

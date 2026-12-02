@@ -5,7 +5,7 @@
   geodata.py status [--verify]                      what is present (and, with --verify, whether it still matches its SHA-256)
   geodata.py place "Name" [--country X] [--json]    coordinates from the 10m populated places; ambiguous -> a list, never a guess
 
-Layout under FILM_EDITOR_HOME/geodata (default ~/.film-editor/geodata):
+Layout under FILM_EDITOR_HOME/geodata (default ~/.splice87/geodata):
   raw/                       the downloads (geojson files and the two raster zips)
   relief/sr50/SR_50M.tif     Natural Earth shaded relief with water, 50m (10800x5400, equirectangular, whole world)
   relief/gray50/GRAY_50M_SR_OB.tif   the grey shaded relief, a neutral base that a style grades with rasterAdjust

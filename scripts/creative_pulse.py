@@ -17,6 +17,8 @@ import os
 from pathlib import Path
 import re
 import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from splice_home import data_home  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 LIBRARY = ROOT / "references" / "creative-library.md"
@@ -29,7 +31,7 @@ MONTH_YEAR = re.compile(r"\b(" + "|".join(MONTHS) + r")\s+(20\d\d)\b", re.I)
 
 
 def home():
-    return Path(os.environ.get("FILM_EDITOR_HOME", Path.home() / ".film-editor"))
+    return data_home()
 
 
 def pulse_log():

@@ -66,11 +66,11 @@ Selective colour, film-inspired contrast, grain and halation require a purpose a
 
 ## A small living creative radar
 
-At a new project's creative stage, or on explicit radar request, check the library date. If the last pass is over 90 days old, discover **three** exceptional recent works spanning different disciplines or regions; include one outside the established creator circle. Prefer finished original work published in the last year. Give emerging creators consideration based on the work itself. Keep tutorials, advice and template demos in the craft references. Retain dates and label older discoveries accurately. Use the director’s pinned references in `~/.film-editor/library/INDEX.md` and their taste in `~/.film-editor/creative-profile.md` before this supplementary scan.
+At a new project's creative stage, or on explicit radar request, check the library date. If the last pass is over 90 days old, discover **three** exceptional recent works spanning different disciplines or regions; include one outside the established creator circle. Prefer finished original work published in the last year. Give emerging creators consideration based on the work itself. Keep tutorials, advice and template demos in the craft references. Retain dates and label older discoveries accurately. Use the director’s pinned references in `~/.splice87/library/INDEX.md` and their taste in `~/.splice87/creative-profile.md` before this supplementary scan.
 
 For each keep only: direct work link, creator/date, evidence actually inspected, one editing decision, one transferable principle, one possible application and one reason not to use it. Separate creator statement, third-party description, inspected frames, measured timing and inference. If playback is inaccessible, say so; published chapter times are not observed cut times.
 
-Use the existing `~/.film-editor/library/` entries/index, not a second database. Keep reusable methodology here and personal taste/evidence in that canonical data location. Refresh on the above triggers; do not silently create cron jobs or claim a continuous background service. A chosen technique must earn its place through a rendered application, not through documentation alone.
+Use the existing `~/.splice87/library/` entries/index, not a second database. Keep reusable methodology here and personal taste/evidence in that canonical data location. Refresh on the above triggers; do not silently create cron jobs or claim a continuous background service. A chosen technique must earn its place through a rendered application, not through documentation alone.
 
 ## Review remains curated
 

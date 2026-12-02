@@ -33,16 +33,19 @@ Audio-aware editing additions (2026-11-27, references/audio-aware-editing.md):
   - --start/--end [--context 8]: a passage plus context, for fast local checks while editing;
   - --stems DIR: voice-band masking of DIA/LOC stems by the other stems (stem-*.wav);
   - feedback FILE --start S --end E --note "...": measure a passage the director commented on against
-    its surroundings and append the record to ~/.film-editor/listening-feedback.jsonl.
+    its surroundings and append the record to ~/.splice87/listening-feedback.jsonl.
 
   audio_qa.py FILE --start 61 --end 66 [--context 8] [--stems DIR] [--out DIR]
   audio_qa.py feedback FILE --start 61 --end 66 --note "their words" [--context 8] [--log PATH]
 """
 import argparse, datetime, json, math, os, re, shutil, statistics, subprocess, sys, tempfile
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from splice_home import data_home  # noqa: E402
 
 SR = 48000
-# The director's approved reference mix (loudness, LRA, true peak, limiter or not) belongs in ~/.film-editor/sonic-profile.md.
+# The director's approved reference mix (loudness, LRA, true peak, limiter or not) belongs in ~/.splice87/sonic-profile.md.
 PLATFORM_TARGET = {"youtube": -16.5, "reel": -16.0, "none": -16.0}
 PLATFORM_RANGE = {"youtube": (-17.0, -16.0), "reel": (-17.0, -15.0), "none": (-17.0, -15.0)}
 BANDS = {  # name: (filter chain, description). Cascaded 2nd-order filters, about 24 dB/octave.
@@ -667,7 +670,7 @@ FEEDBACK_WORDS = {"painful": "too loud/painful", "hurt": "too loud/painful", "to
 
 
 def feedback_home():
-    return Path(os.environ.get("FILM_EDITOR_HOME", Path.home() / ".film-editor"))
+    return data_home()
 
 
 def feedback(argv):
@@ -677,7 +680,7 @@ def feedback(argv):
     ap.add_argument("--note", required=True, help="The director's words, verbatim")
     ap.add_argument("--context", type=float, default=8.0); ap.add_argument("--project", default=None)
     ap.add_argument("--version", default=None, help="film/version label, e.g. 'Trip YT v03'")
-    ap.add_argument("--log", default=None, help="default ~/.film-editor/listening-feedback.jsonl (FILM_EDITOR_HOME overrides)")
+    ap.add_argument("--log", default=None, help="default ~/.splice87/listening-feedback.jsonl (FILM_EDITOR_HOME overrides)")
     a = ap.parse_args(argv)
     f = Path(a.file)
     if not f.is_file() or a.end <= a.start:

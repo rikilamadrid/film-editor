@@ -36,7 +36,9 @@ STATUSES = ("verified", "probable", "unresolved")
 EVIDENCE_TYPES = ("lyrics", "melody", "recognition", "setlist", "visual", "tempo", "chronology")
 VERIFIED_MIN_CONFIDENCE = 0.8
 VERIFIED_MIN_EVIDENCE_TYPES = 2
-DEFAULT_MODEL = "~/.film-editor/models/ggml-large-v3-turbo.bin"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from splice_home import data_home  # noqa: E402
+DEFAULT_MODEL = str(data_home() / "models" / "ggml-large-v3-turbo.bin")
 
 
 class ManifestError(Exception):

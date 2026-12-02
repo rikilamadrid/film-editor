@@ -20,7 +20,7 @@ flowchart TB
     ff[ffmpeg / ffprobe]
     sw[Swift · CoreText · AVFoundation]
   end
-  data[(~/.film-editor/<br/>your taste, register, leases)]
+  data[(~/.splice87/<br/>your taste, register, leases)]
   proj[(Film project<br/>editing/ · .film-editor/ · footage read-only)]
 
   model --> entry --> refs
@@ -52,7 +52,7 @@ flowchart TB
 
 The connector is an MCP server ([prmcp](https://github.com/zahediamrei/prmcp)) that talks to a CEP panel inside Premiere over a local WebSocket (port 8095). SPLICE 87 doesn't include or modify it; it only configures how a project reaches it:
 
-- `assets/harness/mcp.json` and `codex-config.toml` are templates. `session.py link` fills them with this machine's paths from `~/.film-editor/connector.json`.
+- `assets/harness/mcp.json` and `codex-config.toml` are templates. `session.py link` fills them with this machine's paths from `~/.splice87/connector.json`.
 - `assets/harness/claude-settings.json` is the deny list for the ten tools the skill must never call.
 
 ## 3. Generic media tooling
@@ -92,9 +92,9 @@ Verification is part of each step, not a separate phase. After a mutation the ag
 | What | Where | In this repository? |
 |---|---|---|
 | Skill code and knowledge | the clone | yes |
-| Your taste, register, leases, connector paths | `~/.film-editor/` | never |
+| Your taste, register, leases, connector paths | `~/.splice87/` | never |
 | A film's decisions, notes, state | `<project>/editing/` | never |
 | Analysis caches, frames, QA output | `<project>/.film-editor/` | never |
 | Original media | your footage folder, read-only | never |
-| YouTube archive manifests and analysis proxies | `~/.film-editor/archives/youtube/` | never |
+| YouTube archive manifests and analysis proxies | `~/.splice87/archives/youtube/` | never |
 | Acquired and recovered sources for a remaster | `<project>/00 - Source/`, read-only | never |
