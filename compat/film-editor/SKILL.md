@@ -1,6 +1,6 @@
 ---
 name: film-editor
-description: Former name of SPLICE 87, the autonomous multidisciplinary creative studio for filmmaking, editing, Premiere Pro work, motion graphics, maps, photography, music supervision and sound design. Kept so older prompts, projects and the /film-editor command still trigger it. Use whenever the user mentions film-editor or Film Editor, or asks to edit, cut, recut or export a film, reel or documentary.
+description: Former name of SPLICE 87 (splice87). Kept so the /film-editor command and older prompts, projects and notes that say film-editor or Film Editor keep working; it hands over to SPLICE 87. Use only when the user names film-editor or Film Editor.
 license: MIT
 compatibility: Compatibility alias. Needs the SPLICE 87 repository root (two folders up from this file) and the same environment as SPLICE 87.
 metadata:
