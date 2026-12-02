@@ -950,8 +950,8 @@ class FinalProducts(Base):
         self.assertTrue(any("delivery package" in b for b in plan["blockers"]))
 
 
-class FinalProductsLifecycle(Base):
-    """Local cleanup and Archived accept a verified final-products archive instead of a full envelope."""
+class FinalProductsSetup(Base):
+    """An approved production with a full delivery package and a local final-products archive."""
     UNKNOWN = ["exports/old_cut.mp4", "exports/Trip_v01_draft.mp4", "exports/thumbnails/source",
                "editing/linked", "editing/build_v02/linked-folder"]          # unknown files and outside links
 
@@ -982,6 +982,10 @@ class FinalProductsLifecycle(Base):
                 copy.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(self.prod / rel, copy)
                 C.record_copy(self.prod, rel, copy, pol=self.pol)
+
+
+class FinalProductsLifecycle(FinalProductsSetup):
+    """Local cleanup and Archived accept a verified final-products archive instead of a full envelope."""
 
     def test_needs_the_applied_closeout_and_verified_originals(self):
         with self.assertRaisesRegex(L.Refused, "no final-products closeout was applied"):
@@ -1026,12 +1030,81 @@ class FinalProductsLifecycle(Base):
         self.assertEqual(json.loads(rec.read_text())["state"], "archived")
         V.verify_products(self.film)
 
+    def test_reclaim_needs_local_cleanup(self):
+        with self.assertRaisesRegex(C.Refused, "Approved"):
+            C.make_reclaim_plan(self.prod, products_folder=self.film, pol=self.pol)
+        self.assertFalse((self.prod / C.CLEANUP_DIR).exists())
+
     def test_a_damaged_final_products_archive_refuses(self):
         L.record_exception(self.prod, self.pol, "unknown", "director", self.UNKNOWN)
         self.closeout()
         (self.film / "Trip Reel.mp4").write_bytes(b"x")
         with self.assertRaisesRegex(L.Refused, "final-products archive not verified"):
             self.local_cleanup()
+
+
+class FinalProductsReclaim(FinalProductsSetup):
+    """cleanup.py reclaim: from Local cleanup to Archived without removing anything by hand."""
+
+    def setUp(self):
+        super().setUp()
+        for rel in self.UNKNOWN[:2] + self.UNKNOWN[3:]:          # a production without unknown files or outside links
+            (self.prod / rel).unlink() if (self.prod / rel).is_symlink() or (self.prod / rel).is_file() \
+                else shutil.rmtree(self.prod / rel)
+        self.closeout()
+        with mock.patch.object(C, "device_of", self.other_dev):
+            self.preserve_originals()
+            src = "exports/thumbnails/source/cover.psd"
+            copy = self.outside / "copies" / src
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(self.prod / src, copy)
+            C.record_copy(self.prod, src, copy, pol=self.pol)
+            self.local_cleanup()
+
+    def reclaim(self):
+        plan, d = C.make_reclaim_plan(self.prod, products_folder=self.film, pol=self.pol)
+        return plan
+
+    def test_reclaim_then_archived_with_no_manual_removal(self):
+        with mock.patch.object(C, "device_of", self.other_dev):
+            with self.assertRaisesRegex(C.Refused, "another final-products archive"):
+                C.make_reclaim_plan(self.prod, products_folder=self.tmp, pol=self.pol)   # not the recorded archive
+            before = tree_hash(self.prod)
+            plan = self.reclaim()
+            self.assertEqual(tree_hash(self.prod), before)                    # planning moved nothing
+            self.assertEqual(plan["blockers"], [])
+            cats = {c["category"] for c in plan["candidates"]}
+            self.assertEqual(cats, {"archived-identical", "preserved-original", "left-out"})
+            summary = (self.prod / C.CLEANUP_DIR / plan["plan_id"] / "summary.md").read_text()
+            self.assertIn(plan["token"], summary)
+            with self.assertRaisesRegex(C.Refused, "token"):
+                C.apply_plan(self.prod, plan["plan_id"], "nope", pol=self.pol, quarantine=self.quarantine)
+            r = self.apply(plan)
+            self.assertEqual(r["status"], "applied")
+            left, kept = L.remaining_local(self.prod, L.load(self.prod))
+            self.assertEqual(left, [])
+            self.assertTrue(all(k.startswith(".film-editor/cleanup/") for k in kept))
+            v = C.verify_plan(self.prod, plan["plan_id"], pol=self.pol)
+            self.assertTrue(v["ok"], v["problems"])
+            self.assertEqual(v["remaining_local"], 0)
+            doc, _ = L.transition(self.prod, "archived", "test agent", self.pol)
+        self.assertEqual(doc["state"], "archived")
+        self.assertEqual(json.loads((self.film / ".provenance/lifecycle.json").read_text())["state"], "archived")
+        r = C.recover(self.prod, plan["plan_id"], ["01 - Footage/a.mov"], pol=self.pol)
+        self.assertEqual(r["recovered"], ["01 - Footage/a.mov"])
+
+    def test_a_damaged_archive_copy_keeps_that_file(self):
+        with mock.patch.object(C, "device_of", self.other_dev):
+            plan = self.reclaim()
+            reel = self.film / "Trip Reel.mp4"
+            reel.write_bytes(b"x" * reel.stat().st_size)                      # same size, other bytes
+            r = self.apply(plan)
+        self.assertEqual(r["status"], "applied, some files kept")
+        self.assertEqual([x.split(":")[0] for x in r["refused"]], ["exports/final/Trip Reel.mp4"])
+        self.assertTrue((self.prod / "exports/final/Trip Reel.mp4").is_file())
+        self.assertFalse((self.prod / "exports/final/Trip trailer.mp4").exists())
+        with self.assertRaisesRegex(L.Refused, "not verified|integrity"):
+            L.transition(self.prod, "archived", "test agent", self.pol)
 
 
 class AdobeDerived(Base):

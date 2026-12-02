@@ -15,6 +15,8 @@ walk) and session.py (leases). See references/cleanup.md.
   cleanup.py archive-products --project ROOT (--to DIR | --vault) [--collection C] [--film F] [--extra REL] [--apply]
   cleanup.py migration-proposal (--envelope DIR | --archive VAULT_RELATIVE)      read-only report
   cleanup.py record-copy     --project ROOT --path REL --copy /other/volume/file   second-independent-copy evidence
+  cleanup.py reclaim         --project ROOT [--products-archive REL | --products-folder DIR]   (Local cleanup only)
+                             plan: remove local files the verified final-products archive covers; then apply
   cleanup.py verify          --project ROOT --plan ID
   cleanup.py recover         --project ROOT --plan ID [--path REL ...]
   cleanup.py checkpoint      --project ROOT --plan ID                copies the .prproj before Premiere consolidation
@@ -89,7 +91,10 @@ CATEGORIES = {
     "project-dependency": "Project-specific working media and build plans (final-products and playback profiles)",
     "delivery-working": "Thumbnail and cover options and their editable sources (final-products profile)",
     "preserved-original": "Originals with a verified copy elsewhere (vault envelope or second independent copy)",
+    "archived-identical": "Byte-identical to the verified final-products archive (reclaim)",
+    "left-out": "Left out of the archive by the applied final-products closeout (reclaim)",
 }
+RECLAIM_KINDS = {"archived": "archived-identical", "preserved": "preserved-original", "left-out-by-closeout": "left-out"}
 VERSION_CATS = {"superseded-export", "superseded-build", "experiment", "graphics-render", "audio-intermediate",
                 "superseded-composition", "superseded-render"}
 PROFILE_CATS = {
@@ -1323,26 +1328,9 @@ def make_plan(project, operation, version=None, keep=(), film=None, profile=DEFA
                                                      if c["category"] == "preserved-original"} - {None})},
                           "editable_count": len(editable), "editable_bytes": sum(c["size"] for c in editable)}
     links_out = [l for l in ctx.links if not l["inside"]]
-    plan_id = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:6]
-    try:
-        recovery = V.default_trash(root)
-    except OSError:
-        recovery = None
-    recovery = str(recovery / BUCKET.format(plan_id=plan_id)) if recovery else str(root / QUARANTINE_DIR / plan_id)
-    linked = [c for c in candidates if c["nlink"] > 1]
-    estimate = {"logical_bytes": sum(c["size"] for c in candidates),
-                "allocated_bytes": sum(c["allocated"] for c in candidates),
-                "hard_linked_count": len(linked), "hard_linked_bytes": sum(c["size"] for c in linked),
-                "recoverable_estimate_bytes": sum(c["allocated"] for c in candidates if c["nlink"] == 1),
-                "trash_note": "Files are moved to the Trash or a quarantine folder on the same volume: no space is "
-                              "freed until the director empties it. Hard-linked files free nothing while another "
-                              "link remains.",
-                "apfs_caveat": V.APFS_CAVEAT}
-    by_cat = {}
-    for c in candidates:
-        b = by_cat.setdefault(c["category"], {"count": 0, "bytes": 0, "label": CATEGORIES[c["category"]]})
-        b["count"] += 1
-        b["bytes"] += c["size"]
+    plan_id = new_plan_id()
+    recovery = recovery_location(root, plan_id)
+    estimate, by_cat = estimate_of(candidates)
     plan = {"schema": SCHEMA, "kind": PLAN_KIND, "plan_id": plan_id, "created_at": now(), "created_ns": started_ns,
             "operation": operation, "profile": profile, "project": str(root), "production": root.name,
             "film_key": fkey, "film": film, "by": by,
@@ -1365,6 +1353,171 @@ def make_plan(project, operation, version=None, keep=(), film=None, profile=DEFA
             "delivery_package": ctx.has_delivery,
             "photos_evidence": photos_annotation(root, classes, {r: i["size"] for r, i in ctx.files.items()}),
             "note": "Proposal only. Nothing was moved. Apply needs the director's approval and the token."}
+    return store_plan(root, plan)
+
+
+def products_ref(ldoc, products_archive=None, products_folder=None):
+    """The final-products archive a reclaim works against: the lifecycle record's, or the one named (which must
+    agree with the record when it has one)."""
+    given = {"products_archive": products_archive or None,
+             "products_folder": str(Path(products_folder).expanduser().resolve()) if products_folder else None}
+    recorded = {k: ldoc.get(k) for k in given}
+    if products_archive and products_folder:
+        raise Refused("name one final-products archive: --products-archive or --products-folder")
+    if any(given.values()):
+        if any(recorded.values()) and recorded != given:
+            raise Refused(f"the lifecycle record names another final-products archive ({recorded}); use that one")
+        return {"archive_kind": "final-products", **given}
+    if not any(recorded.values()):
+        raise Refused("no final-products archive recorded: pass --products-archive REL or --products-folder DIR")
+    return {"archive_kind": "final-products", **recorded}
+
+
+def make_reclaim_plan(project, products_archive=None, products_folder=None, by=None, pol=None, vault_config=None,
+                      inspector=None):
+    """Plan the removal of every local file the final-products archive covers (lifecycle Local cleanup only):
+    byte-identical to the verified archive, originals whose preservation is verified (vault envelope or recorded
+    second independent copy; never Apple Photos alone), and what the applied final-products closeout left out of
+    the archive. Exception-kept files, the lifecycle state and the cleanup records stay. Writes only the plan."""
+    pol = pol if pol is not None else S.load_policy()
+    started_ns = time.time_ns()
+    root = production_root(project, pol)
+    try:
+        L.gate(root, L.CLEANUP_STATES, "cleanup reclaim", pol)
+    except L.Refused as e:
+        raise Refused(str(e))
+    ldoc = lifecycle_doc(root)
+    products = products_ref(ldoc, products_archive, products_folder)
+    rep = L.verify_final_products(root, dict(ldoc, **products), pol, vault_config, inspector)   # archive re-hashed
+    files, links = scan_files(root)
+    candidates = []
+    for rel, f in sorted(rep["files"].items()):
+        info = files.get(rel)
+        if info is None:
+            continue
+        cat = RECLAIM_KINDS[f["kind"]]
+        reason = {"archived": f"identical to {f.get('archive_path')} in the final-products archive",
+                  "preserved": f"original preserved elsewhere, verified ({(f.get('evidence') or {}).get('evidence')})",
+                  "left-out-by-closeout": f"left out of the archive by closeout {f.get('plan_id')}"}[f["kind"]]
+        candidates.append({**info, "category": cat, "reason": reason, "version": None,
+                           "sha256": f.get("sha256") or V.sha256(root / rel), "reclaim_kind": f["kind"],
+                           "archive_path": f.get("archive_path"), "preserved_by": f.get("evidence")})
+    plan_id = new_plan_id()
+    estimate, by_cat = estimate_of(candidates)
+    plan = {"schema": SCHEMA, "kind": PLAN_KIND, "plan_id": plan_id, "created_at": now(), "created_ns": started_ns,
+            "operation": "reclaim", "profile": None, "project": str(root), "production": root.name,
+            "film_key": "*", "film": None, "by": by, "approved_version": None, "approved_versions": [], "keep": [],
+            "lifecycle_state": ldoc.get("state"), "lifecycle_recorded": not ldoc.get("unrecorded"),
+            "versions_recorded": False, "requires_second_confirmation": False, "final_products": None,
+            "products": {**products, "manifest_sha256": rep["manifest_sha256"], "folder": rep["folder"],
+                         "archived_files": rep["archived_files"], "closeout_plan": rep["closeout_plan"]},
+            "candidates": sorted(candidates, key=move_order), "by_category": by_cat, "also_scan": [],
+            "protected": {}, "unknown": [{"path": u, "reason": "not covered"} for u in rep["unique_local"][:200]],
+            "unknown_count": len(rep["unique_local"]),
+            "symlinks": {"count": len(links), "pointing_outside": sum(1 for l in links if not l["inside"]),
+                         "note": "symlinks are never followed, never proposed, and their targets never touched"},
+            "premiere_actions": [], "after_consolidation": {"files": 0, "bytes": 0}, "retained_sequences": {},
+            "offline_before": [], "retained_deliverables": [], "contributions": [],
+            "vault": {"configured": None, "used": False, "status": "final-products archive (see products)"},
+            "estimate": estimate, "recovery_location": recovery_location(root, plan_id),
+            "tracked": {"files": {}, "other_projects": {}}, "blockers": list(rep["problems"]), "uncertainties": [],
+            "delivery_package": None, "photos_evidence": None,
+            "note": "Proposal only. Nothing was moved. Apply needs the director's approval and the token."}
+    return store_plan(root, plan)
+
+
+def reclaim_summary(plan):
+    e, pr = plan["estimate"], plan["products"]
+    where = pr.get("products_archive") and f"vault: {pr['products_archive']}" or pr.get("products_folder")
+    lines = [f"# Reclaim: {plan['production']}", "",
+             f"Plan `{plan['plan_id']}`, made {plan['created_at']}. Final-products archive {where}, re-verified now "
+             f"({pr['archived_files']} files). Lifecycle: {plan['lifecycle_state']}.", "",
+             "Every local file the archive covers is moved to the Trash (recoverable): after it the production folder "
+             "holds only its lifecycle state and the cleanup records, and `lifecycle.py set archived` can follow. "
+             "Each archived copy is re-hashed again right before its local file moves; a damaged copy keeps that file.",
+             "", "## Proposed for removal", ""]
+    if plan["by_category"]:
+        lines += ["| Category | Files | Size |", "|---|---:|---:|"]
+        for cat, b in sorted(plan["by_category"].items(), key=lambda kv: -kv[1]["bytes"]):
+            lines.append(f"| {b['label']} | {b['count']} | {gb(b['bytes'])} |")
+        lines.append("")
+    lines += [f"Logical size {gb(e['logical_bytes'])}; recoverable estimate {gb(e['recoverable_estimate_bytes'])}. "
+              + e["trash_note"], "", f"_{e['apfs_caveat']}_", ""]
+    if plan["unknown_count"]:
+        lines += [f"{plan['unknown_count']} local files are not covered and stay:", ""]
+        lines += [f"- `{u['path']}`" for u in plan["unknown"][:10]] + [""]
+    if plan["blockers"]:
+        lines += ["## Blockers (apply is refused)", ""] + [f"- {b}" for b in plan["blockers"]] + [""]
+    lines += ["## Next", "", f"Recovery location: `{plan['recovery_location']}`.", "",
+              f"Approve: `cleanup.py apply --project \"{plan['project']}\" --plan {plan['plan_id']} --confirm "
+              f"{plan['token']}`. To cancel, do nothing.", ""]
+    return "\n".join(lines)
+
+
+def reclaim_pending(root, plan, pol, js, is_excluded, vault_config=None, inspector=None):
+    """Fresh reclaim checks at apply: the archive manifest unchanged, every pending file still covered the same
+    way (originals' preservation re-verified now), unchanged since the plan. Returns (pending, item checks): each
+    archived file's archive copy is re-hashed right before the local file moves."""
+    ldoc = lifecycle_doc(root)
+    products = {k: plan["products"].get(k) for k in ("archive_kind", "products_archive", "products_folder")}
+    rep = L.verify_final_products(root, dict(ldoc, **products), pol, vault_config, inspector, rehash_archive=False)
+    if rep["folder"] is None or rep["manifest_sha256"] != plan["products"]["manifest_sha256"]:
+        raise Refused("the final-products archive changed or is unreadable since the plan; nothing moved:\n  "
+                      + "\n  ".join(rep["problems"][:5]))
+    check = None
+    if products.get("products_archive"):
+        _, vault = L.vault_root(vault_config, inspector)
+        check = vault.connected
+    folder = Path(rep["folder"])
+    pending, changed, item_check = [], [], {}
+    for c in plan["candidates"]:
+        if is_excluded(c["path"]) or c["path"] in js["moved"] or not os.path.lexists(root / c["path"]):
+            continue
+        f = rep["files"].get(c["path"])
+        if not f or f["kind"] != c["reclaim_kind"]:
+            changed.append(f"{c['path']}: no longer covered as {c['reclaim_kind']}")
+            continue
+        if has_symlink_component(root, c["path"]):
+            changed.append(f"{c['path']}: its path now goes through a symlink")
+            continue
+        st = os.lstat(root / c["path"])
+        if not stat.S_ISREG(st.st_mode) or [st.st_size, st.st_mtime_ns, st.st_ino, st.st_dev] != [c["size"], c["mtime_ns"], c["inode"], c["device"]]:
+            changed.append(f"{c['path']}: changed since the plan")
+            continue
+        pending.append(c)
+        if c["reclaim_kind"] == "archived":
+            def verify_copy(c=c):
+                try:
+                    if check:
+                        check()
+                    copy = V.safe_under(folder, c["archive_path"])
+                    if copy.is_symlink() or not copy.is_file() or copy.stat().st_size != c["size"] \
+                            or V.sha256(copy) != c["sha256"]:
+                        return f"the archived copy {c['archive_path']} no longer matches (re-hashed now)"
+                except (V.VaultError, OSError) as e:
+                    return f"the archived copy cannot be verified ({e})"
+                return None
+            item_check[c["path"]] = verify_copy
+    if changed:
+        raise Refused("the production changed since the plan; make a new plan. Nothing moved:\n  " + "\n  ".join(changed[:10]))
+    return pending, item_check
+
+
+def new_plan_id():
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:6]
+
+
+def recovery_location(root, plan_id):
+    try:
+        trash = V.default_trash(root)
+    except OSError:
+        trash = None
+    return str(trash / BUCKET.format(plan_id=plan_id)) if trash else str(root / QUARANTINE_DIR / plan_id)
+
+
+def store_plan(root, plan):
+    """The per-plan key, the HMAC token, plan.json and summary.md: the only things planning writes."""
+    plan_id = plan["plan_id"]
     key = os.urandom(32)
     kd = keys_dir()
     kd.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1377,6 +1530,24 @@ def make_plan(project, operation, version=None, keep=(), film=None, profile=DEFA
     V.write_json(d / "plan.json", plan, exclusive=True)
     (d / "summary.md").write_text(summary_md(plan))
     return plan, d
+
+
+def estimate_of(candidates):
+    linked = [c for c in candidates if c["nlink"] > 1]
+    estimate = {"logical_bytes": sum(c["size"] for c in candidates),
+                "allocated_bytes": sum(c["allocated"] for c in candidates),
+                "hard_linked_count": len(linked), "hard_linked_bytes": sum(c["size"] for c in linked),
+                "recoverable_estimate_bytes": sum(c["allocated"] for c in candidates if c["nlink"] == 1),
+                "trash_note": "Files are moved to the Trash or a quarantine folder on the same volume: no space is "
+                              "freed until the director empties it. Hard-linked files free nothing while another "
+                              "link remains.",
+                "apfs_caveat": V.APFS_CAVEAT}
+    by_cat = {}
+    for c in candidates:
+        b = by_cat.setdefault(c["category"], {"count": 0, "bytes": 0, "label": CATEGORIES[c["category"]]})
+        b["count"] += 1
+        b["bytes"] += c["size"]
+    return estimate, by_cat
 
 
 def photos_annotation(root, classes, sizes):
@@ -1412,6 +1583,8 @@ def gb(n):
 
 
 def summary_md(plan):
+    if plan["operation"] == "reclaim":
+        return reclaim_summary(plan)
     op = "Version cleanup" if plan["operation"] == "approve-version" else f"Closeout ({plan['profile']} profile)"
     e = plan["estimate"]
     lines = [f"# {op}: {plan['production']}", "",
@@ -1684,7 +1857,7 @@ def apply_plan(project, plan_id, confirm, exclude=(), quarantine=None, remove_ed
         raise Refused(f"this {plan['profile']} plan removes the editable project material ({ENDS_EDITING}): apply needs "
                       "the second, separate confirmation --remove-editable-project. Nothing moved")
     allowed = ("active", "editing", "review", "approved") if plan["operation"] == "approve-version" else \
-        ("approved", "local-cleanup")
+        L.CLEANUP_STATES if plan["operation"] == "reclaim" else ("approved", "local-cleanup")
     try:
         L.gate(root, allowed, f"cleanup {plan['operation']} apply", pol)
     except L.Refused as e:
@@ -1709,71 +1882,75 @@ def apply_plan(project, plan_id, confirm, exclude=(), quarantine=None, remove_ed
         raise Refused("--exclude names nothing the plan would move (check the spelling); nothing moved:\n  "
                       + "\n  ".join(unmatched))
 
-    # 1. the projects, build plans and delivery package are as the plan saw them
-    ldoc = lifecycle_doc(root)
-    approved = {version_num(v) for v in plan["approved_versions"]}
-    keeps = {version_num(v) for v in plan["keep"]}
-    # the vault archive the plan relied on is still verified (every file re-hashed now), before anything else
-    now_v, vdoc = ({"used": False}, None)
-    if plan["vault"].get("used"):
-        now_v, vdoc = vault_check(ldoc, vault_config, inspector)
-        if not now_v.get("used") or now_v.get("manifest_sha256") != plan["vault"].get("manifest_sha256"):
-            raise Refused(f"the vault archive {plan['vault'].get('archive')} no longer verifies as it did when the plan "
-                          f"was made ({now_v['status']}); nothing moved")
-    ctx = Context(root, pol, plan["operation"], plan["profile"], approved, keeps, plan.get("film"), ldoc,
-                  load_versions(root), list(plan.get("also_scan") or []) + list(also_scan),
-                  preservation=preservation_for(root, plan["profile"], dict(now_v, archive=plan["vault"].get("archive")),
-                                                vdoc))
-    now_state = tracked_state(ctx)
-    planned = {c["path"] for c in plan["candidates"]}
-    stale = []
-    for rel, sig in now_state["files"].items():
-        if plan["tracked"]["files"].get(rel) != sig:
-            stale.append(f"{rel} is new or changed since the plan")
-    for rel in plan["tracked"]["files"]:
-        if rel not in now_state["files"] and rel not in planned:     # a planned file moved by an earlier run is fine
-            stale.append(f"{rel} is gone since the plan")
-    for path, sig in now_state["other_projects"].items():
-        if sig[1] > plan["created_ns"] or plan["tracked"]["other_projects"].get(path) != sig:
-            stale.append(f"{path} (another production) is new or changed since the plan")
-    for rel, sig in now_state["files"].items():
-        if sig[1] > plan["created_ns"] and f"{rel} is new or changed since the plan" not in stale:
-            stale.append(f"{rel} was saved after the plan")
-    if stale:
-        raise Refused("the plan is stale; the project was opened or changed after it was made. Make a new plan. "
-                      "Nothing moved:\n  " + "\n  ".join(stale[:10]))
-    if ctx.blockers:
-        raise Refused("refused at apply time:\n  " + "\n  ".join(ctx.blockers))
-    # 2. a fresh classification still finds every pending candidate redundant (references read again now)
-    fresh = ctx.classify_all()
-    pending, changed = [], []
-    for c in plan["candidates"]:
-        if is_excluded(c["path"]) or c["path"] in js["moved"]:
-            continue
-        p = root / c["path"]
-        if not os.path.lexists(p):
-            continue                                  # handled below (already parked, or gone)
-        f = fresh.get(c["path"])
-        if not f or f["class"] != REDUNDANT:
-            changed.append(f"{c['path']}: now {f['class'] if f else 'not a regular file'}"
-                           + (f" ({f['reason']})" if f else ""))
-            continue
-        if has_symlink_component(root, c["path"]) or not os.path.realpath(p).startswith(ctx.real_root + os.sep):
-            changed.append(f"{c['path']}: its path now goes through a symlink or leaves the production")
-            continue
-        st = os.lstat(p)
-        sig = [st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_dev]
-        half = Path(js["bucket"]) / c["path"] if js["bucket"] else None
-        if half is not None and os.path.lexists(half) and \
-                (os.lstat(half).st_ino, os.lstat(half).st_dev) == (st.st_ino, st.st_dev):
-            sig[2] = c["ctime_ns"]          # interrupted between link and unlink: the new link changed only ctime
-        if not stat.S_ISREG(st.st_mode) or sig != signature(c):
-            changed.append(f"{c['path']}: changed since the plan")
-            continue
-        pending.append(c)
-    if changed:
-        raise Refused("the production changed since the plan; make a new plan. Nothing moved:\n  " + "\n  ".join(changed[:10]))
-    # 3. (the vault archive was re-verified above, and preserved originals re-checked by the fresh classification)
+    item_check = {}
+    if plan["operation"] == "reclaim":
+        pending, item_check = reclaim_pending(root, plan, pol, js, is_excluded, vault_config, inspector)
+    else:
+        # 1. the projects, build plans and delivery package are as the plan saw them
+        ldoc = lifecycle_doc(root)
+        approved = {version_num(v) for v in plan["approved_versions"]}
+        keeps = {version_num(v) for v in plan["keep"]}
+        # the vault archive the plan relied on is still verified (every file re-hashed now), before anything else
+        now_v, vdoc = ({"used": False}, None)
+        if plan["vault"].get("used"):
+            now_v, vdoc = vault_check(ldoc, vault_config, inspector)
+            if not now_v.get("used") or now_v.get("manifest_sha256") != plan["vault"].get("manifest_sha256"):
+                raise Refused(f"the vault archive {plan['vault'].get('archive')} no longer verifies as it did when the plan "
+                              f"was made ({now_v['status']}); nothing moved")
+        ctx = Context(root, pol, plan["operation"], plan["profile"], approved, keeps, plan.get("film"), ldoc,
+                      load_versions(root), list(plan.get("also_scan") or []) + list(also_scan),
+                      preservation=preservation_for(root, plan["profile"], dict(now_v, archive=plan["vault"].get("archive")),
+                                                    vdoc))
+        now_state = tracked_state(ctx)
+        planned = {c["path"] for c in plan["candidates"]}
+        stale = []
+        for rel, sig in now_state["files"].items():
+            if plan["tracked"]["files"].get(rel) != sig:
+                stale.append(f"{rel} is new or changed since the plan")
+        for rel in plan["tracked"]["files"]:
+            if rel not in now_state["files"] and rel not in planned:     # a planned file moved by an earlier run is fine
+                stale.append(f"{rel} is gone since the plan")
+        for path, sig in now_state["other_projects"].items():
+            if sig[1] > plan["created_ns"] or plan["tracked"]["other_projects"].get(path) != sig:
+                stale.append(f"{path} (another production) is new or changed since the plan")
+        for rel, sig in now_state["files"].items():
+            if sig[1] > plan["created_ns"] and f"{rel} is new or changed since the plan" not in stale:
+                stale.append(f"{rel} was saved after the plan")
+        if stale:
+            raise Refused("the plan is stale; the project was opened or changed after it was made. Make a new plan. "
+                          "Nothing moved:\n  " + "\n  ".join(stale[:10]))
+        if ctx.blockers:
+            raise Refused("refused at apply time:\n  " + "\n  ".join(ctx.blockers))
+        # 2. a fresh classification still finds every pending candidate redundant (references read again now)
+        fresh = ctx.classify_all()
+        pending, changed = [], []
+        for c in plan["candidates"]:
+            if is_excluded(c["path"]) or c["path"] in js["moved"]:
+                continue
+            p = root / c["path"]
+            if not os.path.lexists(p):
+                continue                                  # handled below (already parked, or gone)
+            f = fresh.get(c["path"])
+            if not f or f["class"] != REDUNDANT:
+                changed.append(f"{c['path']}: now {f['class'] if f else 'not a regular file'}"
+                               + (f" ({f['reason']})" if f else ""))
+                continue
+            if has_symlink_component(root, c["path"]) or not os.path.realpath(p).startswith(ctx.real_root + os.sep):
+                changed.append(f"{c['path']}: its path now goes through a symlink or leaves the production")
+                continue
+            st = os.lstat(p)
+            sig = [st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_dev]
+            half = Path(js["bucket"]) / c["path"] if js["bucket"] else None
+            if half is not None and os.path.lexists(half) and \
+                    (os.lstat(half).st_ino, os.lstat(half).st_dev) == (st.st_ino, st.st_dev):
+                sig[2] = c["ctime_ns"]          # interrupted between link and unlink: the new link changed only ctime
+            if not stat.S_ISREG(st.st_mode) or sig != signature(c):
+                changed.append(f"{c['path']}: changed since the plan")
+                continue
+            pending.append(c)
+        if changed:
+            raise Refused("the production changed since the plan; make a new plan. Nothing moved:\n  " + "\n  ".join(changed[:10]))
+        # 3. (the vault archive was re-verified above, and preserved originals re-checked by the fresh classification)
     # 4. nothing pending is open
     busy = S.open_paths([root / c["path"] for c in pending]) if pending else set()
     warnings = []
@@ -1789,7 +1966,7 @@ def apply_plan(project, plan_id, confirm, exclude=(), quarantine=None, remove_ed
     if held:
         raise Refused("; ".join(held) + ": nothing of the project is moved")
     released = []
-    if plan["operation"] == "closeout":
+    if plan["operation"] in ("closeout", "reclaim"):
         import session
         try:
             released = session.release_before_cleanup(root)
@@ -1804,7 +1981,8 @@ def apply_plan(project, plan_id, confirm, exclude=(), quarantine=None, remove_ed
                            "excluded": sorted(excluded), "released": released, "pid": os.getpid(),
                            "remove_editable_project": bool(remove_editable_project)})
     contributed = copy_contributions(root, plan, journal) if plan["contributions"] else 0
-    counts = {"moved": 0, "already_done": 0, "missing": 0, "excluded": 0}
+    counts = {"moved": 0, "already_done": 0, "missing": 0, "excluded": 0, "refused_items": 0}
+    refused = []
     moved_bytes = 0
     stopped = None
     for c in plan["candidates"]:
@@ -1842,6 +2020,13 @@ def apply_plan(project, plan_id, confirm, exclude=(), quarantine=None, remove_ed
                     or V.sha256(src) != c["sha256"] or os.lstat(src).st_mtime_ns != before.st_mtime_ns:
                 stopped = f"{rel} changed right before it was moved"
                 break
+            if rel in item_check:
+                why = item_check[rel]()
+                if why:                      # that file stays; the others go on
+                    append_jsonl(journal, {"event": "refused", "path": rel, "reason": why})
+                    counts["refused_items"] += 1
+                    refused.append(f"{rel}: {why}")
+                    continue
             append_jsonl(journal, {"event": "moving", "path": rel, "parked": str(dst)})
             try:
                 park(src, dst, dev)
@@ -1865,7 +2050,8 @@ def apply_plan(project, plan_id, confirm, exclude=(), quarantine=None, remove_ed
         record_versions(root, plan)
     append_jsonl(journal, {"event": "completed", "free_bytes": free_after, **counts})
     first = next(e for e in read_jsonl(journal) if e.get("event") == "apply-started")
-    return {"status": "applied", "plan_id": plan_id, **counts, "contributions_copied": contributed,
+    return {"status": "applied" if not refused else "applied, some files kept", "plan_id": plan_id, **counts,
+            "refused": refused, "contributions_copied": contributed,
             "bucket": str(bucket), "logical_bytes_moved": moved_bytes,
             "estimate": plan["estimate"], "measured_free_change_bytes": free_after - first["free_bytes"],
             "warnings": warnings, "released_leases": released,
@@ -1919,6 +2105,21 @@ def verify_plan(project, plan_id, pol=None, vault_config=None, inspector=None):
         v = vault_state(lifecycle_doc(root), vault_config, inspector)
         if not v.get("used"):
             problems.append(f"vault archive: {v['status']}")
+    remaining = None
+    if plan["operation"] == "reclaim":
+        pr = plan["products"]
+        try:
+            if pr.get("products_archive"):
+                vroot, vault = L.vault_root(vault_config, inspector)
+                V.verify_products(V.safe_under(vroot, pr["products_archive"]), check=vault.connected)
+            else:
+                V.verify_products(Path(pr["products_folder"]))
+        except (V.VaultError, L.Refused, OSError) as e:
+            problems.append(f"final-products archive: {e}")
+        left, _ = L.remaining_local(root, lifecycle_doc(root))
+        remaining = len(left)
+        if not left:
+            notes.append("only the lifecycle state and cleanup records remain: `lifecycle.py set archived` can follow")
     recovery = []
     in_bucket = 0
     for rel, e in sorted(js["moved"].items()):
@@ -1939,7 +2140,7 @@ def verify_plan(project, plan_id, pol=None, vault_config=None, inspector=None):
             start = None
     return {"ok": not problems, "plan_id": plan_id, "problems": problems, "notes": sorted(set(notes)),
             "deliverables_checked": len(plan["retained_deliverables"]), "projects_checked": projects_checked,
-            "moved": len(js["moved"]), "recovery_manifest": str(d / "recovery.json"),
+            "moved": len(js["moved"]), "recovery_manifest": str(d / "recovery.json"), "remaining_local": remaining,
             "estimated_recoverable_bytes": plan["estimate"]["recoverable_estimate_bytes"],
             "logical_bytes_in_trash": in_bucket, "measured_free_change_bytes": measured,
             "note": "space is freed only when the Trash or quarantine is emptied; the measured change is statvfs "
@@ -2321,6 +2522,13 @@ def main(argv=None):
             c.add_argument("--vault-config")
         if name == "recover":
             c.add_argument("--path", action="append", default=[])
+    c = sub.add_parser("reclaim", help="plan the removal of local files the final-products archive covers")
+    c.add_argument("--project", required=True)
+    c.add_argument("--products-archive", help="vault-relative final-products archive")
+    c.add_argument("--products-folder", help="local final-products folder")
+    c.add_argument("--by")
+    c.add_argument("--vault-config")
+    c.add_argument("--json", action="store_true")
     c = sub.add_parser("archive-products", help="the final-products archive: <Collection>/<Film>/ + .provenance/")
     c.add_argument("--project", required=True)
     c.add_argument("--to", help="a local folder the director names (works without a vault)")
@@ -2343,6 +2551,15 @@ def main(argv=None):
     c.add_argument("--by")
     a = ap.parse_args(argv)
     try:
+        if a.cmd == "reclaim":
+            plan, d = make_reclaim_plan(a.project, a.products_archive, a.products_folder, by=a.by,
+                                        vault_config=a.vault_config)
+            if a.json:
+                print(json.dumps({"plan_id": plan["plan_id"], "token": plan["token"], "plan": str(d / "plan.json"),
+                                  "summary": str(d / "summary.md"), "blockers": plan["blockers"]}, indent=1))
+            else:
+                print((d / "summary.md").read_text())
+            return 2 if plan["blockers"] else 0
         if a.cmd in ("archive-products", "migration-proposal", "record-copy"):
             if a.cmd == "archive-products":
                 r = archive_products(a.project, to=a.to, vault=a.vault, collection=a.collection, film=a.film,

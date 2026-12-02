@@ -64,6 +64,10 @@ Film Vault (`vault.py`'s UUID and marker check):
    `--remove-editable-project` recorded in its journal when the plan removed editable material. Unknown files,
    links and unpreserved originals are never covered by the plan: exception or keep them Approved.
 
+The removal itself is `cleanup.py reclaim` (plan, token, apply, verify, recover; `references/cleanup.md`), which
+leaves only the state file and the cleanup records; those records are kept (like an exception) when Archived is
+recorded, so `cleanup.py recover` still works until the Trash is emptied.
+
 The record says which kind was used (`archive_kind`: `envelope` or `final-products`, plus `products_archive` or
 `products_folder`), and is kept in the archive's `.provenance/lifecycle.json` (outside the products, so the archive
 still verifies) instead of beside an envelope. A recorded envelope (`archive`) stays recorded and is still what

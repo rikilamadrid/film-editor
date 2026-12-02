@@ -718,7 +718,7 @@ def verify_vault_copy(prod, doc, vroot, archive=None, hasher=None, vault=None):
     return rep
 
 
-def verify_final_products(prod, doc, pol=None, vault_config=None, inspector=None, hasher=None):
+def verify_final_products(prod, doc, pol=None, vault_config=None, inspector=None, hasher=None, rehash_archive=True):
     """The guard for leaving Approved with a final-products archive (the default policy) instead of a full
     envelope. The archive's .provenance/manifest.json is re-verified (every listed file re-hashed; on the vault
     through its identity checks, or in the named local folder). Then every local file must be: identical to an
@@ -727,7 +727,9 @@ def verify_final_products(prod, doc, pol=None, vault_config=None, inspector=None
     cleanup exception; or material the applied final-products closeout intentionally left out of the archive
     (records, notes, the editable project's remains) — which needs that closeout applied, with
     --remove-editable-project recorded when it removed editable material. Unknown files and unpreserved originals
-    are never satisfied by the plan."""
+    are never satisfied by the plan. rep["files"] says, per local file, why it is satisfied (cleanup.py reclaim
+    removes exactly those). rehash_archive=False reads the manifest without re-hashing the archive (reclaim apply
+    re-hashes each archived copy right before its local file moves)."""
     import cleanup as C
     hasher = hasher or V.sha256
     prod = Path(prod)
@@ -735,7 +737,7 @@ def verify_final_products(prod, doc, pol=None, vault_config=None, inspector=None
     rep = {"archive_kind": "final-products", "products_archive": doc.get("products_archive"),
            "products_folder": doc.get("products_folder"), "problems": problems, "manifest_sha256": None,
            "archived_files": 0, "local_files": 0, "local_matched": 0, "local_preserved": 0, "local_by_plan": 0,
-           "closeout_plan": None, "unique_local": []}
+           "closeout_plan": None, "unique_local": [], "files": {}, "folder": None}
 
     def done():
         rep["ok"] = not problems
@@ -754,18 +756,28 @@ def verify_final_products(prod, doc, pol=None, vault_config=None, inspector=None
         else:
             problems.append("no final-products archive recorded: pass --products-archive REL or --products-folder DIR")
             return done()
-        result = V.verify_products(folder, check=check)
-        manifest = V.read_json(folder / V.PRODUCTS_SIDECAR / "manifest.json")
+        mpath = folder / V.PRODUCTS_SIDECAR / "manifest.json"
+        if rehash_archive:
+            result = V.verify_products(folder, check=check)
+        else:
+            if mpath.is_symlink() or not mpath.is_file():
+                raise V.VaultError(f"no final-products manifest in {folder}")
+            V._products_entries(V.read_json(mpath))
+            result = {"manifest_sha256": V.sha256(mpath), "file_count": len(V.read_json(mpath)["entries"])}
+        manifest = V.read_json(mpath)
+        if manifest.get("status") != "verified":
+            raise V.VaultError("the final-products archive is not marked verified")
     except (V.VaultError, OSError, ValueError, KeyError) as e:
         problems.append(f"final-products archive not verified: {e}")
         return done()
+    rep["folder"] = str(folder)
     rep["manifest_sha256"], rep["archived_files"] = result["manifest_sha256"], result["file_count"]
     if manifest.get("production") != doc.get("production") and manifest.get("production") != prod.name:
         problems.append(f"the final-products archive belongs to {manifest.get('production')!r}, not {doc.get('production')!r}")
         return done()
     if not prod.is_dir():
         return done()                         # archived from the record: nothing local is left to check
-    by_content = {(e["size"], e["sha256"]) for e in manifest["entries"]}
+    by_content = {(e["size"], e["sha256"]): e["path"] for e in manifest["entries"]}
     sizes = {e["size"] for e in manifest["entries"]}
     keep = [k.rstrip("/") for k in ((doc.get("cleanup_exception") or {}).get("keep") or [])]
     closeout = C.applied_final_products_plan(prod)
@@ -793,14 +805,17 @@ def verify_final_products(prod, doc, pol=None, vault_config=None, inspector=None
             rep["unique_local"].append(f"{rel} (a link: not archived)")
             continue
         st = fp.stat()
-        if st.st_size in sizes and (st.st_size, hasher(fp)) in by_content:
+        h = hasher(fp) if st.st_size in sizes else None
+        if h is not None and (st.st_size, h) in by_content:
             rep["local_matched"] += 1
+            rep["files"][rel] = {"kind": "archived", "archive_path": by_content[(st.st_size, h)], "sha256": h}
             continue
         c = classes.get(rel)
         if c is None:
             rep["unique_local"].append(f"{rel} (unclassified)")
         elif c["category"] == "preserved-original":
             rep["local_preserved"] += 1
+            rep["files"][rel] = {"kind": "preserved", "evidence": ctx.preservation.found.get(rel)}
         elif c["class"] == C.ORIGINAL:
             why = " (Apple Photos evidence alone is not enough)" if rel in photos else ""
             rep["unique_local"].append(f"{rel} (original without verified preservation{why})")
@@ -813,6 +828,8 @@ def verify_final_products(prod, doc, pol=None, vault_config=None, inspector=None
     if needs_plan:
         if closeout:
             rep["local_by_plan"] = len(needs_plan)
+            for rel in needs_plan:
+                rep["files"][rel] = {"kind": "left-out-by-closeout", "plan_id": closeout["plan_id"]}
         else:
             problems.append(f"{len(needs_plan)} local files are intentionally not in the final-products archive "
                             f"({', '.join(needs_plan[:5])}{' ...' if len(needs_plan) > 5 else ''}), but no final-products "
@@ -837,8 +854,12 @@ def walk(root):
 
 
 def remaining_local(prod, doc):
-    """Local files other than the state file: (not covered by the cleanup exception, covered)."""
+    """Local files other than the state file: (not covered by the cleanup exception, covered). With a
+    final-products archive, cleanup.py's plans and journals (and its in-production quarantine) are kept records:
+    they are what `cleanup.py recover` needs until the Trash is emptied."""
     keep = [k.rstrip("/") for k in ((doc.get("cleanup_exception") or {}).get("keep") or [])]
+    if final_products_kind(doc):
+        keep += [".film-editor/cleanup", ".film-editor/quarantine"]
     left, kept = [], []
     if not Path(prod).is_dir():
         return left, kept

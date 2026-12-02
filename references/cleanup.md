@@ -17,6 +17,7 @@ archive stays with `vault.py reclaim-plan/reclaim-apply` (`references/lifecycle.
 | "keep the Premiere project, I may re-edit it" | `cleanup.py closeout --project <root> --profile final-cut` |
 | "keep everything editable, just clear caches" | `cleanup.py closeout --project <root> --profile full` |
 | "keep only what plays" (older wording, originals always kept) | `cleanup.py closeout --project <root> --profile playback` |
+| "archive it and free the space" (in Local cleanup, after the final-products archive) | `cleanup.py reclaim --project <root>` (the recorded archive, or `--products-archive REL` / `--products-folder DIR`), then apply, verify and `lifecycle.py set archived` |
 | "go ahead" (after reading the summary) | `cleanup.py apply --project <root> --plan ID --confirm TOKEN [--exclude PATH ...]` |
 | "yes, I won't re-edit it" (only after the summary said it ends re-editing) | add `--remove-editable-project` to that apply |
 | "I have another copy of the footage on drive X" | `cleanup.py record-copy --project <root> --path REL --copy /Volumes/X/...` |
@@ -138,6 +139,16 @@ unchanged. `cleanup.py migration-proposal --archive VAULT_RELATIVE` (or `--envel
 envelope's manifest and archived delivery package and prints how it would map to this layout, what it would collapse
 and what would stay behind (editable project, originals, history). It writes nothing and restructures nothing:
 adopting the layout means a new `archive-products` from the production or a restored copy, keeping the envelope.
+
+**Reclaim (free the space).** Once the production is in Local cleanup against a final-products archive
+(`references/lifecycle.md`), `cleanup.py reclaim` plans the removal of every local file that archive covers:
+files byte-identical to it, originals whose preservation is verified (vault envelope or recorded second independent
+copy, never Apple Photos alone), and what the applied final-products closeout left out. Exception-kept files, the
+lifecycle state and the cleanup records (needed by `recover`) stay. It is an ordinary plan: same key and token,
+summary, Trash or quarantine, journal, `verify` (which re-verifies the archive and reports what remains) and
+`recover`. At apply the archive's manifest must be unchanged, every file still covered the same way, and each
+archived copy is re-hashed right before its local file moves: a damaged copy keeps that file (journalled
+`refused`, status "applied, some files kept") while the rest go. Then `lifecycle.py set archived` passes.
 
 ## Apply safeguards (fail closed)
 
