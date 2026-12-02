@@ -4,7 +4,7 @@ description: SPLICE 87 (formerly Film Editor) — an autonomous creative studio 
 license: MIT
 compatibility: Designed for Claude Code and Codex on macOS. Premiere editing needs Adobe Premiere Pro with the prmcp premiere-connector MCP server and panel; analysis, music, audio and QA scripts need Python 3.11+ and ffmpeg/ffprobe; motion graphics and OCR use Swift on macOS.
 metadata:
-  version: "1.13.0"
+  version: "1.14.0"
   author: "Lamadrid Labs"
   repository: "https://github.com/rikilamadrid/splice87"
 ---
@@ -207,6 +207,7 @@ When a director asks for a curated screening, preserve its option count. Keep re
 - `references/reframing.md`: multi-person selfie and subject-aware 16:9 ↔ 9:16 reframing (`scripts/reframe.py`: hold, split, cut on beats, punch-in, letterbox; no subject out of frame longer than the limit, no pans) and the concert continuity advisory (`scripts/continuity.py`: reaction → performer → audience, long stretches without stage or crowd). Use it at stage 11 and when reviewing a concert cut.
 - `references/lifecycle.md`: the production lifecycle (Active → Editing → Review → Approved → Local cleanup → Archived), its guards, cleanup exceptions and protected productions (`scripts/lifecycle.py`). Use it when a cut is approved, when archiving or cleaning up a production, and when startup reports a finished production on local storage.
 - `references/cleanup.md`: version approval and production closeout (`scripts/cleanup.py`: space, approve-version, closeout with the final-cut / full / playback profiles, apply, verify, recover, checkpoint), what is protected and why, and the fail-closed checks. Use it whenever a version or final cut is approved or the director asks about space or cleanup.
+- `references/studio.md`: SPLICE 87 Studio (`scripts/studio.py build|open|registry`), the local visual catalogue of families, components, maps, sounds, technique cards, a film planner and planned work. Use it when asked "show me the studio" or "what looks can we use?", and to register a new capability.
 - `references/environments.md`: accounts and harnesses, project adapters, leases, handing off to another account or harness. Use it when session start is blocked, before a switch, and when setting up a new project.
 - `assets/templates/`: copy a template into `<project root>/editing/` the first time it's needed.
 

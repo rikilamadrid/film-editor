@@ -6,7 +6,7 @@ No dates. Things move up when they have been used in a real production, generali
 
 Everything in [Capabilities](capabilities.md): the 13-stage workflow, native Premiere editing through prmcp, footage and music analysis, motion graphics on macOS, sound mixing with the audio gate, platform versions and verified exports.
 
-SPLICE 87 Studio, the local visual catalogue (`scripts/studio.py`), is unreleased; see the changelog.
+SPLICE 87 Studio, the local visual catalogue (`scripts/studio.py`), is released in 1.14.0.
 
 ## Next: Adobe applications
 
@@ -17,6 +17,14 @@ Premiere stays the main production environment. Planned, not implemented:
   per application behind the same single-operator lease as Premiere.
 - **Cross-application workflows**: a graphic designed in Illustrator or animated in After Effects placed in the
   Premiere edit, with its editable source counted as a required dependency by `cleanup.py`.
+
+## Released in 1.14.0
+
+SPLICE 87 Studio. See [1.14.0](releases/1.14.0.md).
+
+## Released in 1.13.0
+
+Media intelligence (one Apple Photos subsystem, catalogue, triage, transcription) and final-products archiving. See [1.13.0](releases/1.13.0.md).
 
 ## Released in 1.12.0
 
