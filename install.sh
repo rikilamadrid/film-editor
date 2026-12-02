@@ -169,7 +169,10 @@ case "$ACTION" in
       echo "REFUSED   both $OLD_HOME and $NEW_HOME exist; compare and merge them by hand; nothing changed" >&2; RC=2
     else
       busy=""
-      if command -v lsof >/dev/null 2>&1; then busy=$(lsof +D "$OLD_HOME" 2>/dev/null | awk 'NR>1{print $1" (pid "$2")"}' | sort -u | tr '\n' ' '); fi
+      if ! command -v lsof >/dev/null 2>&1; then
+        echo "REFUSED   lsof is not available, so open files cannot be checked; nothing changed" >&2; RC=2; exit $RC
+      fi
+      if true; then busy=$(lsof +D "$OLD_HOME" 2>/dev/null | awk 'NR>1{print $1" (pid "$2")"}' | sort -u | tr '\n' ' '); fi
       if [ -n "$busy" ]; then
         echo "REFUSED   files in $OLD_HOME are open by: $busy- run again when they finish; nothing changed" >&2; RC=2
       elif [ -f "$OLD_HOME/premiere-lease.json" ]; then
@@ -177,6 +180,7 @@ case "$ACTION" in
       else
         run mv "$OLD_HOME" "$NEW_HOME"
         run ln -s .splice87 "$OLD_HOME"
+        [ "$DRY" = 1 ] && { echo "dry run: nothing changed"; exit $RC; }
         echo "migrated  $OLD_HOME -> $NEW_HOME ($OLD_HOME is now a link to it; recorded paths stay valid)"
       fi
     fi
@@ -187,7 +191,8 @@ case "$ACTION" in
     for_claude status_of "$NAME"
     status_of "$LEGACY_PRIMARY"
     for_claude status_of "$LEGACY"
-    if [ -L "$OLD_HOME" ]; then echo "data home $NEW_HOME ($OLD_HOME links to it)"; else echo "data home $DATA_HOME"; fi
+    if [ -L "$OLD_HOME" ] && [ "$(real "$OLD_HOME")" = "$(real "$NEW_HOME")" ]; then echo "data home $NEW_HOME ($OLD_HOME links to it)"
+    else echo "data home $DATA_HOME"; fi
     ;;
 esac
 exit $RC
