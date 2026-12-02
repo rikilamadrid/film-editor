@@ -140,7 +140,8 @@ def build_production(base):
     old_stem = blob(p / "audio" / "old_v02_stem.wav", size=2000)          # name says v02; v04's build plan uses it
     # build folders
     b2 = p / "editing" / "build_v02"
-    jwrite(b2 / "TRIP YT fine v02.plan.json", {"name": "TRIP YT fine v02", "shots": [{"path": str(a)}]})
+    jwrite(b2 / "TRIP YT fine v02.plan.json", {"name": "TRIP YT fine v02", "shots": [{"path": str(a)}],
+                                               "stills": ["still_01.png"]})
     for ext in (".xml", ".edl.md", ".native.json"):
         blob(b2 / f"TRIP YT fine v02{ext}", size=1500)
     blob(b2 / "still_01.png", size=3000)
@@ -400,12 +401,24 @@ class VersionCleanup(Base):
 
     def test_exclude_keeps_items_and_never_adds(self):
         plan = self.plan()
-        r = self.apply(plan, exclude=["editing/build_v02", "audio/stem_v03.wav", "01 - Footage/a.mov"])
+        with self.assertRaisesRegex(C.Refused, "names nothing.*\n.*01 - footage/a.mov"):
+            self.apply(plan, exclude=["editing/build_v02", "01 - Footage/a.mov"])
+        self.assertTrue((self.prod / "exports/Trip_YT_fine_v02_20261101.mp4").exists())       # nothing moved
+        r = self.apply(plan, exclude=["editing/build_v02", "audio/stem_v03.wav"])
         self.assertEqual(r["excluded"], 6)
         self.assertTrue((self.prod / "editing/build_v02/still_01.png").exists())
         self.assertTrue((self.prod / "audio/stem_v03.wav").exists())
         self.assertTrue((self.prod / "01 - Footage/a.mov").exists())
         self.assertFalse((self.prod / "exports/Trip_YT_fine_v02_20261101.mp4").exists())
+
+    def test_exclude_matches_like_references_case_and_unicode(self):
+        # review 1: APFS is case-insensitive; an exclude spelled differently still keeps the file
+        plan = self.plan()
+        r = self.apply(plan, exclude=["Exports/TRIP_YT_fine_v02_20261101.mp4",
+                                      str(self.prod).replace("/Trip", "/TRIP") + "/audio/stem_v03.wav"])
+        self.assertEqual(r["excluded"], 2)
+        self.assertTrue((self.prod / "exports/Trip_YT_fine_v02_20261101.mp4").exists())
+        self.assertTrue((self.prod / "audio/stem_v03.wav").exists())
 
     def test_hard_links_are_excluded_from_the_recoverable_estimate(self):
         os.link(self.prod / "audio/stem_v03.wav", self.tmp / "elsewhere.wav")
@@ -542,6 +555,96 @@ class FailClosed(Base):
             with self.assertRaisesRegex(C.Refused, "another volume"):
                 self.apply(plan)
         self.assertNothingMoved(plan)
+
+
+class ReviewRegressions(Base):
+    """Independent review findings: each case failed before its fix."""
+
+    def test_quarantine_inside_any_production_is_refused(self):
+        plan = self.plan()
+        for q in (self.prod / ".film-editor" / "tmp", Path(str(self.prod).replace("/Trip", "/TRIP")) / "exports",
+                  self.roots / "Other"):
+            q.mkdir(parents=True, exist_ok=True)
+            with self.assertRaisesRegex(C.Refused, "inside the production", msg=str(q)):
+                self.apply(plan, quarantine=q)
+        for c in plan["candidates"]:
+            self.assertTrue((self.prod / c["path"]).is_file(), c["path"])
+
+    def test_parked_files_are_never_proposed_again(self):
+        plan = self.plan()
+        with mock.patch.object(C.V, "default_trash", return_value=None):
+            r = self.apply(plan, quarantine=None)
+        self.assertIn(".film-editor/quarantine", r["bucket"])
+        stray = self.prod / "editing" / "SPLICE 87 cleanup 20260101T000000Z-abcdef" / "exports"
+        blob(stray / "Trip_YT_fine_v02_x.mp4", size=500)
+        jwrite(stray / "Trip_YT_fine_v02_x.mp4.json", {"version": "v02"})
+        again = self.plan()
+        self.assertFalse([c for c in again["candidates"] if "quarantine" in c["path"] or "SPLICE" in c["path"]])
+
+    def test_playback_keeps_media_without_derivation_metadata(self):
+        self.approve_lifecycle()
+        blob(self.prod / "editing/music/licensed_song.mp3", size=3000)
+        blob(self.prod / "graphics/photos/grandma_1962.jpg", size=3000)
+        blob(self.prod / "graphics/footage_copy.mov", size=3000)
+        plan = self.plan("closeout", profile="playback")
+        got = self.candidates(plan)
+        for kept in ("editing/music/licensed_song.mp3", "graphics/photos/grandma_1962.jpg", "graphics/footage_copy.mov",
+                     "graphics/lower_v01.mov", "audio/old_v02_stem.wav"):    # last two: inputs of the retained plan
+            self.assertNotIn(kept, got)
+        self.assertIn("graphics/title_v04/title_v04.mov", got)              # a render its spec declares
+
+    def test_a_folder_named_build_attributes_nothing(self):
+        d = self.prod / "build-interviews"
+        jwrite(d / "x v02.plan.json", {"name": "x v02", "audio": ["interview_take.wav"]})
+        blob(d / "interview_grandpa.wav", size=3000)
+        blob(d / "interview_take.wav", size=3000)
+        jwrite(self.prod / "editing/build_v02/y v02.plan.json",
+               {"name": "y v02", "outputs": ["../../audio/old_v02_stem.wav"], "audio": ["../../audio/old_v02_stem.wav"]})
+        got = self.candidates(self.plan())
+        self.assertEqual([c for c in got if c.startswith("build-interviews/")], ["build-interviews/x v02.plan.json"])
+        self.assertNotIn("audio/old_v02_stem.wav", got)                     # an input is never an output
+
+    def test_recover_trusts_only_the_keyed_bucket_and_safe_paths(self):
+        plan = self.plan()
+        d = self.prod / C.CLEANUP_DIR / plan["plan_id"]
+        victim = self.tmp / "victim.txt"
+        victim.write_text("precious")
+        C.append_jsonl(d / "journal.jsonl", {"event": "apply-started", "bucket": str(self.tmp)})   # no keyed mark
+        for path in ("../../escaped.txt", "victim.txt"):
+            C.append_jsonl(d / "journal.jsonl", {"event": "moved", "path": path, "parked": str(victim),
+                                                 "sha256": sha(victim), "size": 8})
+        r = C.recover(self.prod, plan["plan_id"], pol=self.pol)
+        self.assertEqual(r["recovered"], [])
+        self.assertTrue(r["refused"])
+        self.assertEqual(victim.read_text(), "precious")
+        self.assertFalse((self.prod / "../../escaped.txt").exists())
+        self.assertFalse((self.prod / "victim.txt").exists())
+        with self.assertRaisesRegex(C.Refused, "journal does not verify"):
+            self.apply(plan)
+
+    def test_an_error_while_resuming_is_journalled_and_resumable(self):
+        plan = self.plan()
+        first = plan["candidates"][0]
+        bucket = self.quarantine / f"SPLICE 87 cleanup {plan['plan_id']}"
+        with mock.patch.object(C, "AFTER_MOVE", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.apply(plan)
+        second = plan["candidates"][1]
+        (bucket / second["path"]).parent.mkdir(parents=True, exist_ok=True)
+        os.link(self.prod / second["path"], bucket / second["path"])        # crash between link and unlink
+        real = os.unlink
+
+        def failing(path, *a, **k):
+            if str(path) == str(self.prod / second["path"]):
+                raise PermissionError(13, "Operation not permitted", str(path))
+            return real(path, *a, **k)
+        with mock.patch.object(C.os, "unlink", failing), self.assertRaisesRegex(C.Refused, "stopped"):
+            self.apply(plan)
+        events = C.read_jsonl(self.prod / C.CLEANUP_DIR / plan["plan_id"] / "journal.jsonl")
+        self.assertEqual(events[-1]["event"], "stopped")
+        self.assertFalse((self.prod / first["path"]).exists())
+        self.assertEqual(self.apply(plan)["status"], "applied")             # resumes once the error is gone
+        for c in plan["candidates"]:
+            self.assertEqual(sha(bucket / c["path"]), c["sha256"])
 
 
 class MissingMetadata(Base):
