@@ -1,0 +1,21 @@
+{
+  "id": "ae-parallax-depth",
+  "section": "motion",
+  "app": "after-effects",
+  "status": "verified",
+  "title": "2.5D depth parallax with a real camera",
+  "summary": "**Achieves:** genuine spatial separation: sky, sun, three ridges, title, subtitle and a foreground bracket sit at nine different depths in front of a one-node camera that trucks and dollies in slowly. Near things move far more than far things. **Use when:** a title or a chapter card needs depth and calm movement. **Not when:** it would compete with footage. **Customise:** title, subtitle, colours, fonts, size, duration; depths and camera travel are editable layers and keyframes.",
+  "requires": [
+    "After Effects 2027",
+    "macOS Automation permission",
+    "Avenir Next fonts (or set style.font)",
+    "ffmpeg / ffprobe"
+  ],
+  "command": "python3 scripts/adobe_ae.py build parallax_depth --project ROOT --out ROOT/graphics/depth_v01 --content content.json",
+  "evidence": "After Effects 27.0x78, 2026-12-02: project built by script, saved, queued; 1280x720 24 fps, 96 frames rendered by aerender to QuickTime Animation with alpha, fully decoded; native readback: 9 layers, 8 distinct depths, camera x and z keyframes; the saved project was closed and reopened natively with layers and render queue intact. Frame measurement: foreground bracket moved 25 px against 2.9 px for the sun (content-qa.json). Premiere round trip not yet tested.",
+  "preview": {
+    "kind": "image",
+    "path": "assets/adobe/previews/ae-parallax-depth.jpg"
+  },
+  "editable_source": ".aep"
+}

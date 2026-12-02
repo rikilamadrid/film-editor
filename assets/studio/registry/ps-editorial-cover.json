@@ -4,7 +4,7 @@
   "title": "Editable editorial cover",
   "app": "photoshop",
   "status": "verified",
-  "summary": "A layered type and graphic layout for a cover; bring real production imagery through a later reviewed recipe.",
+  "summary": "A layered type and graphic layout for a cover; bring real production imagery through a later reviewed recipe. Geometric template; superseded by ps-editorial-photo-cover.",
   "requires": [
     "macOS",
     "Installed Adobe application and Automation permission"

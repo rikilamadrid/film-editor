@@ -4,7 +4,7 @@
   "title": "Editable image collage with geometric mask",
   "app": "photoshop",
   "status": "verified",
-  "summary": "Preserve an input image, compose layered typography and retain a geometric reveal mask in an editable PSD.",
+  "summary": "Preserve an input image, compose layered typography and retain a geometric reveal mask in an editable PSD. Superseded by ps-editorial-photo-cover for real photographs; this one only demonstrates a mask on a generated stand-in image.",
   "requires": [
     "Photoshop",
     "macOS Automation permission",
