@@ -10,6 +10,15 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 Nothing yet.
 
+## 1.14.0 — 2026-12-02
+
+SPLICE 87 Studio: a local, interactive catalogue of what the studio can really make.
+
+### Added
+- **SPLICE 87 Studio** (`scripts/studio.py build|open|registry`, `references/studio.md`): a local, static, interactive catalogue in the SPLICE 87 identity (dark first, light toggle). It shows the six visual families side by side with palettes, type and seed variation; all 14 motion components as playable previews rendered from the current code, with their job, parameters, when not to use them and a copyable command; maps with the honesty rules (symbolic and actual routes); the 16 generated SFX categories and the three palettes on one cue sheet; the editorial vocabulary with its Premiere capability status; every technique card, filterable and searchable; a Plan-a-film tool that mirrors `creative_direction.py suggest`; and the roadmap. Renders are cached by component, family, seed, content and source hash, and ProRes intermediates are deleted. Capabilities register as one JSON file each in `assets/studio/registry/`; the Adobe After Effects, Photoshop and Media Encoder integrations and the Illustrator assessment are registered as planned. Recipes: five reusable treatments (then-and-now travel explainer, family archive film, vertical travel reel, concert film, photo-essay). Each has a storyboard made of the rendered previews, its technique cards, sound approach, deliverables and command sequence. `--sample-images DIR` uses public-domain, CC0 or CC BY photographs listed in a folder's `PROVENANCE.json`, credited in the page and only ever read. Tests: `tests/test_studio.py`.
+- Registry hardening after independent review: malformed entries are skipped and listed under "Registry problems", preview paths are confined, preview commands run with cwd `$OUT`, a minimal environment and a timeout; an entry for another application marked working without native evidence is shown as experimental. Sandboxing preview commands further is tracked in #25.
+- `tools/release.py` (maintainers): a release gate that tags and publishes only a merged PR whose merge commit has green CI and carries the version, changelog section and release notes; each step is confirmed before the next.
+
 ## 1.13.0 — 2026-12-02
 
 Media intelligence and final-products archiving. Apple Photos becomes one subsystem (native PhotoKit index, selective iCloud originals, streaming SHA-256 verification, catalogue, triage, transcription), and a finished film is now archived as its final products only.

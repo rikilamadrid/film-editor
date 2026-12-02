@@ -1,0 +1,20 @@
+{
+  "id": "after-effects-templates",
+  "section": "planned",
+  "title": "Adobe After Effects integration",
+  "app": "after-effects",
+  "status": "planned",
+  "summary": "Map and title templates animated natively from the film's art-direction file, placed in the Premiere edit with the source counted as a dependency.",
+  "requires": [
+    "After Effects",
+    "a connector behind the single-operator lease"
+  ],
+  "command": "",
+  "evidence": "docs/roadmap.md: planned, not implemented.",
+  "preview": {
+    "kind": "none",
+    "generate": "",
+    "path": ""
+  },
+  "editable_source": ".aep"
+}

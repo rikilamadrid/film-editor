@@ -1,0 +1,20 @@
+{
+  "id": "photoshop-covers",
+  "section": "planned",
+  "title": "Adobe Photoshop integration",
+  "app": "photoshop",
+  "status": "planned",
+  "summary": "Cover and thumbnail layouts and photo treatments from the same per-film art direction.",
+  "requires": [
+    "Photoshop",
+    "a connector behind the single-operator lease"
+  ],
+  "command": "",
+  "evidence": "docs/roadmap.md: planned, not implemented.",
+  "preview": {
+    "kind": "none",
+    "generate": "",
+    "path": ""
+  },
+  "editable_source": ".psd"
+}
