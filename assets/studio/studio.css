@@ -168,3 +168,17 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--s87-accent); w
   .cbody { padding-left: 0; }
   .grid { grid-template-columns: 1fr; }
 }
+
+/* recipes */
+.recipe { margin-bottom: 20px; }
+.lede-s { font-size: 17px; max-width: 860px; }
+.board { list-style: none; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(170px, 200px); gap: 10px; overflow-x: auto; padding: 4px 0 10px; margin: 12px 0; scroll-snap-type: x proximity; }
+.board li { display: flex; flex-direction: column; gap: 4px; scroll-snap-align: start; font-size: 14px; }
+.board img, .board .tile { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: var(--s87-radius); background: var(--s87-bg); }
+.board .tile { display: flex; align-items: center; justify-content: center; border: 1px dashed var(--s87-rule); color: var(--s87-text-muted); font-size: 12px; text-align: center; padding: 6px; }
+.stepn { color: var(--s87-accent-text); font-size: 12px; }
+.steplabel { font-weight: 600; line-height: 1.3; }
+.rgrid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
+.dl { list-style: none; padding: 0; }
+.dl li { padding: 3px 0; }
+.credits { margin-top: 24px; }

@@ -188,6 +188,82 @@ class StudioSite(unittest.TestCase):
         self.assertIn("status must be one of", r.stderr)
 
 
+class StudioRecipes(unittest.TestCase):
+    def test_recipes_are_shown_with_real_cards_and_components(self):
+        import motion_kit
+        import technique_search
+        cat = json.loads((ROOT / "assets" / "studio" / "catalog" / "recipes.json").read_text())
+        self.assertGreaterEqual(len(cat["entries"]), 4)
+        cards = technique_search.load_cards()
+        h = site()["html"]
+        for r in cat["entries"]:
+            self.assertIn(f'data-entry="{r["id"]}"', h)
+            for st in r["steps"]:
+                for i in st.get("cards", []):
+                    self.assertIn(i, cards, f"{r['id']}: unknown card {i}")
+                if st.get("component"):
+                    self.assertIn(st["component"], motion_kit.COMPONENTS)
+            self.assertIn(r["family"], motion_kit.FAMILIES)
+            for d in r.get("deliverables", []):
+                self.assertIn(d["status"], STATUSES)
+                if re.search(r"After Effects|Photoshop|Illustrator|Media Encoder", d["text"]):
+                    self.assertEqual(d["status"], "planned", d["text"])
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "sample images need ffmpeg")
+class StudioSampleImages(unittest.TestCase):
+    def test_licence_filter(self):
+        import studio
+        self.assertEqual(studio.licence_ok("Public domain"), (True, False))
+        self.assertEqual(studio.licence_ok("CC0 1.0"), (True, False))
+        self.assertEqual(studio.licence_ok("CC BY 4.0"), (True, True))
+        for bad in ("CC BY-SA 4.0", "CC BY-NC 2.0", "All rights reserved", ""):
+            self.assertFalse(studio.licence_ok(bad)[0], bad)
+
+    def test_samples_are_read_only_filtered_credited_and_keyed(self):
+        import studio
+        src = Path(tempfile.mkdtemp(prefix="studio-samples-"))
+        for name, size in (("canal.jpg", "2400x1600"), ("bridge.png", "800x600"), ("sa.jpg", "640x480"), ("letter.jpg", "900x1200")):
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s={size}", "-frames:v", "1",
+                            str(src / name)], check=True)
+        (src / "PROVENANCE.json").write_text(json.dumps({"items": [
+            {"file": "canal.jpg", "title": "Canal, 1890", "source": "A museum", "licence": "Public domain"},
+            {"file": "bridge.png", "title": "Bridge", "author": "Someone", "source": "Commons", "license": "CC BY 4.0"},
+            {"file": "sa.jpg", "title": "Share-alike", "licence": "CC BY-SA 4.0"},
+            {"file": "letter.jpg", "title": "A letter", "kind": "document", "licence": "CC0"}]}))
+        before = {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in src.iterdir()}
+        cache = Path(os.environ["FILM_EDITOR_HOME"]) / "cache" / "studio"
+        imgs = studio.sample_images(src, cache, log=lambda *a: None)
+        self.assertIsNotNone(imgs)
+        self.assertEqual({p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in src.iterdir()}, before, "the source folder is untouched")
+        titles = [x["title"] for x in imgs["credits"]]
+        self.assertEqual(sorted(titles), ["A letter", "Bridge", "Canal, 1890"])
+        self.assertTrue(next(x for x in imgs["credits"] if x["title"] == "Bridge")["attribution"])
+        for n in ("p1.jpg", "p2.jpg", "p3.jpg", "p4.jpg", "doc.png"):
+            w = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0", str(imgs["dir"] / n)],
+                               capture_output=True, text=True).stdout.strip().split(",")
+            self.assertLessEqual(max(map(int, w)), 1600, n)
+        gen = studio.generated_images(cache)
+        self.assertNotEqual(studio.motion_key("photo_card", "night-atlas", 0, {"image": "{img}/p1.jpg"}, imgs),
+                            studio.motion_key("photo_card", "night-atlas", 0, {"image": "{img}/p1.jpg"}, gen))
+        self.assertEqual(studio.motion_key("title", "night-atlas", 0, {"text": "x"}, imgs),
+                         studio.motion_key("title", "night-atlas", 0, {"text": "x"}, gen))
+        r, out = build("--no-render", "--quick", "--sample-images", str(src))
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        h = (out / "index.html").read_text()
+        self.assertIn("Canal, 1890", h)
+        self.assertNotIn("Share-alike", h)
+        self.assertIn("attribution required", h)
+        self.assertNotIn(str(src), h)
+
+    def test_missing_folder_falls_back(self):
+        import studio
+        self.assertIsNone(studio.sample_images(Path(tempfile.mkdtemp()) / "nope", Path(tempfile.mkdtemp()), log=lambda *a: None))
+        r, out = build("--no-render", "--quick", "--sample-images", "/nonexistent/folder")
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        self.assertIn("generated stand-ins", (out / "index.html").read_text())
+
+
 @unittest.skipUnless(CAN_RENDER, "rendering needs macOS with swiftc and ffmpeg")
 class StudioRender(unittest.TestCase):
     def test_render_one_component_preview_and_cache(self):

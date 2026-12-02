@@ -536,6 +536,137 @@ def demo_images(cache):
     return d
 
 
+IMG_COMPONENTS = {"photo_card", "photo_stack", "document", "map_window"}
+IMG_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp"}
+DOC_WORDS = re.compile(r"\b(document|letter|page|newspaper|manuscript|scan|text|map|chart|plan|engraving)\b", re.I)
+SAMPLES_MAX = 6
+SAMPLE_EDGE = 1600
+
+
+def licence_ok(lic):
+    """(allowed, needs_attribution) for a licence string: public domain / CC0, or CC BY without SA, NC or ND."""
+    low = (lic or "").lower().replace("-", " ").replace("_", " ")
+    if re.search(r"public domain|\bpd\b|\bpdm\b|cc0|cc zero|no known copyright", low):
+        return True, False
+    if re.search(r"\bcc by\b|creative commons attribution", low) and not re.search(r"\b(sa|nc|nd)\b|sharealike|share alike|noncommercial|noderiv", low):
+        return True, True
+    return False, False
+
+
+def _prov_items(data):
+    if isinstance(data, list):
+        return [x for x in data if isinstance(x, dict)]
+    if isinstance(data, dict):
+        for k in ("items", "files", "sources", "assets", "images", "entries"):
+            if isinstance(data.get(k), list):
+                return [x for x in data[k] if isinstance(x, dict)]
+        rows = []
+        for k, v in data.items():
+            if isinstance(v, dict):
+                rows.append(dict(v, file=v.get("file") or k))
+        return rows
+    return []
+
+
+def _first(d, *keys):
+    for k in keys:
+        v = d.get(k)
+        if isinstance(v, (str, int, float)) and str(v).strip():
+            return str(v).strip()
+        if isinstance(v, dict):
+            for kk in ("name", "id", "spdx", "title", "url"):
+                if isinstance(v.get(kk), str) and v[kk].strip():
+                    return v[kk].strip()
+        if isinstance(v, list) and v and isinstance(v[0], str):
+            return ", ".join(v)
+    return ""
+
+
+def sample_images(src, cache, log=print):
+    """Read-only: pick up to six public-domain / CC0 / CC BY images listed in SRC/PROVENANCE.json and write small
+    derivatives (<= 1600 px) into the cache. Returns an image set, or None (the generated stand-ins are used)."""
+    src = Path(src).expanduser()
+    prov = src / "PROVENANCE.json"
+    if not prov.is_file():
+        log(f"sample images: no PROVENANCE.json in {sanitize(src)}; using generated images")
+        return None
+    try:
+        items = _prov_items(json.loads(prov.read_text(encoding="utf-8")))
+    except (OSError, ValueError) as e:
+        log(f"sample images: cannot read PROVENANCE.json ({sanitize(e)}); using generated images")
+        return None
+    picked = []
+    for it in items:
+        rel = _first(it, "file", "path", "filename", "local", "local_path", "name")
+        lic = _first(it, "licence", "license", "rights", "license_short", "licence_short")
+        ok, attrib = licence_ok(lic)
+        if not ok or not rel or Path(rel).suffix.lower() not in IMG_EXT:
+            continue
+        f = (prov.parent / rel)
+        if not f.is_file():
+            hits = [h for h in src.rglob(Path(rel).name) if h.is_file()]
+            f = hits[0] if hits else None
+        if f is None:
+            continue
+        kind = " ".join(_first(it, k) for k in ("kind", "type", "category", "tags", "title", "description"))
+        picked.append({"path": f, "title": _first(it, "title", "name") or Path(rel).stem, "source": _first(it, "source", "source_url", "url", "page", "institution", "collection"),
+                       "author": _first(it, "author", "creator", "artist", "photographer"), "licence": lic, "attribution": attrib,
+                       "doc": bool(DOC_WORDS.search(kind))})
+    if not picked:
+        log("sample images: no public-domain, CC0 or CC BY images listed; using generated images")
+        return None
+    docs = [x for x in picked if x["doc"]][:1]
+    photos = [x for x in picked if not x["doc"]][:SAMPLES_MAX - len(docs)]
+    chosen = photos + docs
+    key = sha({"v": "samples-1", "edge": SAMPLE_EDGE, "files": [(x["title"], x["path"].name, x["path"].stat().st_size, int(x["path"].stat().st_mtime)) for x in chosen]})[:16]
+    d = cache / "samples" / key
+    if not (d / "set.json").is_file():
+        part = cache / "samples" / (key + ".part")
+        shutil.rmtree(part, ignore_errors=True)
+        part.mkdir(parents=True)
+        gen = demo_images(cache)
+        scale = f"scale='min({SAMPLE_EDGE},iw)':'min({SAMPLE_EDGE},ih)':force_original_aspect_ratio=decrease"
+        names = []
+        for i, x in enumerate(photos):
+            name = f"p{i + 1}.jpg" if i < 4 else f"extra{i - 3}.jpg"
+            ff("-i", x["path"], "-vf", scale, "-frames:v", "1", "-q:v", "3", part / name)     # reads the original, writes only into the cache
+            names.append(name)
+        for i in range(len(photos), 4):                 # fewer than four photographs: repeat, so a stack still has four
+            if photos:
+                shutil.copy2(part / names[i % len(photos)], part / f"p{i + 1}.jpg")
+        if docs:
+            ff("-i", docs[0]["path"], "-vf", scale, "-frames:v", "1", part / "doc.png")
+        else:
+            shutil.copy2(gen / "doc.png", part / "doc.png")
+        if photos:
+            shutil.copy2(part / "p1.jpg", part / "backdrop.jpg")
+        credits = [{"title": x["title"], "source": x["source"], "author": x["author"], "licence": x["licence"],
+                    "attribution": x["attribution"], "used_as": "document" if x["doc"] else "photograph"} for x in chosen]
+        (part / "set.json").write_text(json.dumps({"credits": credits}, indent=1, ensure_ascii=False))
+        shutil.rmtree(d, ignore_errors=True)
+        part.rename(d)
+    h = sha(*[(d / n).read_bytes() for n in ("p1.jpg", "p2.jpg", "p3.jpg", "p4.jpg", "doc.png")])[:16]
+    meta = json.loads((d / "set.json").read_text())
+    return {"dir": d, "hash": h, "credits": meta["credits"], "backdrop": d / "backdrop.jpg" if (d / "backdrop.jpg").is_file() else None,
+            "generated": False}
+
+
+def generated_images(cache):
+    return {"dir": None, "hash": "generated-v1", "credits": [], "backdrop": None, "generated": True, "cache": cache}
+
+
+def images_dir(imgs, cache):
+    return imgs["dir"] if imgs and imgs.get("dir") else demo_images(cache)
+
+
+def motion_key(component, family, seed, content_tpl, imgs=None):
+    k = {"v": RENDER_V, "c": component, "f": family, "s": seed, "content": content_tpl, "kit": kit_hash(),
+         "size": RENDER_SIZE, "fps": FPS, "w": PREVIEW_W}
+    if component in IMG_COMPONENTS and imgs and not imgs.get("generated"):
+        k["images"] = imgs["hash"]                      # real photographs change the picture: a new key
+    return sha(k)[:20]
+
+
 def fill(obj, img):
     if isinstance(obj, str):
         return obj.replace("{img}", str(img))
@@ -551,24 +682,25 @@ def shown_content(obj):
     return json.loads(json.dumps(obj).replace("{img}/", "photos/"))
 
 
-def to_preview(mov, wav, dur, dest_mp4, dest_jpg, still_t):
+def to_preview(mov, wav, dur, dest_mp4, dest_jpg, still_t, backdrop=None):
     g = f"gradients=s={PREVIEW_W}x{PREVIEW_H}:c0=0x2e3b44:c1=0x8b7b66:x0=0:y0=0:x1={PREVIEW_W}:y1={PREVIEW_H}:seed=3"
     args = ["-f", "lavfi", "-i", g, "-i", mov]
+    if backdrop:                                  # a photograph stands in for the footage under a map window
+        args = ["-loop", "1", "-framerate", str(FPS), "-i", backdrop, "-i", mov]
     amap = []
     if wav and Path(wav).is_file():
         args += ["-i", wav]
         amap = ["-map", "2:a", "-af", f"volume={AUDITION_GAIN_DB}dB,alimiter=limit=0.89", "-c:a", "aac", "-b:a", "64k"]
-    ff(*args, "-filter_complex", f"[1:v]scale={PREVIEW_W}:-2:flags=lanczos[g];[0:v][g]overlay=shortest=1,format=yuv420p[v]",
+    ff(*args, "-filter_complex", f"[0:v]scale={PREVIEW_W}:{PREVIEW_H}:force_original_aspect_ratio=increase,crop={PREVIEW_W}:{PREVIEW_H},setsar=1[b];[1:v]scale={PREVIEW_W}:-2:flags=lanczos[g];[b][g]overlay=shortest=1,format=yuv420p[v]",
        "-map", "[v]", *amap, "-t", f"{dur:.3f}", "-c:v", "libx264", "-preset", "slow", "-crf", "27", "-pix_fmt", "yuv420p",
        "-movflags", "+faststart", dest_mp4)
     ff("-ss", f"{max(0.0, min(still_t, dur - 0.1)):.3f}", "-i", dest_mp4, "-frames:v", "1", "-q:v", "5", dest_jpg)
 
 
-def render_motion(component, family, seed, content_tpl, cache, log):
+def render_motion(component, family, seed, content_tpl, cache, log, imgs=None):
     """Cached preview of one component in one family: {mp4, jpg, duration_s, ...} or {error}."""
     import motion_kit as mk
-    key = sha({"v": RENDER_V, "c": component, "f": family, "s": seed, "content": content_tpl, "kit": kit_hash(),
-               "size": RENDER_SIZE, "fps": FPS, "w": PREVIEW_W})[:20]
+    key = motion_key(component, family, seed, content_tpl, imgs)
     d = cache / "motion" / key
     if (d / "meta.json").is_file():
         return dict(json.loads((d / "meta.json").read_text()), dir=d, cached=True)
@@ -577,7 +709,7 @@ def render_motion(component, family, seed, content_tpl, cache, log):
     tmp_root.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix="render-", dir=tmp_root))
     try:
-        img = demo_images(cache)
+        img = images_dir(imgs, cache)
         (tmp / "style.json").write_text(json.dumps(mk.make_style(family, seed, "SPLICE 87 Studio")))
         (tmp / "content.json").write_text(json.dumps(fill(content_tpl, img)))
         out = tmp / f"{component}_{family}_v01"
@@ -590,7 +722,8 @@ def render_motion(component, family, seed, content_tpl, cache, log):
         part.mkdir(parents=True)
         pts = man.get("preview_t") or []
         still_t = pts[3] if len(pts) > 3 else dur * 0.6
-        to_preview(out / man["movie"], out / "sfx.wav", dur, part / "preview.mp4", part / "still.jpg", still_t)
+        backdrop = imgs.get("backdrop") if imgs and component == "map_window" else None
+        to_preview(out / man["movie"], out / "sfx.wav", dur, part / "preview.mp4", part / "still.jpg", still_t, backdrop)
         meta = {"component": component, "family": family, "seed": seed, "duration_s": round(dur, 2),
                 "kit_version": man.get("kit_version"), "style_hash": (man.get("style") or {}).get("hash", "")[:12],
                 "honesty": man.get("honesty") or {}, "geodata": bool(man.get("geodata_sources")),
@@ -725,7 +858,7 @@ def video_block(m, alt, poster_only=False):
     return '<div class="ph"><span>Not rendered in this build</span></div>'
 
 
-def build_site(out, quick=False, no_render=False, families=None, catalog_dirs=None, log=print):
+def build_site(out, quick=False, no_render=False, families=None, catalog_dirs=None, log=print, samples=None):
     import motion_kit as mk
     import sfx_synth as syn
     import sfx_cues
@@ -742,6 +875,15 @@ def build_site(out, quick=False, no_render=False, families=None, catalog_dirs=No
 
     catalog = load_catalog(catalog_dirs)
     caps = load_registry(catalog_dirs)
+    samples = samples or os.environ.get("SPLICE87_STUDIO_SAMPLES")
+    imgs = None
+    if samples and have("ffmpeg"):
+        try:
+            imgs = sample_images(samples, cache, log)
+        except Exception as e:                       # never fatal: the generated stand-ins are used
+            log(f"sample images: {sanitize(e)}; using generated images")
+            imgs = None
+    imgs = imgs or generated_images(cache)
     all_fams = list(mk.FAMILIES)
     bad = [f for f in (families or []) if f not in mk.FAMILIES]
     fams = [f for f in (families or ([QUICK_FAMILY] if quick else all_fams)) if f in mk.FAMILIES]
@@ -778,15 +920,14 @@ def build_site(out, quick=False, no_render=False, families=None, catalog_dirs=No
         if comp in GEO_COMPONENTS and not geo:
             previews[(fam, comp)] = {"note": "Needs Natural Earth data: run `python3 scripts/geodata.py fetch`."}
             continue
-        key_probe = sha({"v": RENDER_V, "c": comp, "f": fam, "s": 0, "content": content, "kit": kit_hash(),
-                         "size": RENDER_SIZE, "fps": FPS, "w": PREVIEW_W})[:20]
+        key_probe = motion_key(comp, fam, 0, content, imgs)
         cached = (cache / "motion" / key_probe / "meta.json").is_file()
         if not render and not cached:
             fb = seed_fallback(fam, comp)
             previews[(fam, comp)] = {"fallback": media.put(fb, f"seed/{fam}/{comp}.jpg")} if fb else {}
             continue
         log(f"[{n}/{len(jobs)}] {comp} · {fam}{' (cached)' if cached else ''}")
-        r = render_motion(comp, fam, 0, content, cache, log)
+        r = render_motion(comp, fam, 0, content, cache, log, imgs)
         if r.get("error"):
             failures.append(f"{comp} · {fam}: {r['error'][-200:]}")
             log(f"  failed: {r['error'][-300:]}")
@@ -806,13 +947,12 @@ def build_site(out, quick=False, no_render=False, families=None, catalog_dirs=No
             if not geo:
                 map_media[e["id"]] = {"note": "Needs Natural Earth data: run `python3 scripts/geodata.py fetch`."}
                 continue
-            key_probe = sha({"v": RENDER_V, "c": e["component"], "f": featured, "s": 0, "content": e["demo"], "kit": kit_hash(),
-                             "size": RENDER_SIZE, "fps": FPS, "w": PREVIEW_W})[:20]
+            key_probe = motion_key(e["component"], featured, 0, e["demo"], imgs)
             if not render and not (cache / "motion" / key_probe / "meta.json").is_file():
                 map_media[e["id"]] = {}
                 continue
             log(f"[maps] {e['id']} · {featured}")
-            r = render_motion(e["component"], featured, 0, e["demo"], cache, log)
+            r = render_motion(e["component"], featured, 0, e["demo"], cache, log, imgs)
             if r.get("error"):
                 failures.append(f"{e['id']}: {r['error'][-200:]}")
                 map_media[e["id"]] = {"error": r["error"]}
@@ -876,7 +1016,7 @@ def build_site(out, quick=False, no_render=False, families=None, catalog_dirs=No
         registry.append({"id": f"family.{f['name']}", "section": "families", "title": f["name"], "status": "working",
                          "requires": ["swiftc", "ffmpeg"], "evidence": "K: kit tests; seed variation inside the family",
                          "command": f"python3 scripts/motion_kit.py style --family {f['name']} --seed 0 --name \"My film\" --out editing/art-direction.json"})
-    for sec in ("motion", "maps", "sound", "plan", "roadmap"):
+    for sec in ("motion", "maps", "sound", "plan", "recipes", "roadmap"):
         registry += catalog.get(sec, {}).get("entries", [])
     for cat in syn.CATEGORIES:
         registry.append({"id": f"sfx.{cat}", "section": "sound", "title": cat, "status": "working", "requires": ["python3"],
@@ -919,7 +1059,7 @@ def build_site(out, quick=False, no_render=False, families=None, catalog_dirs=No
            "map_media": map_media, "sounds": sounds, "palettes": palettes, "techniques": techniques, "plan": plan,
            "matrix": matrix, "road": road, "vocab": vocab, "notes": notes, "registry": registry, "mk": mk, "geo": geo,
            "pal_defs": sfx_cues.PALETTES, "syn": syn,
-           "caps": caps, "cap_previews": cap_previews}
+           "caps": caps, "cap_previews": cap_previews, "imgs": imgs}
     page = render_page(ctx, build_s=None)
     (out / "index.html").write_text(page, encoding="utf-8")
     elapsed = time.time() - t_start
@@ -938,13 +1078,70 @@ def section_head(sid, kicker, title, intro):
             f'<h2 id="{sid}-h">{esc(title)}</h2><p class="intro">{intro}</p></header>')
 
 
+def credits_block(imgs):
+    if not imgs or imgs.get("generated") or not imgs.get("credits"):
+        return ('<div class="credits" id="sample-images"><h3 class="sub">Sample images</h3><p class="small dim">The photographs and the '
+                'scanned page in these previews are generated stand-ins (gradients and drawn lines), not real media. Build with '
+                '<code>--sample-images DIR</code> (a folder with a PROVENANCE.json) to use public-domain photographs.</p></div>')
+    rows = "".join(f'<tr><td>{inline(x["title"])}</td><td>{inline(x.get("author") or "")}</td><td>{inline(x.get("source") or "")}</td>'
+                   f'<td>{inline(x.get("licence") or "")}{" (attribution required)" if x.get("attribution") else ""}</td><td>{esc(x["used_as"])}</td></tr>'
+                   for x in imgs["credits"])
+    return ('<div class="credits" id="sample-images"><h3 class="sub">Sample images</h3><p class="small dim">The photo card, photo stack, '
+            'document and map-window previews use these images (small derivatives in the local cache; the originals are only read). '
+            'Licences as recorded in the source folder\'s PROVENANCE.json.</p><div class="tw" tabindex="0" role="region" aria-label="Sample image credits">'
+            '<table class="params"><thead><tr><th scope="col">Title</th><th scope="col">Author</th><th scope="col">Source</th>'
+            f'<th scope="col">Licence</th><th scope="col">Used as</th></tr></thead><tbody>{rows}</tbody></table></div></div>')
+
+
+def recipes_section(c):
+    rec = c["catalog"].get("recipes", {})
+    p = [section_head("recipes", "Recipes", "Treatments you can reuse",
+                      "Production recipes assembled from pieces that exist today: a structure, the components that carry it, the technique "
+                      "cards, the sound approach, the deliverables and the commands in order. The storyboard uses this build's previews; "
+                      "a text tile is a native edit with no graphic. Anything that would need an Adobe application is marked planned.")]
+    cards = {t["id"]: t["name"] for t in c["techniques"]}
+    for r in rec.get("entries", []):
+        fam = r.get("family") if r.get("family") in c["fams"] else c["featured"]
+        note = "" if fam == r.get("family") else f' <span class="small dim">(shown in {esc(fam)}; this build did not render {esc(r.get("family"))})</span>'
+        tiles = []
+        for n, st in enumerate(r["steps"], 1):
+            m = c["previews"].get((fam, st.get("component"))) if st.get("component") else None
+            if m and m.get("jpg"):
+                vis = f'<img src="{esc(m["jpg"])}" alt="{esc(st["component"])} in {esc(fam)}" loading="lazy">'
+            elif st.get("component"):
+                vis = f'<div class="tile mono">{esc(st["component"])}</div>'
+            else:
+                vis = '<div class="tile mono">native edit (N)</div>'
+            links = " ".join(f'<a class="mono" href="#t-{esc(i)}" title="{esc(cards.get(i, ""))}">{esc(i)}</a>' for i in st.get("cards", []))
+            comp = f'<a class="mono small" href="#c-{esc(st["component"])}">{esc(st["component"])}</a>' if st.get("component") else ""
+            tiles.append(f'<li><span class="stepn mono">{n:02d}</span>{vis}<span class="steplabel">{esc(st["label"])}</span>{comp}<span class="small">{links}</span></li>')
+        all_cards = []
+        for st in r["steps"]:
+            for i in st.get("cards", []):
+                if i not in all_cards:
+                    all_cards.append(i)
+        dl = "".join(f'<li>{badge(d["status"])} {inline(d["text"])}</li>' for d in r.get("deliverables", []))
+        cmds = "".join(cmd_block(x) for x in r.get("commands", []))
+        p.append(f'<article class="recipe" id="r-{slug(r["id"])}" data-entry="{esc(r["id"])}" data-status="{r["status"]}">'
+                 f'<h3>{esc(r["title"])} {badge(r["status"])}</h3><p class="lede-s">{esc(r["intent"])}</p>'
+                 f'<p class="mono dim small">family {esc(r.get("family"))} · film type {esc(r.get("film_type"))} · material {esc(", ".join(r.get("has", [])))}{note}</p>'
+                 f'<ol class="board" aria-label="Storyboard: {esc(r["title"])}">{"".join(tiles)}</ol>'
+                 '<div class="rgrid"><div><h4>Technique cards</h4><ul class="small">'
+                 + "".join(f'<li><a class="mono" href="#t-{esc(i)}">{esc(i)}</a> {esc(cards.get(i, ""))}</li>' for i in all_cards)
+                 + f'</ul></div><div><h4>Sound and music</h4><p class="small">{inline(r.get("sound", ""))}</p><h4>Deliverables</h4><ul class="small dl">{dl}</ul></div></div>'
+                 f'<details><summary>Command sequence</summary>{cmds}</details>'
+                 f'<p class="evidence small"><strong>Evidence:</strong> {inline(r.get("evidence", ""))}</p></article>')
+    p.append("</section>")
+    return "".join(p)
+
+
 def render_page(c, build_s=None):
     mk = c["mk"]
     reg_by_id = {e["id"]: e for e in c["registry"]}
     counts = {s: sum(1 for e in c["registry"] if e["status"] == s) for s in STATUSES}
     parts = []
     nav = [("families", "Families"), ("motion", "Motion"), ("maps", "Maps"), ("sound", "Sound &amp; transitions"),
-           ("techniques", "Techniques"), ("plan", "Plan a film"), ("roadmap", "Roadmap")]
+           ("techniques", "Techniques"), ("plan", "Plan a film"), ("recipes", "Recipes"), ("roadmap", "Roadmap")]
     parts.append('<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8">'
                  '<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">'
                  '<title>SPLICE 87 Studio</title><link rel="icon" href="brand/symbol-small.svg" type="image/svg+xml">'
@@ -1043,7 +1240,7 @@ def render_page(c, build_s=None):
                  + cmd_block(f"python3 scripts/motion_kit.py render {comp} --style editing/art-direction.json --content {comp}.json --out graphics/{comp}_v01 --sfx")
                  + "</article>")
     p.append(registry_block([e for e in c["caps"] if e["section"] == "motion"], c["cap_previews"]))
-    p.append("</div></section>")
+    p.append("</div>" + credits_block(c["imgs"]) + "</section>")
     parts.append("".join(p))
 
     # ---------------------------------------------------------------- maps
@@ -1194,6 +1391,8 @@ def render_page(c, build_s=None):
         "components": {k: v["job"] for k, v in mk.COMPONENTS.items()}}, ensure_ascii=True).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026") + "</script></section>")
     parts.append("".join(p))
 
+    parts.append(recipes_section(c))
+
     # ---------------------------------------------------------------- roadmap
     p = [section_head("roadmap", "Roadmap / planned", "Not available today",
                       "Planned work is listed so nobody plans a film around it. An item moves out of this list only after a real "
@@ -1231,7 +1430,7 @@ def cmd_build(a):
     fams = [x.strip() for x in a.families.split(",")] if a.families else None
     try:
         s = build_site(a.out or default_out(), quick=a.quick, no_render=a.no_render, families=fams, catalog_dirs=a.catalog,
-                       log=lambda m: print(m, file=sys.stderr, flush=True))
+                       log=lambda m: print(m, file=sys.stderr, flush=True), samples=a.sample_images)
     except StudioError as e:
         print(f"studio: {e}", file=sys.stderr)
         return 2
@@ -1285,6 +1484,8 @@ def main(argv=None):
     b.add_argument("--no-render", action="store_true", help="render nothing new; use cached previews only")
     b.add_argument("--families", help="comma-separated families to render")
     b.add_argument("--catalog", action="append", help="an extra registry folder of *.json (repeatable)")
+    b.add_argument("--sample-images", help="read-only folder with PROVENANCE.json: public-domain/CC0/CC BY photographs "
+                                           "for the photo, document and map-window previews (env SPLICE87_STUDIO_SAMPLES)")
     b.set_defaults(fn=cmd_build)
     o = sub.add_parser("open", help="open the built site")
     o.add_argument("--out")
