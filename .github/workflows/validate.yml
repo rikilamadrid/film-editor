@@ -29,6 +29,12 @@ jobs:
         run: |
           skills-ref validate splice87
           skills-ref validate splice87/compat/film-editor
+      - name: Commit identities (owner noreply / GitHub only)
+        if: github.event_name == 'pull_request'
+        run: python3 tools/identity_guard.py "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+        working-directory: splice87
+      - name: Lifecycle (fake app boundary; no Adobe app)
+        run: python3 splice87/tests/test_app_lifecycle.py
       - name: Structure, installer, adapters, dependencies, publication scan
         run: python3 splice87/tests/test_skill.py
       - name: End-to-end smoke test on synthetic media
