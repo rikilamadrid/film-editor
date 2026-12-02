@@ -129,10 +129,36 @@ def prepare(project, job_id, output, preset, sequence, platform, duration, fps=3
         return transition(path, data, 'prepared', 'Offline plan only; Adobe has not been called')
 
 
-def record_submission(project, job_id, adobe_job_id, evidence):
+def ame_binding(folder, adobe_job_id):
+    """Tie a recorded host job to the AME folder: the observation generation and job ID must match."""
+    import adobe_ame
+    state = adobe_ame.inspect(folder)
+    root = Path(folder).resolve()
+    request = json.loads((root / 'ame-request.json').read_text())
+    authorization = json.loads((root / 'ame-authorization.json').read_text())
+    ids = {event.get('job_id') for event in state['events'] if event.get('job_id')}
+    if ids != {adobe_job_id}:
+        raise AdobeError('Adobe job ID does not match the recorded AME observations: ' + str(sorted(ids)))
+    return {'folder': str(root), 'generation': authorization['generation'], 'request_id': request['id'],
+            'job_id': adobe_job_id, 'source': request['source'], 'source_sha256': request['source_sha256'],
+            'preset': request['preset'], 'preset_sha256': request['preset_sha256'], 'output': request['output']}
+
+
+def check_ame_inputs(binding):
+    """Re-hash what the host read against what was authorised; a changed input voids the result."""
+    import adobe_ame
+    root = Path(binding['folder'])
+    for key in ('source', 'preset'):
+        path = root / binding[key]
+        if path.is_symlink() or not path.is_file() or adobe_ame.digest(path) != binding[key + '_sha256']:
+            raise AdobeError('AME ' + key + ' changed since authorization; the output cannot be attributed to it')
+
+
+def record_submission(project, job_id, adobe_job_id, evidence, ame_folder=None):
     """Record an operator's observation, never claim an automated application call."""
     if not adobe_job_id.strip() or not evidence.strip():
         raise AdobeError('Observed Adobe job ID and evidence are required')
+    binding = ame_binding(ame_folder, adobe_job_id) if ame_folder else None
     with locked(project, job_id) as path:
         data = load(path)
         if data['state'] != 'prepared':
@@ -140,6 +166,8 @@ def record_submission(project, job_id, adobe_job_id, evidence):
         if digest(data['preset']) != data['preset_sha256']:
             raise AdobeError('Preset changed after preparation')
         data['adobe_job_id'] = adobe_job_id
+        if binding:
+            data['ame_binding'] = binding
         data['submission'] = 'operator-observed; not submitted by this tool'
         return transition(path, data, 'submitted', evidence)
 
@@ -191,6 +219,8 @@ def verify(project, job_id):
         if data['state'] not in {'submitted', 'uncertain', 'qa_failed', 'verified'}:
             raise AdobeError('Verification requires a recorded external submission')
         output = inside(project, Path(project) / data['output'])
+        if data.get('ame_binding'):
+            check_ame_inputs(data['ame_binding'])
         if not output.is_file():
             archive_verification(data)
             transition(path, data, 'qa_failed', 'Output is missing; previous verification invalidated')
@@ -251,6 +281,7 @@ def main():
     q.add_argument('--duration', type=float, required=True); q.add_argument('--fps', type=float, default=30)
     q = sub.add_parser('record-submission')
     q.add_argument('id'); q.add_argument('--adobe-job-id', required=True); q.add_argument('--evidence', required=True)
+    q.add_argument('--ame-folder', help='AME job folder: require its observations to carry this job ID and generation')
     for name in ['inspect', 'reconcile', 'verify']:
         sub.add_parser(name).add_argument('id')
     a = p.parse_args()
@@ -258,7 +289,7 @@ def main():
         if a.command == 'prepare':
             data = prepare(a.project, a.id, a.output, a.preset, a.sequence, a.platform, a.duration, a.fps)
         elif a.command == 'record-submission':
-            data = record_submission(a.project, a.id, a.adobe_job_id, a.evidence)
+            data = record_submission(a.project, a.id, a.adobe_job_id, a.evidence, a.ame_folder)
         else:
             data = globals()[a.command](a.project, a.id)
         print(json.dumps(data, indent=2))
