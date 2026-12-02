@@ -1,0 +1,20 @@
+{
+  "id": "reference-gate",
+  "section": "editorial",
+  "title": "Reference conformance gate",
+  "app": "none",
+  "status": "working",
+  "summary": "Re-measures an export against a reference film's fingerprint, or against the pacing blueprint it was cut to (--self-check): cut rate, shot-length distribution, pacing curve, time on black, cuts on the beat, loudness and quiet moments, on-screen text. Each metric gets PASS, NEAR, MISS or N/A, a tolerance and a hint about what to adjust. It measures resemblance, not quality.",
+  "requires": [
+    "ffmpeg (for the fingerprints)",
+    "Python 3 standard library"
+  ],
+  "command": "python3 scripts/reference_gate.py OUT/ref.fingerprint.json OUT/rough.fingerprint.json OUT [--self-check] [--music-json TRACK.music.json]",
+  "evidence": "Synthetic run in a temporary folder: ffmpeg colour-bar and test-pattern clips with known hard cuts (a 20.5 s reference of 10 shots with a 1 s quiet dip, a 14 s rough cut of 8 shots). reference_fingerprint.py found all 9 reference cuts without a cut list; the rough cut was fingerprinted with --review --cuts-file. The gate wrote JSON and Markdown in 0.24 s: 7 PASS, 5 NEAR, 1 MISS, 1 N/A against the reference, and 20 PASS, 6 NEAR, 4 MISS, 1 N/A in --self-check against the 14 s blueprint. tests/test_reference_gate.py repeats this on every run. Not yet run on a production export.",
+  "preview": {
+    "kind": "none",
+    "generate": "",
+    "path": ""
+  },
+  "editable_source": null
+}
