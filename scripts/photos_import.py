@@ -233,14 +233,12 @@ def present_in_project(root, assets, max_age_hours=24.0):
     """Read-only: which selected assets already have a file in the project with the same name and size, using the
     cached PhotoKit index (photos_verify.py index) when it is fresh. It never queries Photos itself."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import photos_verify as PV
-    doc, stale = PV.load_index(max_age_hours)
+    import photos_lib as PL
+    doc, stale = PL.load_index(max_age_hours)
     if doc is None or stale:
         return {'status': 'no-index' if doc is None else 'stale', 'reasons': stale,
                 'note': 'run `photos_verify.py index --refresh` to compare the selection with the project'}
-    resources = {}
-    for r in doc['resources']:
-        resources.setdefault(r['id'].split('/')[0], []).append(r)
+    resources = PL.by_asset(doc['resources'])
     local = {}
     for folder, dirs, names in os.walk(root):
         dirs[:] = [d for d in dirs if d != '.film-editor' and not d.startswith('.')]

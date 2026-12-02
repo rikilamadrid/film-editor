@@ -1,16 +1,23 @@
-// photos_kit: read-only PhotoKit access for SPLICE 87 (scripts/photos_verify.py compiles and caches it).
+// photos_kit: read-only PhotoKit access for SPLICE 87, the ONE Photos helper (swift_tools.py compiles and caches it;
+// photos_lib.py wraps it for photos_verify.py, photos_import.py and media_catalog.py).
 //
 //   photos_kit status                                   authorization as JSON; never prompts
 //   photos_kit index --out FILE [--progress-every N]    JSON array of original resources; no network
 //   photos_kit hash --id ID --size BYTES [--timeout S]  streams ONE resource into SHA-256; writes no file
+//   photos_kit export --id ID --size BYTES --out DIR [--name NAME] [--timeout S]
+//                                                       writes ONE original resource (network allowed) to DIR/NAME
 //
 // index rows: {id, name, type, size, local, date, media, dur}. size and local come from undocumented resource keys
 // ("fileSize", "locallyAvailable"): null means unknown. Only original resource types are listed (photo, video,
 // fullSizePhoto, fullSizeVideo, alternatePhoto); edits are never compared.
 // hash prints "<sha256> <bytes>" and exits 0 ok; 1 error (network, iCloud unavailable, cancelled, throttled,
 // timeout: retry later, never a mismatch); 2 asset or resource of that size not found; 3 no Photos access;
-// 64 usage error. Subcommands are dispatched by name so others (for example an `export` of originals for
-// media_catalog.py fetch) can be added without changing these; none writes inside a .photoslibrary package.
+// 64 usage error. Subcommands are dispatched by name; none writes inside a .photoslibrary package.
+// export (media_catalog.py fetch) writes a hidden temporary name in DIR with PHAssetResourceManager.writeData, checks
+// the byte count, makes the file read-only (0444) and renames it atomically to NAME (default: the resource's original
+// file name), then prints "<path> <bytes>". Same exit codes as hash; 64 also for a destination inside a
+// .photoslibrary package or a NAME with a path separator. An existing NAME of the same size is kept (exit 0: a resumed
+// fetch); of another size it is an error (exit 1), never overwritten.
 // The output of index contains personal identifiers: keep it private, never commit it.
 //
 // Authorization is only ever read (PHPhotoLibrary.authorizationStatus(for: .readWrite)), never requested:
@@ -27,7 +34,8 @@ func fail(_ message: String, _ code: Int32) -> Never {
 }
 
 func usage() -> Never {
-    fail("usage: photos_kit status | index --out FILE [--progress-every N] | hash --id ID --size BYTES [--timeout SECONDS]", 64)
+    fail("usage: photos_kit status | index --out FILE [--progress-every N] | hash --id ID --size BYTES [--timeout SECONDS]"
+         + " | export --id ID --size BYTES --out DIR [--name NAME] [--timeout SECONDS]", 64)
 }
 
 func option(_ args: [String], _ name: String) -> String? {
@@ -75,13 +83,17 @@ func status() {
     print(String(data: data, encoding: .utf8) ?? "{}")
 }
 
+func refuseLibrary(_ path: String) {
+    if URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().pathComponents
+        .contains(where: { $0.lowercased().hasSuffix(".photoslibrary") }) {
+        fail("REFUSING: \(path) is inside a Photos library package", 64)
+    }
+}
+
 func index(_ args: [String]) {
     guard let out = option(args, "--out") else { usage() }
     let every = Int(option(args, "--progress-every") ?? "1000") ?? 1000
-    if URL(fileURLWithPath: out).standardizedFileURL.resolvingSymlinksInPath().pathComponents
-        .contains(where: { $0.lowercased().hasSuffix(".photoslibrary") }) {
-        fail("REFUSING: \(out) is inside a Photos library package", 64)
-    }
+    refuseLibrary(out)
     _ = requireAccess()
     var rows: [[String: Any]] = []
     var assets = 0
@@ -150,12 +162,66 @@ func hash(_ args: [String]) {
     print(d.hex(), d.bytes)
 }
 
+final class Outcome: @unchecked Sendable {
+    var error: Error?
+}
+
+func export(_ args: [String]) {
+    guard let id = option(args, "--id"), let want = Int64(option(args, "--size") ?? ""), want > 0,
+          let outDir = option(args, "--out") else { usage() }
+    let timeout = Double(option(args, "--timeout") ?? "0") ?? 0
+    refuseLibrary(outDir)
+    if let n = option(args, "--name"), n.isEmpty || n.contains("/") || n.hasPrefix(".") {
+        fail("REFUSING: --name must be a plain file name", 64)
+    }
+    _ = requireAccess()
+    guard let a = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject else { fail("asset not found", 2) }
+    guard let r = PHAssetResource.assetResources(for: a).first(where: { ORIGINAL_TYPES.contains($0.type) && size($0) == want })
+    else { fail("no original resource of that size", 2) }
+    let name = option(args, "--name") ?? r.originalFilename
+    let fm = FileManager.default
+    let dir = URL(fileURLWithPath: outDir)
+    do { try fm.createDirectory(at: dir, withIntermediateDirectories: true) } catch {
+        fail("error: cannot create \(outDir): \(error.localizedDescription)", 1)
+    }
+    let final = dir.appendingPathComponent(name)
+    if let attrs = try? fm.attributesOfItem(atPath: final.path), let have = attrs[.size] as? NSNumber {
+        if have.int64Value == want { print(final.path, want); exit(0) }      // already exported: resumed run
+        fail("error: \(final.path) exists with \(have.int64Value) bytes, expected \(want); not overwritten", 1)
+    }
+    let tmp = dir.appendingPathComponent(".\(name).\(getpid()).part")
+    _ = try? fm.removeItem(at: tmp)
+    let o = PHAssetResourceRequestOptions()
+    o.isNetworkAccessAllowed = true                     // iCloud-only originals are downloaded by Photos
+    let done = Outcome()
+    let sem = DispatchSemaphore(value: 0)
+    PHAssetResourceManager.default().writeData(for: r, toFile: tmp, options: o) { done.error = $0; sem.signal() }
+    if timeout > 0 && sem.wait(timeout: .now() + timeout) == .timedOut {
+        _ = try? fm.removeItem(at: tmp)
+        fail("error: timed out after \(Int(timeout)) s", 1)
+    } else if timeout <= 0 {
+        sem.wait()
+    }
+    if let e = done.error { _ = try? fm.removeItem(at: tmp); fail("error: \(e.localizedDescription)", 1) }
+    let got = ((try? fm.attributesOfItem(atPath: tmp.path))?[.size] as? NSNumber)?.int64Value ?? -1
+    if got != want { _ = try? fm.removeItem(at: tmp); fail("error: wrote \(got) bytes, expected \(want)", 1) }
+    do {
+        try fm.setAttributes([.posixPermissions: 0o444], ofItemAtPath: tmp.path)
+        if rename(tmp.path, final.path) != 0 { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+    } catch {
+        _ = try? fm.removeItem(at: tmp)
+        fail("error: cannot publish \(final.path): \(error.localizedDescription)", 1)
+    }
+    print(final.path, want)
+}
+
 let args = Array(CommandLine.arguments.dropFirst())
 guard let command = args.first else { usage() }
 switch command {
 case "status": status()
 case "index": index(args)
 case "hash": hash(args)
+case "export": export(args)
 default: usage()
 }
 exit(0)

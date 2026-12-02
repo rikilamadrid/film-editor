@@ -25,27 +25,30 @@ backup (iCloud sync can propagate a deletion) and is weaker than "second-indepen
 The index and the results contain personal identifiers: they are private (0600) and never committed.
 
 The PhotoKit tool is scripts/photos_kit.swift, compiled on demand and cached (keyed by source hash) under
-FILM_EDITOR_HOME/cache/bin/; nothing is ever written inside a .photoslibrary package.
+FILM_EDITOR_HOME/cache/bin/ (swift_tools.py); the helper, the index and matching are shared with photos_import.py and
+media_catalog.py through photos_lib.py. Nothing is ever written inside a .photoslibrary package.
 SPLICE87_PHOTOKIT or --photokit points at another binary (tests use a fake).
 Exit codes: 0 done; 1 usage or failure; 2 done with mismatches; 3 no Photos access; 4 stopped at the floor.
 """
 import argparse
-import datetime as dt
 import hashlib
 import json
 import os
-import shutil
+import shutil  # noqa: F401  (tests patch PV.shutil.which for the compile path)
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from splice_home import data_home  # noqa: E402
+import photos_lib as PL  # noqa: E402
+from photos_lib import (NoAccess, Matcher, append_private, auth_message, build_index, cache_dir,  # noqa: E402,F401
+                        index_path, library_mtime, library_path, load_index, now, private_dir, read_jsonl,
+                        refuse_photos_library, staleness, write_private_json)
 import storage as S  # noqa: E402
 
-SCHEMA = 1
+SCHEMA = PL.SCHEMA
 EVIDENCE = "photos-verified"
 EVIDENCE_NOTE = "another accessible copy in Apple Photos on the same account; not an independent backup"
 RESULTS_REL = ".film-editor/photos-verify/results.jsonl"
@@ -53,18 +56,10 @@ SOURCE_PARTS = {"footage", "originals", "original", "source", "sources", "camera
 MEDIA = {".jpg", ".jpeg", ".heic", ".heif", ".png", ".gif", ".tif", ".tiff", ".webp", ".bmp", ".dng", ".cr2", ".cr3",
          ".arw", ".nef", ".raf", ".orf", ".rw2", ".raw", ".srw", ".pef", ".mov", ".mp4", ".m4v", ".avi", ".3gp",
          ".mts", ".m2ts", ".mkv", ".insv", ".insp"}
-DEFAULT_LIBRARY = Path.home() / "Pictures" / "Photos Library.photoslibrary"
-AUTH = {0: "not-determined", 1: "restricted", 2: "denied", 3: "authorized", 4: "limited"}
+DEFAULT_LIBRARY = PL.DEFAULT_LIBRARY
+AUTH = PL.AUTH
 EXIT_DONE, EXIT_FAIL, EXIT_MISMATCH, EXIT_NO_ACCESS, EXIT_FLOOR = 0, 1, 2, 3, 4
 RUN = subprocess.run         # injectable
-
-
-class NoAccess(Exception):
-    pass
-
-
-def now():
-    return dt.datetime.now(dt.timezone.utc).isoformat()
 
 
 def gb(n):
@@ -79,225 +74,18 @@ def sha256(path):
     return h.hexdigest()
 
 
-def refuse_photos_library(path):
-    """Never write inside a Photos library package (the bundle belongs to Photos)."""
-    p = Path(path).expanduser().resolve()
-    if any(part.casefold().endswith(".photoslibrary") for part in p.parts):
-        raise SystemExit(f"REFUSING: {p} is inside a Photos library package")
-    return p
-
-
-def private_dir(path):
-    path = refuse_photos_library(path)
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return path
-
-
-def write_private_json(path, doc):
-    path = refuse_photos_library(path)
-    private_dir(path.parent)
-    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(doc, f, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-
-
-def append_private(path, record):
-    path = refuse_photos_library(path)
-    private_dir(path.parent)
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    try:
-        os.write(fd, (json.dumps({"at": now(), **record}, ensure_ascii=False, sort_keys=True) + "\n").encode())
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
-def read_jsonl(path):
-    out = []
-    if Path(path).is_file():
-        for line in Path(path).read_text(errors="replace").splitlines():
-            try:
-                out.append(json.loads(line))
-            except ValueError:
-                continue                      # a torn last line from an interrupted run
-    return out
-
-
-# ---------------------------------------------------------------- the PhotoKit tool
+# ---------------------------------------------------------------- the PhotoKit tool (shared: photos_lib.py)
 
 def photokit_bin(explicit=None):
-    exe = explicit or os.environ.get("SPLICE87_PHOTOKIT")
-    if exe:
-        return str(Path(exe).expanduser())
-    src = Path(__file__).with_name("photos_kit.swift")
-    if sys.platform != "darwin" or not shutil.which("swiftc"):
-        raise SystemExit("missing dependency: Apple Photos verification needs macOS with swiftc (Xcode Command Line "
-                         "Tools); the tool is scripts/photos_kit.swift")
-    cache = data_home() / "cache" / "bin"          # shared with the other compiled Swift tools, keyed by source hash
-    exe = cache / f"photos_kit-{hashlib.sha256(src.read_bytes()).hexdigest()[:12]}"
-    if exe.is_file() and os.access(exe, os.X_OK):
-        return str(exe)
-    cache.mkdir(parents=True, exist_ok=True)
-    tmp = cache / f".photos_kit.{os.getpid()}"
-    r = RUN(["swiftc", "-O", str(src), "-o", str(tmp)], capture_output=True, text=True)
-    if r.returncode:
-        tmp.unlink(missing_ok=True)
-        raise SystemExit(f"photos_kit.swift failed to compile:\n{r.stderr[-800:]}")
-    os.replace(tmp, exe)
-    return str(exe)
+    return PL.photokit_bin(explicit, run=lambda *a, **k: RUN(*a, **k))
 
 
 def authorization(exe):
-    r = RUN([exe, "status"], capture_output=True, text=True, timeout=60)
-    try:
-        doc = json.loads(r.stdout)
-    except ValueError:
-        raise SystemExit(f"photos_kit status failed ({r.returncode}): {(r.stdout + r.stderr).strip()[-400:]}")
-    code = int(doc.get("status", -1))
-    return {"status": code, "name": doc.get("name") or AUTH.get(code, "unknown"), "access": code in (3, 4),
-            "limited": code == 4}
-
-
-def auth_message(a):
-    if not a["access"]:
-        return (f"no Photos access ({a['name']}). Grant it to the app running this tool in System Settings > "
-                "Privacy & Security > Photos (this tool never asks: a prompt cannot be answered unattended).")
-    if a["limited"]:
-        return "limited Photos access: assets not shared with this app are hidden, so results are incomplete."
-    return "full Photos access."
-
-
-# ---------------------------------------------------------------- the index
-
-def cache_dir():
-    return data_home() / "cache" / "photos"
-
-
-def index_path():
-    return cache_dir() / "index.json"
-
-
-def library_path():
-    return Path(os.environ.get("SPLICE87_PHOTOS_LIBRARY") or DEFAULT_LIBRARY)
-
-
-def library_mtime():
-    """mtime of the library bundle (a stat of the folder only: nothing inside the bundle is read)."""
-    try:
-        return os.stat(library_path()).st_mtime
-    except OSError:
-        return None
-
-
-def build_index(exe, progress=None):
-    a = authorization(exe)
-    if not a["access"]:
-        raise NoAccess(auth_message(a))
-    d = private_dir(cache_dir())
-    raw = d / f".raw-{os.getpid()}.json"
-    try:
-        tail = []
-        with subprocess.Popen([exe, "index", "--out", str(raw)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                              text=True) as p:
-            for line in p.stderr:
-                tail = (tail + [line])[-20:]
-                if progress and line.startswith("progress"):
-                    progress(line.strip())
-        code, err = p.returncode, "".join(tail)
-        if code == 3:
-            raise NoAccess(err.strip() or "no Photos access")
-        if code:
-            raise SystemExit(f"photos_kit index failed ({code}): {err.strip()[-400:]}")
-        rows = json.loads(raw.read_text())
-    finally:
-        raw.unlink(missing_ok=True)
-    resources = []
-    for r in rows if isinstance(rows, list) else []:
-        if not isinstance(r, dict) or not r.get("id") or not r.get("name"):
-            continue
-        size = r.get("size")
-        size = int(size) if isinstance(size, (int, float)) and size > 0 else None   # nil / -1: unknown
-        local = r.get("local") if isinstance(r.get("local"), bool) else None
-        resources.append({"id": r["id"], "name": str(r["name"]), "type": r.get("type"), "size": size, "local": local,
-                          "date": r.get("date"), "media": r.get("media"), "dur": r.get("dur")})
-    doc = {"schema": SCHEMA, "kind": "splice87/photos-index", "created_at": now(), "created_epoch": time.time(),
-           "authorization": a, "library": {"path": str(library_path()), "mtime": library_mtime()},
-           "count": {"resources": len(resources), "assets": len({r["id"] for r in resources}),
-                     "unknown_size": sum(r["size"] is None for r in resources)},
-           "resources": resources}
-    write_private_json(index_path(), doc)
-    return doc
-
-
-def staleness(doc, max_age_hours=24.0):
-    """Why the cached index may be out of date (empty list: fresh)."""
-    why = []
-    age = (time.time() - float(doc.get("created_epoch") or 0)) / 3600
-    if age > max_age_hours:
-        why.append(f"{age:.1f} h old (max {max_age_hours:g} h)")
-    lib = (doc.get("library") or {}).get("mtime")
-    cur = library_mtime()
-    if lib is not None and cur is not None and abs(cur - lib) > 1:
-        why.append("the Photos library changed since it was indexed")
-    return why
-
-
-def load_index(max_age_hours=24.0):
-    p = index_path()
-    if not p.is_file():
-        return None, ["no index yet"]
-    try:
-        doc = json.loads(p.read_text())
-    except ValueError:
-        return None, ["the cached index is unreadable"]
-    if doc.get("schema") != SCHEMA:
-        return None, ["the cached index has another schema"]
-    return doc, staleness(doc, max_age_hours)
+    return PL.authorization(exe, run=lambda *a, **k: RUN(*a, **k))
 
 
 def get_index(exe, refresh=False, max_age_hours=24.0, log=None):
-    doc, why = (None, ["refresh requested"]) if refresh else load_index(max_age_hours)
-    if doc is None:
-        if log:
-            log(f"indexing the Photos library ({why[0]}; metadata only, no download)")
-        doc = build_index(exe, progress=log)
-        why = []
-    elif why and log:
-        log(f"note: the Photos index is stale ({'; '.join(why)}); `photos_verify.py index --refresh` updates it")
-    return doc, why
-
-
-class Matcher:
-    def __init__(self, resources):
-        self.by_key, self.by_size, self.by_name = {}, {}, {}
-        for r in resources:
-            name = r["name"].casefold()
-            if r["size"]:
-                self.by_key.setdefault((name, r["size"]), []).append(r)
-                self.by_size.setdefault(r["size"], []).append(r)
-            else:
-                self.by_name.setdefault(name, []).append(r)
-
-    def match(self, name, size):
-        """('strong'|'weak'|'name-only'|'none', candidates). Locally available resources first (no download)."""
-        order = lambda c: (c.get("local") is not True, c["id"])  # noqa: E731
-        strong = self.by_key.get((name.casefold(), size))
-        if strong:
-            return "strong", sorted(strong, key=order)
-        weak = self.by_size.get(size)
-        if weak:
-            return "weak", sorted(weak, key=order)
-        if name.casefold() in self.by_name:
-            return "name-only", self.by_name[name.casefold()]
-        return "none", []
+    return PL.get_index(exe, refresh, max_age_hours, log, run=lambda *a, **k: RUN(*a, **k))
 
 
 # ---------------------------------------------------------------- local files
