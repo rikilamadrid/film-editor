@@ -98,12 +98,17 @@ measured proposal; read `references/cleanup.md` for the commands.
   recovering about X GB. Your approved film, source media and its dependencies stay protected. Shall I proceed?"
   X comes from the plan's logical and recoverable sizes, never an estimate of your own. The project stays active.
 - **Final cut** ("this is the final cut", "archive this production", "close this project"): move the lifecycle to
-  Approved (`lifecycle.py set approved`, delivery package checked), then `cleanup.py closeout` with the default
-  `final-cut` profile, and summarise what is kept, what goes and the measured space. Offer `full` when they may
-  revisit the film; `playback` only on their request, and say plainly that it ends timeline re-editing (it needs a
-  second, separate confirmation). Archiving to a Film Vault, when one is configured, is the next offer.
+  Approved (`lifecycle.py set approved`, delivery package checked), archive the final products (`cleanup.py
+  archive-products --vault`, or `--to DIR` without a vault: one folder per film with the final videos, approved covers
+  and extras, provenance in a hidden sidecar), then `cleanup.py closeout` with the default `final-products` profile, and
+  summarise what is kept, what goes and the measured space. If the plan removes the editable project, say plainly that
+  this ends timeline re-editing and apply only after a second, separate yes (`--remove-editable-project`). Offer
+  `final-cut` when the director may re-edit and `full` to keep everything editable; `playback` only on request.
+  "Archive it and free the space": after Local cleanup, `cleanup.py reclaim`, then `lifecycle.py set archived`.
 - **Housekeeping** ("show me what is taking up space", "clean up the experiments", "clean up without touching
-  originals"): `cleanup.py space`, then the matching plan. Originals are never candidates in any profile.
+  originals"): `cleanup.py space`, then the matching plan. Originals go only when a verified vault or second
+  independent copy exists; Apple Photos/iCloud verification alone never counts (it is another accessible copy, not a
+  backup).
 - Never start or offer cleanup while the director is still reviewing a cut; creative approval is not permission to
   remove files. One explicit "yes" to an unchanged plan is enough: apply with its token, then `verify`, and report
   what moved, where it can be recovered (`cleanup.py recover`) and that the Trash frees space only when emptied.
