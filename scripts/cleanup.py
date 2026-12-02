@@ -1801,7 +1801,8 @@ def apply_plan(project, plan_id, confirm, exclude=(), quarantine=None, remove_ed
     dev = root.stat().st_dev
     append_jsonl(journal, {"event": "apply-started", "bucket": str(bucket),
                            "bucket_mac": bucket_mac(plan["plan_id"], str(bucket)), "free_bytes": free_bytes(root),
-                           "excluded": sorted(excluded), "released": released, "pid": os.getpid()})
+                           "excluded": sorted(excluded), "released": released, "pid": os.getpid(),
+                           "remove_editable_project": bool(remove_editable_project)})
     contributed = copy_contributions(root, plan, journal) if plan["contributions"] else 0
     counts = {"moved": 0, "already_done": 0, "missing": 0, "excluded": 0}
     moved_bytes = 0
@@ -2010,6 +2011,30 @@ def checkpoint(project, plan_id, pol=None):
     append_jsonl(d / "journal.jsonl", {"event": "checkpoint", "copies": saved})
     return {"plan_id": plan_id, "checkpoint": saved, "premiere_actions": plan["premiere_actions"],
             "next": "remove the listed sequences through the Premiere connector, save, then make a new plan"}
+
+
+def applied_final_products_plan(root):
+    """The newest final-products closeout of this production that was applied completely, its key and token
+    valid, with the editability confirmation recorded when the plan needed it; None otherwise (lifecycle.py)."""
+    root = Path(root).resolve()
+    base = root / CLEANUP_DIR
+    found = None
+    for d in sorted(base.iterdir()) if base.is_dir() else []:
+        try:
+            plan, d = load_plan(root, d.name)
+        except (Refused, ValueError, OSError):
+            continue
+        if plan.get("operation") != "closeout" or plan.get("profile") != "final-products":
+            continue
+        js = journal_state(d)
+        if not js["completed"] or js["invalid"]:
+            continue
+        starts = [e for e in js["events"] if e.get("event") == "apply-started"]
+        if plan.get("requires_second_confirmation") and not any(e.get("remove_editable_project") for e in starts):
+            continue
+        found = {"plan_id": plan["plan_id"], "moved": len(js["moved"]),
+                 "editable_confirmed": any(e.get("remove_editable_project") for e in starts)}
+    return found
 
 
 def plan_list(project, pol=None):

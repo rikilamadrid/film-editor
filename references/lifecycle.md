@@ -50,6 +50,25 @@ Film Vault (`vault.py`'s UUID and marker check):
    Local cleanup, so Archived can re-verify them after the links are gone. Only the lifecycle state file and
    `.DS_Store` are ignored.
 
+**With a final-products archive** (the default policy) instead of a full envelope, name it on the transition:
+`--products-archive VAULT_RELATIVE` (on the Film Vault, after `cleanup.py archive-products --vault`) or
+`--products-folder DIR` (the local folder `archive-products --to` wrote). Local cleanup and Archived then:
+
+1. re-verify the archive: its `.provenance/manifest.json` lists exactly the folder's files and every one is
+   re-hashed (on the vault through the same UUID, marker and lock checks);
+2. require every local file to be one of: identical to an archived file; an original whose preservation elsewhere
+   is verified now (a copy in the production's verified vault envelope, or a recorded `second-independent-copy`
+   re-hashed; `photos-verified` alone never counts); covered by the recorded exception; or material the applied
+   final-products closeout intentionally left out of the archive (records, notes, what remains of the editable
+   project). That last case needs the `cleanup.py closeout` (profile `final-products`) applied completely, with
+   `--remove-editable-project` recorded in its journal when the plan removed editable material. Unknown files,
+   links and unpreserved originals are never covered by the plan: exception or keep them Approved.
+
+The record says which kind was used (`archive_kind`: `envelope` or `final-products`, plus `products_archive` or
+`products_folder`), and is kept in the archive's `.provenance/lifecycle.json` (outside the products, so the archive
+still verifies) instead of beside an envelope. A recorded envelope (`archive`) stays recorded and is still what
+lets originals count as preserved. Everything about envelopes is unchanged.
+
 **Archived** additionally needs the local cleanup completed: no local files remain but the state file, or every
 remaining file is covered by an explicit exception:
 
@@ -65,9 +84,7 @@ Removing superseded versions while the production stays active, and the final cl
 version cleanup leaves the state unchanged, closeout needs Approved or Local cleanup. The default archive of an
 approved production is **final products only** (`cleanup.py archive-products`: `<Collection>/<Film>/` with the
 films, covers and a hidden `.provenance/` sidecar, copy-first and verified, into the vault or a local folder);
-keeping the editable project is the optional `final-cut` profile. The Local cleanup and Archived guards above still
-verify a complete envelope: a production archived as final products only stays Approved (its local editable
-material removed by the closeout, its originals kept unless verifiably preserved).
+keeping the editable project is the optional `final-cut` profile.
 
 This tool **deletes no media**. The removal itself is `vault.py reclaim-plan` (read-only proposal) and, after the
 director approves the plan, `vault.py reclaim-apply` with the printed token (re-verified against the vault, moved to
@@ -114,6 +131,8 @@ python3 scripts/lifecycle.py verify --project "<root>" --archive "Productions/My
 python3 scripts/lifecycle.py set approved --project "<root>" --by "<agent>" --approved-by "<director>" --deliverable "My Film YT master v03"
 python3 scripts/lifecycle.py set local-cleanup --project "<root>" --by "<agent>" --archive "Productions/My Film"
 python3 scripts/lifecycle.py set archived --project "<root>" --by "<agent>"
+python3 scripts/lifecycle.py set local-cleanup --project "<root>" --by "<agent>" --products-archive "Films/My Film"
+python3 scripts/lifecycle.py verify --project "<root>" --products-folder "/path/Finished Films/My Film"   # read-only
 python3 scripts/lifecycle.py validate "<root>/.film-editor/lifecycle.json"
 ```
 

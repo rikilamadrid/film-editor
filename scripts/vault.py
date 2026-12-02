@@ -382,6 +382,7 @@ def validate_manifest(doc):
 PRODUCTS_SIDECAR = '.provenance'
 PRODUCTS_KIND = 'splice87/final-products-archive'
 PRODUCTS_STAGING = '.staging'
+PRODUCTS_RECORD = 'lifecycle.json'      # the lifecycle record kept in the sidecar (not a product)
 
 
 def copy_verified(original, target, e, stage, check=None):
@@ -422,7 +423,7 @@ def _products_entries(doc):
         key = unicodedata.normalize('NFC', name).casefold()
         if key in seen or not re.fullmatch(r'[a-f0-9]{64}', e.get('sha256', '')) or not isinstance(e.get('size'), int):
             raise VaultError('invalid or duplicate final-products entry')
-        if PurePosixPath(name).parts[0] == PRODUCTS_SIDECAR and name in (f'{PRODUCTS_SIDECAR}/manifest.json',):
+        if name in (f'{PRODUCTS_SIDECAR}/manifest.json', f'{PRODUCTS_SIDECAR}/{PRODUCTS_RECORD}'):
             raise VaultError('an entry uses the reserved manifest path')
         seen.add(key)
     if doc.get('file_count') != len(doc['entries']) or doc.get('total_bytes') != sum(e['size'] for e in doc['entries']):
@@ -502,6 +503,9 @@ def verify_products(folder, check=None, pending=False):
     if not pending and doc.get('status') != 'verified':
         raise VaultError('the final-products archive is not marked verified')
     expected = {e['path'] for e in entries} | {f'{PRODUCTS_SIDECAR}/manifest.json'}
+    record = folder / PRODUCTS_SIDECAR / PRODUCTS_RECORD
+    if record.is_file() and not record.is_symlink():
+        expected.add(f'{PRODUCTS_SIDECAR}/{PRODUCTS_RECORD}')
     actual = set()
     for d, dirs, names in os.walk(folder, followlinks=False, onerror=walk_error):
         for n in dirs + names:

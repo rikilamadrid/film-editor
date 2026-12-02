@@ -950,6 +950,90 @@ class FinalProducts(Base):
         self.assertTrue(any("delivery package" in b for b in plan["blockers"]))
 
 
+class FinalProductsLifecycle(Base):
+    """Local cleanup and Archived accept a verified final-products archive instead of a full envelope."""
+    UNKNOWN = ["exports/old_cut.mp4", "exports/Trip_v01_draft.mp4", "exports/thumbnails/source",
+               "editing/linked", "editing/build_v02/linked-folder"]          # unknown files and outside links
+
+    def setUp(self):
+        super().setUp()
+        self.approve_lifecycle()
+        enrich_delivery(self.prod)
+        self.films = self.tmp / "Films"
+        self.films.mkdir()
+        C.archive_products(self.prod, to=self.films, pol=self.pol, apply=True)
+        self.film = self.films / "Trip"
+        self.other_dev = lambda p: 999 if str(p).startswith(str(self.outside)) else os.stat(p).st_dev  # noqa: E731
+
+    def local_cleanup(self):
+        return L.transition(self.prod, "local-cleanup", "test agent", self.pol, products_folder=str(self.film))
+
+    def closeout(self):
+        plan = self.plan("closeout")
+        self.apply(plan, remove_editable_project=True)
+        return plan
+
+    def preserve_originals(self):
+        classes = C.Context(self.prod, self.pol, "closeout", "final-products", {4}, set(), None, L.load(self.prod),
+                            C.load_versions(self.prod)).classify_all()
+        for rel, c in classes.items():
+            if c["class"] == C.ORIGINAL and not rel.startswith("exports/thumbnails/source"):
+                copy = self.outside / "copies" / rel
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(self.prod / rel, copy)
+                C.record_copy(self.prod, rel, copy, pol=self.pol)
+
+    def test_needs_the_applied_closeout_and_verified_originals(self):
+        with self.assertRaisesRegex(L.Refused, "no final-products closeout was applied"):
+            self.local_cleanup()
+        L.record_exception(self.prod, self.pol, "unknown, kept for review", "director", self.UNKNOWN)
+        self.closeout()
+        with self.assertRaisesRegex(L.Refused, "original without verified preservation"):
+            self.local_cleanup()
+        ev = {"verified_at": "2026-12-01T00:00:00+00:00", "sha256": "0" * 64, "checked": "full"}
+        with mock.patch.object(C.PV, "evidence_map", return_value={"01 - Footage/a.mov": ev}):
+            with self.assertRaisesRegex(L.Refused, "Apple Photos evidence alone is not enough"):
+                self.local_cleanup()
+        self.assertEqual(L.load(self.prod)["state"], "approved")
+
+    def test_local_cleanup_and_archived_with_a_local_final_products_folder(self):
+        L.record_exception(self.prod, self.pol, "unknown, kept for review", "director", self.UNKNOWN)
+        plan = self.closeout()
+        with mock.patch.object(C, "device_of", self.other_dev):
+            self.preserve_originals()
+            doc, _ = self.local_cleanup()
+        self.assertEqual(doc["archive_kind"], "final-products")
+        ev = doc["history"][-1]["evidence"]
+        self.assertEqual(ev["archive_kind"], "final-products")
+        self.assertEqual(ev["closeout_plan"], plan["plan_id"])
+        self.assertGreater(ev["local_matched"], 0)
+        self.assertGreater(ev["local_preserved"], 0)
+        self.assertGreater(ev["local_by_plan"], 0)
+        rec = self.film / ".provenance" / "lifecycle.json"
+        self.assertEqual(json.loads(rec.read_text())["state"], "local-cleanup")
+        self.assertEqual(V.verify_products(self.film)["status"], "verified")   # the record does not break it
+        with self.assertRaisesRegex(L.Refused, "local cleanup is not complete"), \
+                mock.patch.object(C, "device_of", self.other_dev):
+            L.transition(self.prod, "archived", "test agent", self.pol)
+        keep = {self.prod / k for k in self.UNKNOWN}
+        for fp in sorted(self.prod.rglob("*"), reverse=True):          # the director removes the rest
+            if fp.is_symlink() or fp.is_file():
+                if fp != self.prod / L.STATE_FILE and not any(fp == k or k in fp.parents for k in keep):
+                    fp.unlink()
+        with mock.patch.object(C, "device_of", self.other_dev):
+            doc, _ = L.transition(self.prod, "archived", "test agent", self.pol)
+        self.assertEqual(doc["state"], "archived")
+        self.assertEqual(json.loads(rec.read_text())["state"], "archived")
+        V.verify_products(self.film)
+
+    def test_a_damaged_final_products_archive_refuses(self):
+        L.record_exception(self.prod, self.pol, "unknown", "director", self.UNKNOWN)
+        self.closeout()
+        (self.film / "Trip Reel.mp4").write_bytes(b"x")
+        with self.assertRaisesRegex(L.Refused, "final-products archive not verified"):
+            self.local_cleanup()
+
+
 class AdobeDerived(Base):
     """Adobe-generated assets carry <output>.splice87.json (kind splice87/derived-asset)."""
 
@@ -1093,6 +1177,22 @@ class VaultedFinalProducts(Vaulted):
         self.assertEqual(self.vault.verify_products("Films/Trip")["status"], "verified")
         self.assertTrue((envelope / "manifest.json").is_file())               # the old envelope is untouched
         self.vault.verify("Productions/Trip")
+
+
+class VaultedFinalProductsLifecycle(Vaulted):
+    def test_local_cleanup_with_a_vault_final_products_archive(self):
+        C.archive_products(self.prod, vault=True, pol=self.pol, vault_config=self.vcfg, inspector=self.inspector,
+                           apply=True)
+        L.record_exception(self.prod, self.pol, "unknown", "director", ["exports/old_cut.mp4", "exports/Trip_v01_draft.mp4",
+                                                                  "editing/linked", "editing/build_v02/linked-folder"])
+        plan = self.plan_v("final-products")
+        self.apply(plan, vault_config=self.vcfg, inspector=self.inspector, remove_editable_project=True)
+        doc, _ = L.transition(self.prod, "local-cleanup", "test agent", self.pol, products_archive="Films/Trip",
+                              vault_config=self.vcfg, inspector=self.inspector)
+        self.assertEqual(doc["archive_kind"], "final-products")
+        self.assertEqual(doc["archive"], "Productions/Trip")                     # the envelope stays recorded
+        self.assertTrue((self.volume / "Films/Trip/.provenance/lifecycle.json").is_file())
+        self.assertEqual(self.vault.verify_products("Films/Trip")["status"], "verified")
 
 
 class Protection(Base):
