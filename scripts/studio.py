@@ -606,6 +606,7 @@ IMG_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp"}
 DOC_WORDS = re.compile(r"\b(document|letter|page|newspaper|manuscript|scan|text|map|chart|plan|engraving)\b", re.I)
 SAMPLES_MAX = 6
 SAMPLE_EDGE = 1600
+CAPTION_MAX = 60
 
 
 def licence_ok(lic):
@@ -647,6 +648,46 @@ def _first(d, *keys):
     return ""
 
 
+def _date_of(raw):
+    """A year if the date text holds one, else the bounded text."""
+    m = re.search(r"\b(1[0-9]{3}|20[0-9]{2})\b", raw or "")
+    return m.group(1) if m else clean_text(raw, 24)
+
+
+def clean_text(s, limit=CAPTION_MAX):
+    """Plain text for an on-screen label: control characters dropped, whitespace collapsed, length bounded (HTML
+    escaping happens where the page is written)."""
+    t = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", str(s or "")).split())
+    if len(t) > limit:
+        t = t[:limit - 1].rstrip(" ,;:-") + "\u2026"
+    return t
+
+
+def _caption(title, date):
+    date = clean_text(date, 24)
+    if date and date not in str(title):
+        return f"{clean_text(title, max(CAPTION_MAX - len(date) - 2, 12))}, {date}"
+    return clean_text(title, CAPTION_MAX)
+
+
+def localize_demo(component, demo, imgs):
+    """Demo content with the first sample photograph's own caption (and place) when real images are in use;
+    otherwise DEMO unchanged. Deterministic: depends only on the credits."""
+    if not demo or not imgs or imgs.get("generated"):
+        return demo
+    first = next((c for c in imgs.get("credits") or [] if c.get("used_as") == "photograph"), None)
+    if not first:
+        return demo
+    if component == "photo_card" and first.get("caption"):
+        return dict(demo, caption=first["caption"])
+    if component == "location" and first.get("place"):
+        out = {k: v for k, v in demo.items() if k not in ("coord", "locator")}
+        out["place"] = first["place"]
+        out["date"] = first.get("date") or out.get("date")
+        return out
+    return demo
+
+
 def sample_images(src, cache, log=print):
     """Read-only: pick up to six public-domain / CC0 / CC BY images listed in SRC/PROVENANCE.json and write small
     derivatives (<= 1600 px) into the cache. Returns an image set, or None (the generated stand-ins are used)."""
@@ -675,7 +716,9 @@ def sample_images(src, cache, log=print):
             continue
         kind = " ".join(_first(it, k) for k in ("kind", "type", "category", "tags", "title", "description"))
         picked.append({"path": f, "title": _first(it, "title", "name") or Path(rel).stem, "source": _first(it, "source", "source_url", "url", "page", "institution", "collection"),
-                       "author": _first(it, "author", "creator", "artist", "photographer"), "licence": lic, "attribution": attrib,
+                       "author": _first(it, "author", "creator", "artist", "photographer"), "licence": lic,
+                       "date": _date_of(_first(it, "date", "date_created", "created", "year", "dated", "date_taken")),
+                       "place": clean_text(_first(it, "place", "location", "city", "where"), 40), "attribution": attrib,
                        "doc": bool(DOC_WORDS.search(kind))})
     if not picked:
         log("sample images: no public-domain, CC0 or CC BY images listed; using generated images")
@@ -683,7 +726,7 @@ def sample_images(src, cache, log=print):
     docs = [x for x in picked if x["doc"]][:1]
     photos = [x for x in picked if not x["doc"]][:SAMPLES_MAX - len(docs)]
     chosen = photos + docs
-    key = sha({"v": "samples-1", "edge": SAMPLE_EDGE, "files": [(x["title"], x["path"].name, x["path"].stat().st_size, int(x["path"].stat().st_mtime)) for x in chosen]})[:16]
+    key = sha({"v": "samples-2", "edge": SAMPLE_EDGE, "files": [(x["title"], x["date"], x["place"], x["path"].name, x["path"].stat().st_size, int(x["path"].stat().st_mtime)) for x in chosen]})[:16]
     d = cache / "samples" / key
     if not (d / "set.json").is_file():
         part = cache / "samples" / (key + ".part")
@@ -706,7 +749,8 @@ def sample_images(src, cache, log=print):
         if photos:
             shutil.copy2(part / "p1.jpg", part / "backdrop.jpg")
         credits = [{"title": x["title"], "source": x["source"], "author": x["author"], "licence": x["licence"],
-                    "attribution": x["attribution"], "used_as": "document" if x["doc"] else "photograph"} for x in chosen]
+                    "attribution": x["attribution"], "used_as": "document" if x["doc"] else "photograph",
+                    "date": x["date"], "place": x["place"], "caption": _caption(x["title"], x["date"])} for x in chosen]
         (part / "set.json").write_text(json.dumps({"credits": credits}, indent=1, ensure_ascii=False))
         shutil.rmtree(d, ignore_errors=True)
         part.rename(d)
@@ -988,6 +1032,7 @@ def build_site(out, quick=False, no_render=False, families=None, catalog_dirs=No
         if comp in GEO_COMPONENTS and not geo:
             previews[(fam, comp)] = {"note": "Needs Natural Earth data: run `python3 scripts/geodata.py fetch`."}
             continue
+        content = localize_demo(comp, content, imgs)
         key_probe = motion_key(comp, fam, 0, content, imgs)
         cached = (cache / "motion" / key_probe / "meta.json").is_file()
         if not render and not cached:
@@ -1289,7 +1334,7 @@ def render_page(c, build_s=None):
     for comp, spec in mk.COMPONENTS.items():
         ent = motion_cat.get(comp, {"id": f"motion.{comp}", "status": "working", "evidence": "", "requires": []})
         ent_reg = reg_by_id.get(ent["id"], ent)
-        demo = shown_content(ent.get("demo") or {})
+        demo = shown_content(localize_demo(comp, ent.get("demo") or {}, c["imgs"]) or {})
         vids = []
         for fm in fam_tabs:
             m = c["previews"].get((fm, comp))
