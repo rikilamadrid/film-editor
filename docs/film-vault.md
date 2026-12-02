@@ -24,7 +24,7 @@ python3 scripts/vault.py register "/Volumes/Archive Drive"
 python3 scripts/vault.py status
 ```
 
-Private configuration defaults to `~/.film-editor/vault.json` (or `FILM_EDITOR_HOME/vault.json`). Each command accepts
+Private configuration defaults to `~/.splice87/vault.json` (or `FILM_EDITOR_HOME/vault.json`). Each command accepts
 `--config FILE`. The real mounted volume UUID and `.film-editor-vault.json` marker must match. A disconnected or
 swapped drive fails closed, even when another folder has the same name. Do not work around that failure by creating
 the missing drive directory on internal storage.

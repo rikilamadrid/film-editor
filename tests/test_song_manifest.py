@@ -109,7 +109,7 @@ class Lyrics(unittest.TestCase):
         self.assertEqual(cmd[:3], ["whisper-cli", "-m", "/models/m.bin"])
         self.assertIn("-oj", cmd)
         self.assertEqual(cmd[cmd.index("-l") + 1], "es")
-        self.assertEqual(M.DEFAULT_MODEL, "~/.film-editor/models/ggml-large-v3-turbo.bin")
+        self.assertEqual(M.DEFAULT_MODEL, "models/ggml-large-v3-turbo.bin")   # under the data home
 
     def test_missing_model_is_a_clear_error(self):
         with self.assertRaisesRegex(M.ManifestError, "whisper model not found"):

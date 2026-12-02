@@ -29,7 +29,7 @@ Commands:
       yt_acquire.py requires it and refuses videos from other channels.
   status   [--archive DIR]                     counts, sources, last scans, dependency versions
 
-Archive location: FILM_EDITOR_HOME/archives/youtube/<name>/ (default ~/.film-editor/...), or --archive DIR.
+Archive location: FILM_EDITOR_HOME/archives/youtube/<name>/ (default ~/.splice87/...), or --archive DIR.
 It holds archive.json (the manifest), details/<id>.json, log.jsonl and, if asked, thumbs/. It never goes in
 the skill's repository. Exit codes: 0 ok, 1 nothing succeeded or bad input, 2 partial (some inputs failed).
 """

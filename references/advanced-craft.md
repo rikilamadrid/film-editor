@@ -1,6 +1,6 @@
 # Advanced editorial craft
 
-Extends `references/craft.md`. Use it when writing treatments and paper edits, when cutting, and when a cut feels wrong. Sources, examples and evidence levels: `~/.film-editor/research/editorial-craft.md` and `music-sound.md`.
+Extends `references/craft.md`. Use it when writing treatments and paper edits, when cutting, and when a cut feels wrong. Sources, examples and evidence levels: `~/.splice87/research/editorial-craft.md` and `music-sound.md`.
 
 Frame counts here are starting values at 30 fps, mostly from general practice rather than a cited source. Adjust by the director's eye and ear, and say so when reporting. Premiere steps name tools from `references/premiere.md`; "verified" and "unverified" mean what they mean there.
 

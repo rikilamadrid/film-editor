@@ -1,6 +1,6 @@
 # Sound and music
 
-Extends sections 5 and 7 of `references/craft.md` and section 4 of `references/advanced-craft.md`. Use it at stage 5 (soundtrack), stage 7 onward (cutting) and stage 10 (music supervision). Sound design and mixing have their own references (§5). Sources and evidence levels: `~/.film-editor/research/music-sound.md`.
+Extends sections 5 and 7 of `references/craft.md` and section 4 of `references/advanced-craft.md`. Use it at stage 5 (soundtrack), stage 7 onward (cutting) and stage 10 (music supervision). Sound design and mixing have their own references (§5). Sources and evidence levels: `~/.splice87/research/music-sound.md`.
 
 You cannot hear. Every judgement of sync, level and feel is the director's. Your part is to prepare a correct map, place things precisely, measure what can be measured, and say which is which. Numbers are starting values at 30 fps.
 

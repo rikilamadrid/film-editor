@@ -39,7 +39,7 @@ cd ~/src/splice87
 |---|---|
 | `--claude-dir DIR` (repeatable) | Link into other Claude Code profiles, e.g. `--claude-dir ~/.claude --claude-dir ~/.claude-studio` |
 | `--no-claude` | Only the shared `~/.agents/skills` link |
-| `--replace-existing` | If an older install is in the way, move it to `~/.film-editor/backups/` (never deleted). `--no-legacy` skips the `film-editor` compatibility links. An older `film-editor` link that points at this clone is migrated automatically |
+| `--replace-existing` | If an older install is in the way, move it to `~/.splice87/backups/` (never deleted). `--no-legacy` skips the `film-editor` compatibility links. An older `film-editor` link that points at this clone is migrated automatically |
 | `--dry-run` | Show what would happen |
 
 Run it again any time; it only reports what is already correct. Update with `./install.sh update` (a fast-forward `git pull`). Remove with `./install.sh uninstall`, which deletes only links that point to your clone.
@@ -63,6 +63,12 @@ ln -s ~/src/splice87 .claude/skills/splice87
 
 Or let the skill do it, along with the connector and deny-list files (step 4).
 
+### Upgrading from Film Editor
+
+From your existing clone: `git pull && ./install.sh`, then, between sessions, `./install.sh migrate-home` to move
+`~/.film-editor` to `~/.splice87` (the old path stays as a link, so recorded paths keep working). Productions need no
+changes. Details: [1.12.1 release notes](releases/1.12.1.md).
+
 ### Check that it is loaded
 
 From any folder, ask your agent "Which skills do you have for film editing?" or, in Claude Code, run `/splice87` (the former `/film-editor` still works). The agent should name `splice87`. If it doesn't, see [Troubleshooting](troubleshooting.md).
@@ -70,7 +76,7 @@ From any folder, ask your agent "Which skills do you have for film editing?" or,
 ## 3. Connect Premiere Pro
 
 1. Install prmcp by following [its README](https://github.com/zahediamrei/prmcp). In Premiere, open **Window → Extensions → Premiere Connector**.
-2. Record where the server lives, once per machine. This writes `~/.film-editor/connector.json`:
+2. Record where the server lives, once per machine. This writes `~/.splice87/connector.json`:
 
    ```sh
    S=~/.agents/skills/splice87/scripts
@@ -118,7 +124,7 @@ The analysis cache goes to `<project>/.film-editor/analysis/`, never into the fo
 
 ## 6. Your taste, kept between films
 
-`~/.film-editor/` (or `$FILM_EDITOR_HOME`) holds what the agent learns about you:
+`~/.splice87/` (or `$FILM_EDITOR_HOME`) holds what the agent learns about you:
 
 | File | What |
 |---|---|

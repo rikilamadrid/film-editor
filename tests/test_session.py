@@ -50,12 +50,13 @@ def parser():
 def configure(argv=None):
     """Parse options, make the scratch home, import session.py. Returns False when no harness process is found."""
     global REAL_HOME, ARGS, SCRIPT, SCRATCH, S, ME, REAL_BEFORE, _SAVED_HOME
-    REAL_HOME = Path(os.environ.get("FILM_EDITOR_HOME", Path.home() / ".film-editor"))
+    REAL_HOME = Path(os.environ.get("FILM_EDITOR_HOME") or os.environ.get("SPLICE87_HOME") or
+                     (Path.home() / ".splice87" if (Path.home() / ".splice87").exists() else Path.home() / ".film-editor"))
     ARGS = parser().parse_args(argv)
     SCRIPT = Path(ARGS.script).resolve() if ARGS.script else Path(__file__).resolve().parents[1] / "scripts" / "session.py"
     SCRATCH = Path(ARGS.scratch or tempfile.mkdtemp(prefix="film-editor-session-tests-")).resolve()
     SCRATCH.mkdir(parents=True, exist_ok=True)
-    assert not str(SCRATCH).startswith(str(REAL_HOME)), "scratch must not be inside ~/.film-editor"
+    assert not str(SCRATCH).startswith(str(REAL_HOME)), "scratch must not be inside the real data home"
     _SAVED_HOME = os.environ.get("FILM_EDITOR_HOME")
     os.environ["FILM_EDITOR_HOME"] = str(SCRATCH / "_import-home")
     spec = importlib.util.spec_from_file_location("session", SCRIPT)

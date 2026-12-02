@@ -4,7 +4,7 @@ description: Former name of SPLICE 87 (splice87). Kept so the /film-editor comma
 license: MIT
 compatibility: Compatibility alias. Needs the SPLICE 87 repository root (two folders up from this file) and the same environment as SPLICE 87.
 metadata:
-  version: "1.12.0"
+  version: "1.12.1"
   author: "Lamadrid Labs"
   repository: "https://github.com/rikilamadrid/splice87"
 ---
@@ -15,4 +15,4 @@ metadata:
 
 1. Read `../../SKILL.md` (this folder's grandparent, the repository root's `SKILL.md`; resolve the link first, so the path is the real repository root) and follow it completely, as if it had been invoked as `/splice87`.
 2. Resolve every relative path from that file (`references/`, `scripts/`, `assets/`) against the repository root, not against this `compat/film-editor/` folder.
-3. Personal data keeps its original location (`~/.film-editor/`, `$FILM_EDITOR_HOME`, `<project>/.film-editor/`); nothing moves.
+3. Personal data lives in `~/.splice87/` (after `install.sh migrate-home`, the old `~/.film-editor/` is a link to it; before that the old folder is used as is). `$FILM_EDITOR_HOME` and each project's `.film-editor/` folder are unchanged.

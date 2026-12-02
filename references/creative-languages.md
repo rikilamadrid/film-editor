@@ -1,6 +1,6 @@
 # Creative languages
 
-Use this at stage 4, to make three treatments that differ in kind and not only in tempo, and whenever a film starts to look like every other travel film. It is a synthesis from the reference research (`~/.film-editor/research/creative-references.md`), not a measurement of anyone's films; the shot lengths are working ranges for a 3–5 minute film.
+Use this at stage 4, to make three treatments that differ in kind and not only in tempo, and whenever a film starts to look like every other travel film. It is a synthesis from the reference research (`~/.splice87/research/creative-references.md`), not a measurement of anyone's films; the shot lengths are working ranges for a 3–5 minute film.
 
 Choose a coherent governing point of view; combine languages when the shifts have a story function. Do not cap their number mechanically. Name the changes and why they belong.
 

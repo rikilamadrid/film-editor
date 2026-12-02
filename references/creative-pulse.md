@@ -10,7 +10,7 @@ If they do, the harness's scheduler can run `python3 scripts/creative_pulse.py s
 whether a refresh is due (more than 90 days since the latest dated reference or pulse-log entry) and changes nothing.
 
 - `creative_pulse.py status`: the dates found in `references/creative-library.md`, the reference study and the private
-  `~/.film-editor/research/pulse-log.md`, and whether a refresh is due.
+  `~/.splice87/research/pulse-log.md`, and whether a refresh is due.
 - `creative_pulse.py plan`: the worklist, bounded on purpose: **verify 2** existing references still hold, **add at
   most 3** new references from outside the usual circle (documentary, travel, short-form, motion design, cartography,
   music videos, typography, music supervision, sound design), and **turn at most 2** discoveries into technique cards

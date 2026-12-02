@@ -92,7 +92,7 @@ For every sound decision of consequence (a music entry, a transition, an SFX, a 
 
 | | Value |
 |---|---|
-| Reference | the director's approved reference mix, recorded in `~/.film-editor/sonic-profile.md` (integrated loudness, LRA, true peak, limiter or not) |
+| Reference | the director's approved reference mix, recorded in `~/.splice87/sonic-profile.md` (integrated loudness, LRA, true peak, limiter or not) |
 | YouTube | target −16.5, accepted **−17 to −16** LUFS |
 | Instagram Reel | target −16, accepted **−17 to −15** LUFS |
 | True peak (final) | **≤ −2 dBTP** |
@@ -142,9 +142,9 @@ When the director calls a passage painful, distracting, too loud, too quiet, cho
 1. Find the passage's time in the file they watched, and ask if it is unclear.
 2. Record it with its measurements and context:
    `audio_qa.py feedback FILE --start A --end B --note "their exact words" --version "<version label>" --project <root>`
-   This appends one JSON line to `~/.film-editor/listening-feedback.jsonl`. The line holds their words, auto-detected categories, the file key, the passage, the before and after context, deltas (loudness, M max, S max, true peak, floor, crest, transient, bands) and the flags inside the passage. Its `interpretation` field starts empty.
+   This appends one JSON line to `~/.splice87/listening-feedback.jsonl`. The line holds their words, auto-detected categories, the file key, the passage, the before and after context, deltas (loudness, M max, S max, true peak, floor, crest, transient, bands) and the flags inside the passage. Its `interpretation` field starts empty.
 3. Compare the passage with its surroundings and fill in `interpretation` with the relationship you infer: for example, "+5.8 LU momentary over a quiet bed, presence +3 dB: a bright music entry after a quiet scene." Edit that one line; never rewrite other entries.
-4. When a relationship repeats (two or more entries pointing the same way) or the director states it as a rule, add or adjust a line in `~/.film-editor/sonic-profile.md` with the dates and entries it rests on. Then apply it as a personal threshold (for example, "music entries after quiet scenes ≤ +4 LU momentary"). The sonic profile overrides generic streaming targets wherever they disagree.
+4. When a relationship repeats (two or more entries pointing the same way) or the director states it as a rule, add or adjust a line in `~/.splice87/sonic-profile.md` with the dates and entries it rests on. Then apply it as a personal threshold (for example, "music entries after quiet scenes ≤ +4 LU momentary"). The sonic profile overrides generic streaming targets wherever they disagree.
 5. Feedback is about the director's taste. Note the project, but do not treat one film's choice as universal until it repeats.
 
 Read `sonic-profile.md` at the start of any sound work.

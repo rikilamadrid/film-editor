@@ -31,6 +31,8 @@ import os
 from pathlib import Path
 import re
 import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from splice_home import data_home  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = ROOT / "assets" / "templates" / "creative-direction.md"
@@ -78,7 +80,7 @@ def _search():
 
 
 def home():
-    return Path(os.environ.get("FILM_EDITOR_HOME", Path.home() / ".film-editor"))
+    return data_home()
 
 
 def style_hash(style):

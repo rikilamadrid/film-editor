@@ -36,11 +36,11 @@ consistency check.
 
 ```sh
 python3 scripts/song_manifest.py transcribe clip_0042.mov --in 60 --out 90 --in 140 --out 170 \
-    --candidates lyrics.json [--model ~/.film-editor/models/ggml-large-v3-turbo.bin] [--language es]
+    --candidates lyrics.json [--model ~/.splice87/models/ggml-large-v3-turbo.bin] [--language es]
 ```
 
 Each window is cut with ffmpeg (16 kHz mono), transcribed with whisper.cpp's `whisper-cli` (model:
-`--model`, else `FILM_EDITOR_WHISPER_MODEL`, else `~/.film-editor/models/ggml-large-v3-turbo.bin`; binary:
+`--model`, else `FILM_EDITOR_WHISPER_MODEL`, else `~/.splice87/models/ggml-large-v3-turbo.bin`; binary:
 `FILM_EDITOR_WHISPER_CLI`, else `whisper-cli`), and fuzzy-matched to the candidate lyrics you supply
 (`{"Song title": "lyrics text"}`). The library makes no network call; lyrics come from the caller (the director, a
 booklet, a licensed source). Sung words are misheard, so a match is one `lyrics` evidence item, never a verdict:

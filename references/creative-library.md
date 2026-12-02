@@ -1,12 +1,12 @@
 # Creative reference library — checked 2026-11-27
 
-A curated working library, not a list of techniques to imitate. Refresh through `creative-intelligence.md`; personal applications/preferences remain in `~/.film-editor/library/`. Rights: these works are references only; no reuse of footage, music, logos or signature layouts is licensed by inclusion.
+A curated working library, not a list of techniques to imitate. Refresh through `creative-intelligence.md`; personal applications/preferences remain in `~/.splice87/library/`. Rights: these works are references only; no reuse of footage, music, logos or signature layouts is licensed by inclusion.
 
 Evidence is deliberately limited: official descriptions and creator-written explanations were read; four public display stills were inspected for the radar. Full reference films and sound were not inspected. Published chapter times are navigation aids, never measured edits.
 
 ## Active radar — three discoveries
 
-This is a starter set. Consult the director’s own pinned references in `~/.film-editor/library/INDEX.md` and their taste in `~/.film-editor/creative-profile.md` first. For reusable principles and recipes distilled from these creators (and how to rebuild them with our tools), use `references/creative-radar.md`. The radar adds three perspectives around those references.
+This is a starter set. Consult the director’s own pinned references in `~/.splice87/library/INDEX.md` and their taste in `~/.splice87/creative-profile.md` first. For reusable principles and recipes distilled from these creators (and how to rebuild them with our tools), use `references/creative-radar.md`. The radar adds three perspectives around those references.
 
 ### Image of an Image
 

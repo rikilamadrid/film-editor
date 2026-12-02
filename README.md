@@ -94,7 +94,7 @@ Without Premiere, SPLICE 87 still analyses material, plans the film, renders gra
 
 ## Privacy
 
-Scripts run locally and originals are read-only. Your agent is usually a cloud model, so anything it reads — a frame, a contact sheet — goes to its provider; viewing frames needs your consent per project. Your preferences live in `~/.film-editor/`, never in this repository.
+Scripts run locally and originals are read-only. Your agent is usually a cloud model, so anything it reads — a frame, a contact sheet — goes to its provider; viewing frames needs your consent per project. Your preferences live in `~/.splice87/`, never in this repository.
 
 ## Licence
 

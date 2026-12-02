@@ -6,7 +6,7 @@ in `docs/film-vault.md`. Run scripts relative to the installed skill directory.
 
 ## Establish identity and scope
 
-1. Read project state and the configured vault (`FILM_EDITOR_HOME/vault.json`, normally `~/.film-editor/vault.json`).
+1. Read project state and the configured vault (`FILM_EDITOR_HOME/vault.json`, normally `~/.splice87/vault.json`).
 2. `scripts/vault.py status` must establish the mounted volume UUID and vault marker. Registration is an explicit
    setup action on an existing mount. If the drive is absent, swapped, locked or unidentifiable, stop vault I/O;
    never `mkdir` a substitute mount directory. macOS uses `diskutil`; Linux uses `findmnt`.

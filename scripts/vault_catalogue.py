@@ -12,6 +12,9 @@ import os
 import vault as V
 import archive_catalogue as C
 import takeout_import as T
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from splice_home import data_home  # noqa: E402
 
 VIDEO = {'.mp4', '.mov', '.m4v', '.webm', '.mkv'}
 IMAGE = {'.jpg', '.jpeg', '.png'}
@@ -120,7 +123,7 @@ def build(config, query=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--config', type=Path, default=Path(os.environ.get('FILM_EDITOR_HOME', Path.home() / '.film-editor')) / 'vault.json')
+    parser.add_argument('--config', type=Path, default=data_home() / 'vault.json')
     parser.add_argument('--query')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args()

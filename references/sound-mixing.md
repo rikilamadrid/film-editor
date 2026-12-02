@@ -2,13 +2,13 @@
 
 Engineering for the sound world designed in `references/sound-design.md`. Numbers are starting values, not rules. Comfort beats numbers.
 
-Audio-aware editing (cached source profiles, the focus map, transition engineering, local loudness monitoring, the measure-in-context loop, the pre-delivery gate and learning from the director's listening feedback) is in `references/audio-aware-editing.md`. Read `~/.film-editor/sonic-profile.md` before any mix.
+Audio-aware editing (cached source profiles, the focus map, transition engineering, local loudness monitoring, the measure-in-context loop, the pre-delivery gate and learning from the director's listening feedback) is in `references/audio-aware-editing.md`. Read `~/.splice87/sonic-profile.md` before any mix.
 
 **Honesty rule.** None of us can listen. `audio_qa.py`, ebur128 and spectra describe a file; they do not hear it. Report measurements as measurements, mark perceptual claims as *inferred*, and ask the director to listen on headphones, speakers and a phone.
 
 ## 1. The sound identity
 
-Unless `~/.film-editor/sonic-profile.md` says otherwise, aim for **warm, soft, spacious and dynamic** sound: a beautifully produced independent travel documentary, not an aggressively mastered social media advertisement; a quieter, tasteful, emotionally engaging film.
+Unless `~/.splice87/sonic-profile.md` says otherwise, aim for **warm, soft, spacious and dynamic** sound: a beautifully produced independent travel documentary, not an aggressively mastered social media advertisement; a quieter, tasteful, emotionally engaging film.
 
 - No loudness spikes, piercing brightness, harsh transients, aggressive effects, loud ambience, distorted sources, scene-to-scene jumps, over-compressed music, rumble, wind or layer build-up.
 - Watch the 2–5 kHz region (harshness) and the top end (sibilance, hiss) per source, not with one blanket EQ.
@@ -56,7 +56,7 @@ Automation is gentle curves, never mechanical ducking: start a recession 0.3–0
 | YouTube | **−16.5 LUFS** | −17 to −16 | **≤ −2 dBTP** |
 | Instagram Reel | **−16 LUFS** | −17 to −15 | **≤ −2 dBTP** |
 
-The reference is the director's approved reference mix, recorded in `~/.film-editor/sonic-profile.md` (integrated loudness, LRA, true peak, limiter or not). Platforms turn loud masters down, so extra loudness buys nothing and costs dynamics. YouTube's playback reference (about −14) is widely reported but not published; these masters play a little quieter there, which suits the identity in §1. Keep mixing headroom: the mix peaks around −6 to −3 dBFS before the final gain. Check mono compatibility (`audio_qa.py` reports mono fold-down loss).
+The reference is the director's approved reference mix, recorded in `~/.splice87/sonic-profile.md` (integrated loudness, LRA, true peak, limiter or not). Platforms turn loud masters down, so extra loudness buys nothing and costs dynamics. YouTube's playback reference (about −14) is widely reported but not published; these masters play a little quieter there, which suits the identity in §1. Keep mixing headroom: the mix peaks around −6 to −3 dBFS before the final gain. Check mono compatibility (`audio_qa.py` reports mono fold-down loss).
 
 **Loudness is the last step and it is a gain change.** Aim the mix itself at the target, so that this step is small. This replaces the earlier practice of pushing gain through a limiter at 0.84.
 

@@ -33,6 +33,8 @@ import sys
 import threading
 import time
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from splice_home import data_home  # noqa: E402
 
 SKILL = Path(__file__).resolve().parents[1]
 SERVER_NAME = "premiere-connector"
@@ -63,7 +65,7 @@ class ClientError(Exception):
 def connector_paths():
     """(node, server) or None. Environment variables win over FILM_EDITOR_HOME/connector.json."""
     try:
-        data = Path(os.environ.get("FILM_EDITOR_HOME", Path.home() / ".film-editor"))   # at call time, not import
+        data = data_home()   # at call time, not import
         cfg = json.loads((data / "connector.json").read_text())
     except (OSError, ValueError):
         cfg = {}
