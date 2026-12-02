@@ -120,7 +120,7 @@ class FakeHelper(Base):
         res = json.loads(out)
         self.assertEqual(rc, 0)
         self.assertEqual(res["results"][0]["clip"], "boat_on_lake.jpg")
-        self.assertEqual(res["results"][0]["terms_matched"], 2)
+        self.assertEqual(res["results"][0]["concepts_matched"], 2)
         self.assertTrue(Path(res["results"][0]["thumb"]).is_file())
         self.assertIn("lake_only.jpg", [r["clip"] for r in res["results"]])
         self.assertNotIn("dog.png", [r["clip"] for r in res["results"]])
@@ -235,6 +235,207 @@ class FakeHelper(Base):
         src = (SCRIPTS / "visual_search.py").read_text() + (SCRIPTS / "visual_index.swift").read_text()
         for bad in ("urllib", "http.client", "socket", "requests", "URLSession", "osascript", "webbrowser"):
             self.assertNotIn(bad, src)
+
+
+class Library(Base):
+    """The persistent library index in the data home: several productions, moves, disappearances, duplicates."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.tmp / "home"
+        self.env = {"FILM_EDITOR_HOME": str(self.home)}
+
+    def lv(self, *args, env=None):
+        return run(*args, "--library", "--helper", self.fake, env=dict(self.env, **(env or {})))
+
+    def lindex(self, *paths, extra=(), env=None):
+        rc, out, err = self.lv("index", *paths, *extra, env=env)
+        self.assertNotIn("Traceback", err)
+        return rc, json.loads(out.strip().splitlines()[-1]), err
+
+    def write(self, folder, name, words):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(f"photo {words}".encode())
+        return folder / name
+
+    def db(self):
+        return sqlite3.connect(self.home / "visual-library" / "visual_index.sqlite")
+
+    def test_productions_incremental_moved_missing_restored(self):
+        venice = self.tmp / "Venice Film"
+        venice.mkdir()
+        (venice / "CLAUDE.md").write_text("# film\n")
+        self.write(venice / "footage" / "day1", "gondola.jpg", "boat lake")
+        self.write(venice / "footage", "palazzo.jpg", "palace sky")
+        loose = self.tmp / "Loose photos"
+        self.write(loose, "dog.jpg", "dog")
+        rc, s, err = self.lindex(venice)
+        self.assertEqual((rc, s["indexed"]), (0, 2), err)
+        rc, s, _ = self.lindex(loose)
+        self.assertEqual(s["indexed"], 1)
+        self.assertTrue((self.home / "visual-library" / "visual_index.sqlite").is_file())
+        self.assertFalse(any(venice.rglob("*.sqlite")), "the library index lives in the data home only")
+
+        rc, out, _ = self.lv("query", "boat", "--json")
+        top = json.loads(out)["results"][0]
+        self.assertEqual((top["source"], top["clip"]), ("Venice Film", "gondola.jpg"))
+        self.assertTrue(Path(top["thumb"]).is_file())
+        rc, out, _ = self.lv("query", "dog", "--json")
+        self.assertEqual(json.loads(out)["results"][0]["source"], "Loose photos")
+        rc, out, _ = self.lv("query", "dog", "--source", "Venice Film", "--json")
+        self.assertEqual(json.loads(out)["results"], [])
+
+        frames_before = self.db().execute("SELECT id, file_id FROM frames ORDER BY id").fetchall()
+        rc, s, _ = self.lindex(venice)                                   # nothing changed
+        self.assertEqual((s["indexed"], s["unchanged"], s["moved"], s["missing"]), (0, 2, 0, 0))
+
+        (venice / "selects").mkdir()                                     # moved: same content, new path
+        os.replace(venice / "footage" / "day1" / "gondola.jpg", venice / "selects" / "gondola-best.jpg")
+        rc, s, _ = self.lindex(venice)
+        self.assertEqual((s["indexed"], s["moved"], s["missing"]), (0, 1, 0))
+        self.assertEqual(self.db().execute("SELECT id, file_id FROM frames ORDER BY id").fetchall(), frames_before,
+                         "a move keeps its frames, without re-analysis")
+        row = self.db().execute("SELECT path, moved_from, state FROM files WHERE clip='gondola-best.jpg'").fetchone()
+        self.assertEqual((Path(row[0]).name, Path(row[1]).name, row[2]), ("gondola-best.jpg", "gondola.jpg", "done"))
+
+        gone = venice / "footage" / "palazzo.jpg"                       # disappeared: marked, never deleted
+        keep = gone.read_bytes()
+        gone.unlink()
+        rc, s, _ = self.lindex(venice)
+        self.assertEqual(s["missing"], 1)
+        row = self.db().execute("SELECT state, missing_since FROM files WHERE clip='palazzo.jpg'").fetchone()
+        self.assertEqual(row[0], "missing")
+        self.assertTrue(row[1])
+        self.assertEqual(self.db().execute("SELECT count(*) FROM frames f JOIN files x ON x.id=f.file_id "
+                                           "WHERE x.clip='palazzo.jpg'").fetchone()[0], 1)
+        rc, out, _ = self.lv("query", "building", "--json")
+        self.assertEqual(json.loads(out)["results"], [], "a missing file leaves the results")
+        rc, out, _ = self.lv("status")
+        self.assertIn("palazzo.jpg", out)
+        rc, s, _ = self.lindex(loose)                                    # another root: no effect on Venice rows
+        self.assertEqual(s["missing"], 0)
+        gone.write_bytes(keep)                                           # back again: restored
+        rc, s, _ = self.lindex(venice)
+        self.assertEqual((s["restored"], s["indexed"]), (1, 0))
+        rc, out, _ = self.lv("query", "building", "--json")
+        self.assertEqual(json.loads(out)["results"][0]["clip"], "palazzo.jpg")
+
+        lib = self.home / "visual-library"                               # owner-only files and folders
+        for p in [lib, *lib.rglob("*")]:
+            mode = p.stat().st_mode & 0o777
+            self.assertEqual(mode, 0o700 if p.is_dir() else 0o600, f"{p}: {oct(mode)}")
+
+    def test_resume_after_interruption_and_partial_runs_mark_nothing_missing(self):
+        folder = self.tmp / "Folder"
+        for i in range(4):
+            self.write(folder, f"p{i}.jpg", f"boat {i}")
+        rc, s, _ = self.lindex(folder, extra=("--limit", "1"))
+        self.assertEqual(s["indexed"], 1)
+        (folder / "p0.jpg").unlink()
+        rc, s, _ = self.lindex(folder, extra=("--limit", "1"))          # partial: a vanished file is not judged yet
+        self.assertEqual((s["indexed"], s["missing"]), (1, 0))
+        rc, s, _ = self.lindex(folder)
+        self.assertEqual((s["indexed"], s["unchanged"], s["missing"]), (2, 1, 1))
+        rc, s, _ = self.lindex(folder)
+        self.assertEqual((s["indexed"], s["unchanged"], s["missing"]), (0, 3, 0))
+
+    def test_catalogue_hold_after_indexing_removes_frames(self):
+        prod = self.tmp / "Film"
+        p = self.write(prod / "media", "dog.jpg", "dog")
+        cat = prod / ".film-editor" / "catalog" / "catalog.sqlite"
+        cat.parent.mkdir(parents=True)
+        con = sqlite3.connect(cat)
+        con.execute("CREATE TABLE assets(id TEXT, local_path TEXT, source_path TEXT, privacy TEXT)")
+        con.execute("INSERT INTO assets VALUES('fs:1', NULL, ?, 'ok')", (str(p),))
+        con.commit()
+        rc, s, _ = self.lindex(extra=("--catalog", cat))
+        self.assertEqual(s["indexed"], 1)
+        rc, out, _ = self.lv("query", "dog", "--json")
+        self.assertEqual(json.loads(out)["results"][0]["source"], "Film")
+        con.execute("UPDATE assets SET privacy='manual'")
+        con.commit()
+        rc, s, _ = self.lindex(extra=("--catalog", cat))
+        self.assertEqual((s["held_removed"], s["held_back"], s["indexed"]), (1, 1, 0))
+        rc, out, _ = self.lv("query", "dog", "--json")
+        self.assertEqual(json.loads(out)["results"], [])
+        self.assertEqual(self.db().execute("SELECT count(*) FROM frames").fetchone()[0], 0)
+        self.assertEqual(list((self.home / "visual-library" / "thumbs").rglob("*.jpg")), [])
+
+    def test_vault_is_read_never_written(self):
+        vault = self.tmp / "Vault"
+        vault.mkdir()
+        (vault / ".film-editor-vault.json").write_text("{}")
+        self.write(vault / "Productions" / "Old Film", "boat.jpg", "boat")
+        rc, out, err = run("index", vault, "--index", vault / "idx", "--helper", self.fake, env=self.env)
+        self.assertIn("REFUSING", out + err)
+        self.assertFalse((vault / "idx").exists())
+        self.home.mkdir()
+        (self.home / "vault.json").write_text(json.dumps({"root": str(self.tmp / "Registered")}))
+        rc, out, err = run("index", vault, "--index", self.tmp / "Registered" / "i", "--helper", self.fake,
+                           env=self.env)
+        self.assertIn("REFUSING", out + err)
+        rc, s, _ = self.lindex(vault)                                    # reading vault media is fine
+        self.assertEqual(s["indexed"], 1)
+        self.assertEqual(sorted(p.name for p in vault.rglob("*")),
+                         sorted([".film-editor-vault.json", "Productions", "Old Film", "boat.jpg"]))
+
+    def test_dupes_exact_and_near_groups_never_delete(self):
+        a = self.tmp / "A"
+        b = self.tmp / "B Film"
+        self.write(a, "lake1.jpg", "boat lake one")
+        shutil.copy2(a / "lake1.jpg", self.tmp / "lake1-copy.jpg")
+        b.mkdir()
+        os.replace(self.tmp / "lake1-copy.jpg", b / "lake1-copy.jpg")
+        self.write(b, "lake1-export.jpg", "boat lake two")                # same subject: near (fake prints agree)
+        self.write(b, "dog.jpg", "dog")
+        self.lindex(a)
+        self.lindex(b)
+        rc, out, _ = self.lv("dupes", "--json")
+        d = json.loads(out)
+        self.assertEqual(len(d["exact"]), 1)
+        self.assertEqual(sorted(f["clip"] for f in d["exact"][0]["files"]), ["lake1-copy.jpg", "lake1.jpg"])
+        self.assertEqual({f["source"] for f in d["exact"][0]["files"]}, {"A", "B Film"})
+        self.assertEqual(len(d["near"]), 1)
+        self.assertEqual(sorted(f["clip"] for f in d["near"][0]["files"]),
+                         ["lake1-copy.jpg", "lake1-export.jpg", "lake1.jpg"])
+        self.assertLess(d["near"][0]["max_pair_distance"], VS.NEAR_DUP_DISTANCE)
+        rc, out, _ = self.lv("dupes", "--threshold", "0.0001", "--json")
+        self.assertEqual(json.loads(out)["near"], [])
+        for f in ("lake1.jpg",):
+            self.assertTrue((a / f).is_file())
+        self.assertEqual(len(list(b.iterdir())), 3, "dupes never deletes anything")
+
+    def test_multi_word_queries_rank_by_weighted_concept_coverage(self):
+        f = self.tmp / "Mixed"
+        self.write(f, "both.jpg", "boat lake")
+        self.write(f, "boat.jpg", "boat")
+        for i in range(4):
+            self.write(f, f"lake{i}.jpg", f"lake {i}")
+        self.write(f, "dog.jpg", "dog")
+        self.lindex(f)
+        rc, out, _ = self.lv("query", "a boat on the lake with a gondolier", "--json")
+        q = json.loads(out)
+        self.assertEqual(q["concepts"], ["boat", "lake"])
+        self.assertEqual(q["unmatched_words"], ["gondolier"])
+        self.assertIn("contact-sheet", q["fallback"])
+        self.assertTrue(q["all_concepts_matched"])
+        self.assertEqual(q["results"][0]["clip"], "both.jpg")            # AND first
+        self.assertEqual(q["results"][0]["match"], "all")
+        self.assertTrue(all(r["match"] == "partial" for r in q["results"][1:]))   # then OR fallback
+        rc, out, _ = self.lv("query", "dog lake", "--json")              # no frame has both
+        q = json.loads(out)
+        self.assertFalse(q["all_concepts_matched"])
+        self.assertEqual(q["results"][0]["clip"], "dog.jpg", "the rarer concept weighs more")
+        self.assertGreater(q["results"][0]["coverage"], q["results"][1]["coverage"])
+        rc, out, _ = self.lv("query", "dog lake")
+        self.assertIn("partial matches (OR)", out)
+        rc, out, _ = self.lv("explain", "boat gondolier")
+        self.assertIn("'gondolier' -> no Vision label: not searched; look for it by contact-sheet review", out)
+        rc, out, _ = self.lv("explain", "boat gondolier", "--json")
+        terms = {t["word"]: t for t in json.loads(out)["terms"]}
+        self.assertEqual((terms["boat"]["searched"], terms["gondolier"]["searched"]), (True, False))
+        rc, out, _ = self.lv("query", "gondolier singing")
+        self.assertIn("no word had a Vision label", out)
 
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg and ffprobe needed")
