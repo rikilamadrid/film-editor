@@ -272,6 +272,136 @@ class StudioRegistryHardening(unittest.TestCase):
         self.assertIn("error", r)
 
 
+class StudioPreviewSandbox(unittest.TestCase):
+    """preview.generate runs in a throwaway directory: writes outside $OUT, writes into the repository and network
+    access fail the preview (issue #25). Each of these passed silently before the sandbox."""
+
+    def out(self):
+        out = Path(tempfile.mkdtemp(prefix="studio-sbx-"))
+        self.addCleanup(shutil.rmtree, out, True)
+        return out
+
+    def run_gen(self, gen, out=None, argv=None, eid="sbx"):
+        import studio
+        pv = {"kind": "image", "generate": gen or "", "path": ""}
+        if argv is not None:
+            pv["generate_argv"] = argv
+        return studio.registry_preview(entry(id=eid, preview=pv), out or self.out(), print)
+
+    def check_outside_and_repo(self, fallback=False):
+        out = self.out()
+        leak = out / "leak.txt"                             # in the Studio folder, outside the entry's $OUT
+        r = self.run_gen(f"printf x > '{leak}'; printf x > preview.png", out=out)
+        self.assertIn("error", r, "a write outside $OUT must fail the preview")
+        self.assertTrue(r.get("violation"), r)
+        if not fallback:                                   # the fallback detects the write after it happened
+            self.assertFalse(leak.exists(), "the write outside $OUT went through")
+        pwn = ROOT / "scripts" / f"studio-pwn-{os.getpid()}.txt"
+        self.addCleanup(lambda: pwn.unlink() if pwn.exists() else None)
+        r = self.run_gen(f"printf x > '{pwn}'; printf x > preview.png")
+        self.assertIn("error", r, "a write into the repository must fail the preview")
+        self.assertTrue(r.get("violation"), r)
+        rel = self.run_gen("printf x > ../../studio-rel-pwn.txt; printf x > preview.png")
+        self.addCleanup(lambda: Path(tempfile.gettempdir(), "studio-rel-pwn.txt").unlink(missing_ok=True))
+        self.assertIn("error", rel, "a relative write above $OUT must fail the preview")
+
+    @unittest.skipUnless(platform.system() == "Darwin" and Path("/usr/bin/sandbox-exec").is_file(), "needs sandbox-exec")
+    def test_writes_outside_out_and_into_the_repo_fail_under_sandbox_exec(self):
+        self.check_outside_and_repo()
+        self.assertFalse((ROOT / "scripts" / f"studio-pwn-{os.getpid()}.txt").exists(), "sandbox-exec let a repo write through")
+
+    def test_writes_outside_out_and_into_the_repo_fail_with_the_snapshot_fallback(self):
+        import studio
+        saved = studio.SANDBOX_EXEC
+        studio.SANDBOX_EXEC = None
+        try:
+            self.check_outside_and_repo(fallback=True)
+        finally:
+            studio.SANDBOX_EXEC = saved
+
+    @unittest.skipUnless(platform.system() == "Darwin" and Path("/usr/bin/sandbox-exec").is_file(), "needs sandbox-exec")
+    def test_network_access_fails_the_preview(self):
+        import socket
+        import threading
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        srv.settimeout(15)
+        self.addCleanup(srv.close)
+        port = srv.getsockname()[1]
+        hits = []
+
+        def accept():
+            try:
+                c, _ = srv.accept()
+                hits.append(1)
+                c.close()
+            except OSError:
+                pass
+        t = threading.Thread(target=accept, daemon=True)
+        t.start()
+        code = (f"import socket; socket.create_connection(('127.0.0.1', {port}), timeout=5); "
+                "open('preview.png', 'w').write('x')")
+        r = self.run_gen(f'python3 -c "{code}"')
+        srv.close()
+        t.join(5)
+        self.assertIn("error", r, "a network connection must fail the preview")
+        self.assertEqual(hits, [], "the preview command reached the network")
+
+    def test_argv_form_runs_known_tools_and_repository_scripts(self):
+        r = self.run_gen("", argv=["python3", "-c", "import os; open(os.path.join(os.environ['OUT'], 'p.png'), 'w').write('x')"])
+        self.assertNotIn("error", r, r.get("error"))
+        r = self.run_gen("", argv=["scripts/studio.py", "--help"])
+        self.assertIn("no preview file", r.get("error", ""), r)       # it ran, wrote nothing
+
+    def test_home_is_read_only_and_the_environment_minimal(self):
+        r = self.run_gen('[ ! -w "$HOME" ] && [ -z "$FILM_EDITOR_HOME" ] && [ -n "$TMPDIR" ] && printf x > preview.png')
+        self.assertNotIn("error", r, r.get("error"))
+
+    def test_disallowed_commands_are_refused_and_reported(self):
+        import studio
+        for gen, argv in (("curl -o preview.png http://example.com/x", None), ("rm -rf ~", None),
+                          ("printf x > p.png; sh -c 'true'", None), ("eval true", None), ("X=1 true", None),
+                          ("echo `id`", None), ("", ["/bin/sh", "-c", "true"]), ("", ["scripts/../tests/x.py"]),
+                          ("", ["printf", "x"]), ("", "python3 -c 1")):
+            pv = {"kind": "image", "generate": gen, "path": ""}
+            if argv is not None:
+                pv["generate_argv"] = argv
+            self.assertTrue(studio.generate_problem(pv), (gen, argv))
+            r = studio.registry_preview(entry(id="bad", preview=pv), self.out(), print)
+            self.assertTrue(r.get("violation"), (gen, argv, r))
+        d = Path(tempfile.mkdtemp(prefix="studio-reg-"))
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / "registry").mkdir()
+        (d / "registry" / "z-curl.json").write_text(json.dumps(entry(
+            id="z-curl", preview={"kind": "image", "generate": "curl -o preview.png http://example.com", "path": ""})))
+        problems = []
+        caps = studio.load_registry([d], problems)
+        self.assertTrue(any("z-curl.json" in p and "curl" in p for p in problems), problems)
+        got = next(e for e in caps if e["id"] == "z-curl")
+        self.assertIn("error", studio.registry_preview(got, self.out(), print))
+
+    def test_a_sandbox_violation_is_listed_under_registry_problems(self):
+        import studio
+        d = Path(tempfile.mkdtemp(prefix="studio-reg-"))
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / "registry").mkdir()
+        pwn = ROOT / "scripts" / f"studio-pwn-build-{os.getpid()}.txt"
+        self.addCleanup(lambda: pwn.unlink() if pwn.exists() else None)
+        (d / "registry" / "z-pwn.json").write_text(json.dumps(entry(
+            id="z-pwn", preview={"kind": "image", "generate": f"printf x > '{pwn}'; printf x > preview.png", "path": ""})))
+        out = self.out() / "site"
+        saved = studio.have
+        studio.have = lambda b: False                       # no motion or sound renders; registry previews still run
+        try:
+            studio.build_site(out, quick=True, catalog_dirs=[d], log=lambda *a: None)
+        finally:
+            studio.have = saved
+        b = json.loads((out / "build.json").read_text())
+        self.assertTrue(any("z-pwn.json" in p and "sandbox" in p for p in b["registry_problems"]), b["registry_problems"])
+        self.assertIn("z-pwn.json", (out / "index.html").read_text())
+
+
 CHROME = next((c for c in ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", shutil.which("google-chrome") or "",
                            shutil.which("chromium") or "") if c and Path(c).exists()), None)
 

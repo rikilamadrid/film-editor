@@ -8,7 +8,13 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
-Nothing yet.
+### Security
+- Studio registry previews run sandboxed (#25): `preview.generate_argv` (argv list) runs only repository scripts
+  (`scripts/…`) and known tools (ffmpeg, ffprobe, python3, swift); a legacy `preview.generate` shell string is
+  checked against the same list. Commands run in a throwaway directory with a read-only empty `HOME`, a minimal
+  environment, time, CPU and size limits, and on macOS under `sandbox-exec` (no network, no writes outside the
+  throwaway directory); elsewhere a before/after snapshot fails the preview. Violations are listed under
+  "Registry problems". Tests: `tests/test_studio.py` (`StudioPreviewSandbox`).
 
 ## 1.15.0 — 2026-12-02
 
