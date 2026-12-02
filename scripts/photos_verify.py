@@ -212,25 +212,8 @@ def default_floor_gb():
 
 
 def hash_in_photos(exe, cand, size, timeout):
-    """('ok', sha, bytes) | ('error', reason) | ('not-found', reason) | ('no-access', reason)."""
-    cmd = [exe, "hash", "--id", cand["id"], "--size", str(size)]
-    if timeout:
-        cmd += ["--timeout", str(int(timeout))]
-    try:
-        r = RUN(cmd, capture_output=True, text=True, timeout=(timeout + 60) if timeout else None)
-    except subprocess.TimeoutExpired:
-        return ("error", "timed out")
-    msg = (r.stderr or r.stdout or "").strip()[-300:]
-    if r.returncode == 0:
-        parts = (r.stdout or "").split()
-        if len(parts) >= 2 and len(parts[0]) == 64:
-            return ("ok", parts[0].lower(), int(parts[1]))
-        return ("error", f"unreadable output: {r.stdout.strip()[:120]}")
-    if r.returncode == 2:
-        return ("not-found", msg or "asset or resource of that size not found")
-    if r.returncode == 3:
-        return ("no-access", msg or "no Photos access")
-    return ("error", msg or f"exit {r.returncode}")
+    """('ok', sha, bytes) | ('error', reason) | ('not-found', reason) | ('no-access', reason) (photos_lib.hash_original)."""
+    return PL.hash_original(exe, cand["id"], size, timeout, run=lambda *a, **k: RUN(*a, **k))
 
 
 def eta(done_bytes, total_bytes, started):

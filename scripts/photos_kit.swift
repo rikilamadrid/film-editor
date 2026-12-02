@@ -14,10 +14,11 @@
 // timeout: retry later, never a mismatch); 2 asset or resource of that size not found; 3 no Photos access;
 // 64 usage error. Subcommands are dispatched by name; none writes inside a .photoslibrary package.
 // export (media_catalog.py fetch) writes a hidden temporary name in DIR with PHAssetResourceManager.writeData, checks
-// the byte count, makes the file read-only (0444) and renames it atomically to NAME (default: the resource's original
-// file name), then prints "<path> <bytes>". Same exit codes as hash; 64 also for a destination inside a
-// .photoslibrary package or a NAME with a path separator. An existing NAME of the same size is kept (exit 0: a resumed
-// fetch); of another size it is an error (exit 1), never overwritten.
+// the byte count, makes the file read-only (0444) and publishes it exclusively under NAME (default: the resource's
+// original file name) with link(2), then removes the temporary name and prints "<path> <bytes>". Same exit codes as
+// hash; 64 also for a destination inside a .photoslibrary package or a NAME with a path separator. An existing NAME
+// is never replaced or accepted (exit 1, also when it appears during the download): media_catalog.py verifies an
+// existing copy by SHA-256 (`hash`) before adopting it.
 // The output of index contains personal identifiers: keep it private, never commit it.
 //
 // Authorization is only ever read (PHPhotoLibrary.authorizationStatus(for: .readWrite)), never requested:
@@ -185,9 +186,9 @@ func export(_ args: [String]) {
         fail("error: cannot create \(outDir): \(error.localizedDescription)", 1)
     }
     let final = dir.appendingPathComponent(name)
-    if let attrs = try? fm.attributesOfItem(atPath: final.path), let have = attrs[.size] as? NSNumber {
-        if have.int64Value == want { print(final.path, want); exit(0) }      // already exported: resumed run
-        fail("error: \(final.path) exists with \(have.int64Value) bytes, expected \(want); not overwritten", 1)
+    var st = stat()
+    if lstat(final.path, &st) == 0 {                    // checked again, atomically, by link() below
+        fail("error: \(final.path) exists; not overwritten (verify it by hash before adopting it)", 1)
     }
     let tmp = dir.appendingPathComponent(".\(name).\(getpid()).part")
     _ = try? fm.removeItem(at: tmp)
@@ -205,13 +206,17 @@ func export(_ args: [String]) {
     if let e = done.error { _ = try? fm.removeItem(at: tmp); fail("error: \(e.localizedDescription)", 1) }
     let got = ((try? fm.attributesOfItem(atPath: tmp.path))?[.size] as? NSNumber)?.int64Value ?? -1
     if got != want { _ = try? fm.removeItem(at: tmp); fail("error: wrote \(got) bytes, expected \(want)", 1) }
-    do {
-        try fm.setAttributes([.posixPermissions: 0o444], ofItemAtPath: tmp.path)
-        if rename(tmp.path, final.path) != 0 { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
-    } catch {
-        _ = try? fm.removeItem(at: tmp)
-        fail("error: cannot publish \(final.path): \(error.localizedDescription)", 1)
+    if chmod(tmp.path, 0o444) != 0 {
+        let e = errno; _ = unlink(tmp.path)
+        fail("error: cannot make \(tmp.path) read-only: \(String(cString: strerror(e)))", 1)
     }
+    // exclusive publish: link(2) fails with EEXIST instead of replacing a file that appeared during the download
+    if link(tmp.path, final.path) != 0 {
+        let e = errno; _ = unlink(tmp.path)
+        fail(e == EEXIST ? "error: \(final.path) exists; not overwritten"
+                         : "error: cannot publish \(final.path): \(String(cString: strerror(e)))", 1)
+    }
+    _ = unlink(tmp.path)
     print(final.path, want)
 }
 

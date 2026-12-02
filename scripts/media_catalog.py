@@ -27,7 +27,9 @@ Commands
             [--timeout S] [--recheck] [--storage-override]
             materialise Photos originals as read-only managed copies through `photos_kit export` (downloads
             iCloud-only originals). Up-front estimate and storage gate, a free-space floor re-checked before every
-            file, progress (n/N, bytes, ETA), resumable (a managed copy of the right size is adopted, never
+            file, progress (n/N, bytes, ETA), resumable (an existing managed copy is adopted only when its SHA-256
+            matches the recorded one or a fresh stream of the original from Photos; otherwise it is a 'conflict'
+            and both are left as they are; never
             downloaded twice). An iCloud or network failure is recorded as fetch_state='error' and retried by the
             next run; nothing is ever marked missing. Never hardlinks into the library package.
             Exit 0 done; 1 done with errors; 2 storage refused; 3 no Photos access; 4 stopped at the floor.
@@ -405,7 +407,7 @@ def recheck_done(con, verify_sha):
                                             "FROM assets WHERE source='photos' AND fetch_state='done'").fetchall():
         ok = bool(path) and os.path.isfile(path) and (not size or os.path.getsize(path) == size)
         if ok and verify_sha and sha:
-            ok = quick_sha(path) == sha
+            ok = PL.sha256_file(path) == sha if len(sha) == 64 else quick_sha(path) == sha
         if not ok:
             n += 1
             con.execute("UPDATE assets SET fetch_state='pending', fetch_error=? WHERE id=?",
@@ -429,7 +431,8 @@ def fetch(con, a):
         rows = [r for r in rows if r[3] == a.kind]
     if a.limit:
         rows = rows[: a.limit]
-    plan, adopted, unknown = [], 0, 0
+    plan, adopted, unknown, conflicts = [], 0, 0, 0
+    shas = dict(con.execute("SELECT id, local_sha FROM assets WHERE local_sha IS NOT NULL"))
     for aid, uuid, created, kind, name, pid, size in rows:
         final = stem_for(created, uuid) + Path(name or "").suffix.lower()
         if not size:
@@ -438,17 +441,34 @@ def fetch(con, a):
                         ("original size unknown: run `discover --source photos` with the PhotoKit index", aid))
             continue
         target = dest / final
-        if target.is_file() and target.stat().st_size == size:      # resumed: an earlier run already wrote it
-            con.execute("UPDATE assets SET fetch_state='done', local_path=?, local_sha=?, fetch_error=NULL, changed=0 "
-                        "WHERE id=?", (str(target), quick_sha(target), aid))
-            adopted += 1
-            continue
-        plan.append(dict(id=aid, uuid=uuid, photos_id=pid or f"{uuid}/L0/001", size=size, name=final))
+        x = dict(id=aid, uuid=uuid, photos_id=pid or f"{uuid}/L0/001", size=size, name=final, check=False)
+        if os.path.lexists(target):
+            if not target.is_file() or target.is_symlink() or target.stat().st_size != size:
+                conflicts += 1
+                con.execute("UPDATE assets SET fetch_state='conflict', fetch_error=? WHERE id=?",
+                            (f"conflict: {target.name} exists and is not this original (other size or not a file); "
+                             "both left as they are: move or rename it, then fetch again", aid))
+                continue
+            rec = shas.get(aid)
+            if rec and len(rec) == 64:                           # a recorded SHA-256 decides without Photos
+                if PL.sha256_file(target) == rec:                # resumed: the bytes this catalogue recorded
+                    con.execute("UPDATE assets SET fetch_state='done', local_path=?, fetch_error=NULL, changed=0 "
+                                "WHERE id=?", (str(target), aid))
+                    adopted += 1
+                else:
+                    conflicts += 1
+                    con.execute("UPDATE assets SET fetch_state='conflict', fetch_error=? WHERE id=?",
+                                (f"conflict: {target.name} differs from the SHA-256 recorded when it was fetched; "
+                                 "both left as they are: move or rename it, then fetch again", aid))
+                continue
+            x["check"] = True                                    # same size, no trusted hash: compare with Photos
+        plan.append(x)
     con.commit()
     total = sum(x["size"] for x in plan)
     floor = floor_bytes(a)
     free = free_bytes(dest)
     est = dict(to_fetch=len(plan), estimated_gb=round(total / 1e9, 2), already_present=adopted, reset=reset,
+               to_verify_by_hash=sum(x["check"] for x in plan), conflicts=conflicts,
                size_unknown=unknown, free_gb=round(free / 1e9, 1), floor_gb=round(floor / 1e9, 1),
                fits=free - total >= floor, dry_run=bool(a.dry_run))
     print(json.dumps(est), flush=True)
@@ -469,7 +489,7 @@ def fetch(con, a):
         return 3
     dest.mkdir(parents=True, exist_ok=True)
     library = PL.library_path()
-    started, done_bytes, stats, code = time.time(), 0, dict(done=0, errors=0), 0
+    started, done_bytes, stats, code = time.time(), 0, dict(done=0, errors=0, adopted_by_hash=0, conflicts=0), 0
     for n, x in enumerate(plan, 1):
         # Photos keeps a downloaded iCloud original in its library too: both volumes must stay above the floor
         free = min(free_bytes(dest), free_bytes(library if library.exists() else Path.home()))
@@ -478,6 +498,15 @@ def fetch(con, a):
                 "Free space (or lower --floor-gb) and run fetch again; it resumes.")
             code = 4
             break
+        if x["check"]:
+            state = adopt_by_hash(con, exe, x, dest / x["name"], a.timeout, stats)
+            if state == "no-access":
+                code = 3
+                break
+            con.commit()
+            done_bytes += x["size"]
+            log(f"[{n}/{len(plan)}] {state:7} {gb(done_bytes)} of {gb(total)}  ETA {eta(done_bytes, total, started)}")
+            continue
         res = PL.export_original(exe, x["photos_id"], x["size"], dest, x["name"], a.timeout)
         if res[0] == "no-access":
             log(f"STOPPED: Photos access was lost: {res[1]}")
@@ -487,7 +516,7 @@ def fetch(con, a):
             os.chmod(res[1], 0o444)                     # the helper already did; a managed copy stays read-only
             stats["done"] += 1
             con.execute("UPDATE assets SET fetch_state='done', local_path=?, local_sha=?, fetch_error=NULL, changed=0 "
-                        "WHERE id=?", (res[1], quick_sha(res[1]), x["id"]))
+                        "WHERE id=?", (res[1], PL.sha256_file(res[1]), x["id"]))
             state = "fetched"
         else:
             # iCloud unavailable, network, throttling, a stale id: recorded and retried next run, never "missing"
@@ -501,7 +530,32 @@ def fetch(con, a):
         log(f"[{n}/{len(plan)}] {state:7} {gb(done_bytes)} of {gb(total)}  ETA {eta(done_bytes, total, started)}")
     log_run(con, "fetch", dict(stats, adopted=adopted, dest=str(dest), stopped=code or None))
     print(json.dumps(dict(stats, adopted=adopted, stopped={3: "no-access", 4: "floor"}.get(code))))
-    return code or (1 if stats["errors"] else 0)
+    return code or (1 if stats["errors"] or stats["conflicts"] or conflicts else 0)
+
+
+def adopt_by_hash(con, exe, x, target, timeout, stats):
+    """An existing same-size file is adopted only when its SHA-256 equals a fresh stream of the original."""
+    res = PL.hash_original(exe, x["photos_id"], x["size"], timeout)
+    if res[0] == "no-access":
+        log(f"STOPPED: Photos access was lost: {res[1]}")
+        return "no-access"
+    if res[0] != "ok":
+        stats["errors"] += 1
+        con.execute("UPDATE assets SET fetch_state='error', fetch_error=? WHERE id=?",
+                    (f"{res[0]}: could not verify the existing {target.name}: {res[1]}"[:400], x["id"]))
+        return "error"
+    have = PL.sha256_file(target)
+    if have == res[1]:
+        os.chmod(target, 0o444)
+        stats["adopted_by_hash"] += 1
+        con.execute("UPDATE assets SET fetch_state='done', local_path=?, local_sha=?, fetch_error=NULL, changed=0 "
+                    "WHERE id=?", (str(target), have, x["id"]))
+        return "adopted"
+    stats["conflicts"] += 1
+    con.execute("UPDATE assets SET fetch_state='conflict', fetch_error=? WHERE id=?",
+                (f"conflict: {target.name} has the same size but different bytes than the Photos original; both left "
+                 "as they are: move or rename it, then fetch again", x["id"]))
+    return "conflict"
 
 
 # ---------------------------------------------------------------- probe
@@ -675,10 +729,29 @@ def status(con, a):
     print(json.dumps(out, ensure_ascii=False, indent=1))
 
 
-def query(con, a):
-    con.execute("PRAGMA query_only=1")
-    for r in con.execute(a.sql):
-        print("\t".join("" if v is None else str(v) for v in r))
+READ_ACTIONS = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION,
+                getattr(sqlite3, "SQLITE_RECURSIVE", 33)}
+
+
+def read_only_authorizer(action, *_):
+    """Only reading: ATTACH, DETACH, PRAGMA, transactions and every write are denied before they run."""
+    return sqlite3.SQLITE_OK if action in READ_ACTIONS else sqlite3.SQLITE_DENY
+
+
+def query(a):
+    """Read-only: the catalogue is opened with mode=ro (never created) and an authorizer allows only reads."""
+    p = Path(a.catalog).expanduser().resolve()
+    if not p.is_file():
+        sys.exit(f"no catalogue at {p}")
+    con = sqlite3.connect(f"{p.as_uri()}?mode=ro", uri=True, timeout=30)
+    con.set_authorizer(read_only_authorizer)
+    try:
+        for r in con.execute(a.sql):
+            print("\t".join("" if v is None else str(v) for v in r))
+    except sqlite3.Error as e:
+        sys.exit(f"query refused (read-only: SELECT only) or failed: {e}")
+    finally:
+        con.close()
 
 
 def main(argv=None):
@@ -717,11 +790,13 @@ def main(argv=None):
         if name == "query":
             p.add_argument("sql")
     a = ap.parse_args(argv)
+    if a.cmd == "query":
+        return query(a) or 0
     con = db(a.catalog)
     if a.cmd == "discover":
         return (discover_photos if a.source == "photos" else discover_fs)(con, a) or 0
     return {"init": lambda c, a: print("ok"), "fetch": fetch, "probe": probe, "posters": posters, "status": status,
-            "privacy": privacy, "evidence": evidence, "dupes": dupes, "query": query}[a.cmd](con, a) or 0
+            "privacy": privacy, "evidence": evidence, "dupes": dupes}[a.cmd](con, a) or 0
 
 
 if __name__ == "__main__":

@@ -522,6 +522,13 @@ if a[0] == "index":
     rows = [{k: v for k, v in r.items() if k != "data"} for r in lib["resources"]]
     json.dump(rows, open(opt("--out"), "w"))
     sys.exit(0)
+if a[0] == "hash":
+    import hashlib
+    rid, size = opt("--id"), int(opt("--size"))
+    for r in lib["resources"]:
+        if r["id"] == rid and r.get("size") == size:
+            print(hashlib.sha256(r["data"].encode()).hexdigest(), size); sys.exit(0)
+    sys.exit(2)
 if a[0] == "export":
     rid, size, out = opt("--id"), int(opt("--size")), opt("--out")
     forced = lib.get("export_exit", {}).get(rid)
@@ -533,16 +540,17 @@ if a[0] == "export":
             name = opt("--name") or r["name"]
             final = os.path.join(out, name)
             os.makedirs(out, exist_ok=True)
-            if os.path.exists(final):
-                if os.path.getsize(final) == size:
-                    print(final, size); sys.exit(0)
-                sys.exit(1)
             tmp = os.path.join(out, "." + name + ".part")
             open(tmp, "wb").write(r["data"].encode())
             if os.path.getsize(tmp) != size:
                 os.unlink(tmp); sys.exit(1)
             os.chmod(tmp, 0o444)
-            os.replace(tmp, final)
+            try:
+                os.link(tmp, final)             # exclusive publish: an existing name is never replaced
+            except FileExistsError:
+                print("error: exists; not overwritten", file=sys.stderr); sys.exit(1)
+            finally:
+                os.unlink(tmp)
             print(final, size)
             sys.exit(0)
     print("no original resource of that size", file=sys.stderr)
@@ -751,7 +759,8 @@ def photos_lib_export_contract_and_shared_module():
         r = pl.export_original(str(FAKE_KIT), "AAAA1111/L0/001", 15, out, "a.mov")
         assert r == ("ok", str(out / "a.mov"), 15), r
         assert stat.S_IMODE((out / "a.mov").stat().st_mode) == 0o444
-        assert pl.export_original(str(FAKE_KIT), "AAAA1111/L0/001", 15, out, "a.mov")[0] == "ok", "idempotent"
+        r = pl.export_original(str(FAKE_KIT), "AAAA1111/L0/001", 15, out, "a.mov")
+        assert r[0] == "error" and "exists" in r[1], ("an existing name is never replaced or accepted", r)
         assert pl.export_original(str(FAKE_KIT), "BBBB2222/L0/001", 22, out, "b.mov")[0] == "error"
         assert pl.export_original(str(FAKE_KIT), "ZZZZ/L0/001", 5, out, "z.mov")[0] == "not-found"
         n = len(kit_calls("export"))
@@ -796,6 +805,10 @@ def photos_kit_swift_refuses_before_touching_photos():
             r = subprocess.run([str(exe), *args], capture_output=True, text=True, timeout=60)
             assert r.returncode == 64, (args, r.stderr)
         assert list(lib.iterdir()) == [] and not (Path(t) / "o").exists()
+    src = (SCRIPTS / "photos_kit.swift").read_text()
+    body = src[src.index("func export("):]
+    assert "link(tmp.path, final.path)" in body and "rename(" not in body, "publish must be exclusive (link, not rename)"
+    assert "resumed run" not in body, "an existing file is never accepted by size alone"
 
 
 @case
@@ -861,6 +874,69 @@ def transcription_shares_whisper_discovery_with_song_manifest():
         con.commit(); con.close()
         r = last_json(ok("transcribe.py", cat, "--min-dur", "0.5", "--workers", "1", env=env))
         assert r["cached"] == 7 and r["done"] == 0, "unchanged files reuse the cached whisper output"
+
+
+@case
+def photos_fetch_never_adopts_an_unverified_same_size_file():
+    reset_photos()
+    zero_policy()
+    with tempfile.TemporaryDirectory() as t:
+        cat = Path(t) / "c.sqlite"
+        dest = Path(t) / "managed"
+        ok("media_catalog.py", "discover", cat, "--source", "photos", "--from", "2031-03-01")
+        dest.mkdir()
+        same = dest / "20310402_120000_AAAA1111.mov"        # the right bytes, left by an interrupted run
+        same.write_text("video-one-bytes")
+        other = dest / "20310503_120000_BBBB2222.mov"        # same name and size, different bytes
+        other.write_text("x" * len("video-two-bytes-longer"))
+        rc, out = run("media_catalog.py", "fetch", cat, "--dest", dest, "--floor-gb", "0")
+        st = dict(q(cat, "SELECT source_ref, fetch_state FROM assets"))
+        assert st == {"AAAA1111": "done", "BBBB2222": "conflict", "CCCC3333": "done"}, (st, out)
+        assert other.read_text() == "x" * 22, "a conflicting file is left as it was"
+        assert "conflict" in q(cat, "SELECT fetch_error FROM assets WHERE source_ref='BBBB2222'")[0][0]
+        hashed = [c[c.index("--id") + 1] for c in kit_calls("hash")]
+        assert sorted(hashed) == ["AAAA1111/L0/001", "BBBB2222/L0/001"], hashed
+        assert [c[c.index("--id") + 1] for c in kit_calls("export")] == ["CCCC3333/L0/001"]
+        sha = q(cat, "SELECT local_sha FROM assets WHERE source_ref='AAAA1111'")[0][0]
+        assert sha == hashlib.sha256(b"video-one-bytes").hexdigest(), sha
+        # a recorded SHA-256 lets a later run adopt without asking Photos; a changed file is never adopted
+        (WORK / "calls.log").unlink()
+        con = sqlite3.connect(cat)
+        con.execute("UPDATE assets SET fetch_state='pending' WHERE source_ref IN ('AAAA1111','CCCC3333')")
+        con.commit(); con.close()
+        heic = dest / "20310604_120000_CCCC3333.heic"
+        heic.chmod(0o644); heic.write_text("live-photo-XXXXX"); heic.chmod(0o444)   # same size, other bytes
+        rc, out = run("media_catalog.py", "fetch", cat, "--dest", dest, "--floor-gb", "0")
+        st = dict(q(cat, "SELECT source_ref, fetch_state FROM assets"))
+        assert st["AAAA1111"] == "done" and st["CCCC3333"] == "conflict", (st, out)
+        assert [c[c.index("--id") + 1] for c in kit_calls("hash")] == ["BBBB2222/L0/001"], kit_calls()
+
+
+@case
+def photos_lib_hash_original_contract():
+    pl = load("photos_lib")
+    reset_photos()
+    assert pl.hash_original(str(FAKE_KIT), "AAAA1111/L0/001", 15) == \
+        ("ok", hashlib.sha256(b"video-one-bytes").hexdigest(), 15)
+    assert pl.hash_original(str(FAKE_KIT), "ZZZZ/L0/001", 5)[0] == "not-found"
+
+
+@case
+def catalog_query_is_read_only_and_creates_nothing():
+    with tempfile.TemporaryDirectory() as t:
+        root, foot, cat = project(t)
+        ok("media_catalog.py", "discover", cat, "--source", "fs", "--dir", foot)
+        assert ok("media_catalog.py", "query", cat, "SELECT count(*) FROM assets").strip() == "8"
+        before = sorted(p.name for p in Path(t).rglob("*"))
+        for sql in (f"ATTACH '{Path(t) / 'x.db'}' AS x", "DETACH x", "PRAGMA journal_mode=DELETE",
+                    "DELETE FROM assets", "CREATE TABLE z(a)", "UPDATE assets SET notes='x'"):
+            rc, out = run("media_catalog.py", "query", cat, sql)
+            assert rc != 0 and "Traceback" not in out, (sql, out)
+        assert not (Path(t) / "x.db").exists()
+        assert sorted(p.name for p in Path(t).rglob("*")) == before
+        assert q(cat, "SELECT count(*) FROM assets")[0][0] == 8
+        rc, out = run("media_catalog.py", "query", Path(t) / "none.sqlite", "SELECT 1")
+        assert rc != 0 and not (Path(t) / "none.sqlite").exists(), out
 
 
 def setup():
