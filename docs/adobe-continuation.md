@@ -34,3 +34,12 @@ Native evidence recovered from the Codex session (private fixtures; no personal 
 - **Not done**: Media Encoder native validation, Premiere/Venice round trip, Dynamic Link (Premiere 26 vs AE/AME 27).
 - **Tests**: 89 Adobe tests pass. The branch is pushed as `feat/adobe-core`.
 - Local showcase (outside the repo): `~/.splice87/adobe-showcase/index.html`. Private checkpoints: `~/.splice87/recovery/`.
+
+## Milestone 2: designed recipes (2026-12-02, after director approval)
+
+Native evidence in After Effects 27.0x78 and Photoshop 28.0 (all synthetic, private work root under the data home):
+- `lower_third_reveal`, `type_stagger`, `parallax_depth` (generator 4, `adobe_ae_craft.py`): created natively, rendered by `aerender` (1280x720, 24 fps, 96 frames, alpha), fully decoded, and measured on screen by `adobe_qa.py` (mask reveal widens then closes; words arrive progressively; foreground moves 25 px vs 2.9 px for the sun). `parallax_depth` was also closed and reopened natively with layers and render queue intact. Reopen/close was not run for the other two.
+- `adobe_ps_editorial.py`: layered editorial photo cover (photograph on a layer mask, clipped soft-light wash, bracket, tracked label, two-level headline, credit); 16:9 and 4:5; saved and reopened natively with mask, clip and four text layers read back. Photograph: Library of Congress Photochrom print, public domain (provenance kept outside the repository).
+- Lease handling: three own leases ended uncertain during development (a preflight refusal, a lifecycle item-count guard, a verifier layer count). Each was resolved with its evidence in `~/.splice87/coordination/*recovery.json`; no replay.
+- Not done: Premiere round trip, route diagram upgrade, Media Encoder native run (blocked on Developer Mode; AME job folder, shipped H.264 system preset and panel candidate are prepared), independent review of AME (in progress).
+- Registry: four new entries (`ae-lower-third-reveal`, `ae-type-stagger`, `ae-parallax-depth`, `ps-editorial-photo-cover`) carry creative guidance in their summaries; filmstrip stills under 140 KB. Older template entries now say they are superseded.
