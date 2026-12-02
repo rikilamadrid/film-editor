@@ -1,0 +1,20 @@
+{
+  "id": "visual-search",
+  "section": "editorial",
+  "title": "Local visual search over keyframes (Apple Vision)",
+  "app": "none",
+  "status": "working",
+  "summary": "Index a video or photo library on device, then find shots by Vision taxonomy labels (boat, water, structure) or by similarity to a frame, before opening any clip. Label-vocabulary search, not open-vocabulary.",
+  "requires": [
+    "macOS with swiftc (Apple Vision)",
+    "ffmpeg for video"
+  ],
+  "command": "python3 scripts/visual_search.py index FOLDER --project PROJ && python3 scripts/visual_search.py query \"boats on the water\" --project PROJ",
+  "evidence": "docs/evidence/visual-search.json: real run on macOS over one public-domain photograph (Library of Congress Photochrom, Grand Canal, Venice), two crops of it and synthetic ffmpeg clips; queries boat, water and building ranked the right frames, one keyframe per shot. Not yet run on a personal library. Tests: tests/test_visual_search.py (fake helper everywhere; real Vision on macOS).",
+  "preview": {
+    "kind": "none",
+    "generate": "",
+    "path": ""
+  },
+  "editable_source": null
+}

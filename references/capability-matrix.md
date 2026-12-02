@@ -204,6 +204,7 @@ Scripts and methods from `references/media-sources.md` and `references/media-int
 | Local multilingual transcription (whisper.cpp) | D | I on real speech; parsing, flags, caching and the shared model discovery tested with a fake `whisper-cli`. Confirm lines by ear. |
 | Labelled contact sheets, adaptive deep sheets, visual-note caching | D | I; renders on macOS in tests. Deep review is sampled frames, not motion or sound. |
 | Local status dashboard | D | I with production paths; configurable title and paths synthetic-tested. |
+| Local visual search: Vision taxonomy labels, feature-print similarity, scene-change keyframes (`visual_search.py`) | D (public-domain and synthetic images) / S (a personal library) | Run for real on macOS with one public-domain photograph, two crops and synthetic clips: `boat`, `water`, `building` ranked the right frames and one keyframe per shot was kept (`docs/evidence/visual-search.json`). Label-vocabulary search, not open-vocabulary; low confidences. Indexing, caching, resume, holds and query mapping tested with a fake helper. |
 | Dialogue search, deep-review importer, face or person recognition | A | Not provided. Photos People names are metadata only; identity comes from visual evidence or the director. |
 
 ## Promotion rule
