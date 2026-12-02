@@ -8,7 +8,17 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
-Nothing yet.
+### Added
+- Application lifecycle (`scripts/app_lifecycle.py`, `references/app-lifecycle.md`): discover Adobe apps, launch
+  Premiere, wait for the connector by polling, open or create the production's own project from the Home screen,
+  verify identity, and quit only what the production owns. `session.py startup` runs it as step 0
+  (`--no-lifecycle` to skip). Works with the Premiere Connector's auto-start agent (connector ≥ 1.1.0), so no panel
+  has to be opened by hand.
+- Regression tests (`tests/test_app_lifecycle.py`): no quit while an unrelated project is open or while open
+  documents are unknown; no keystrokes or signals; another harness's lease refuses.
+
+### Changed
+- `premiere_client.py call/probe` wait up to 45 s (was 15) for the connector, matching the agent's reconnect loop.
 
 ## 1.14.0 — 2026-12-02
 
