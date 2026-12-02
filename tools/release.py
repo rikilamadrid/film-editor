@@ -93,6 +93,13 @@ def check(tag, pr, repo):
     if problems:
         raise Gate("; ".join(problems))
     out.append(f"ok  {len(runs)} CI check runs green on {sha[:9]}")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import identity_guard
+    prev = run(["git", "describe", "--tags", "--abbrev=0", f"{sha}^"], repo, check=False).stdout.strip()
+    bad = identity_guard.violations(f"{prev}..{sha}" if prev else sha, repo=repo)
+    if bad:
+        raise Gate("unapproved commit identities since " + (prev or "the start") + ": " + "; ".join(bad[:5]))
+    out.append(f"ok  commit identities since {prev or 'the start'}: owner noreply / GitHub only")
     problems = check_contents(version, file_at(repo, sha, "SKILL.md"), file_at(repo, sha, "CHANGELOG.md"),
                               file_at(repo, sha, f"docs/releases/{version}.md") is not None)
     if problems:
