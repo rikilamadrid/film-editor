@@ -61,8 +61,10 @@ def validate(recipe, content=None, style=None):
             raise ValueError('points must be [x,y] pairs')
         for n in p:
             number(n, 'point', .05, .95)
-    if set(style) - {'foreground', 'accent', 'font', 'font_text', 'font_label'}:
-        raise ValueError('supported style fields: foreground, accent, font, font_text, font_label')
+    if set(style) - {'foreground', 'accent', 'font', 'font_text', 'font_label', 'plate'}:
+        raise ValueError('supported style fields: foreground, accent, font, font_text, font_label, plate')
+    if 'plate' in style and recipe != 'lower_third_reveal':
+        raise ValueError('plate is only supported by lower_third_reveal')
     result['foreground'] = style.get('foreground', craft.PAPER if recipe in craft.CRAFT else '#F3EFE4')
     result['accent'] = style.get('accent', craft.SAFELIGHT_LIT if recipe in craft.CRAFT else '#FE6038')
     for key in ('foreground', 'accent'):
@@ -73,6 +75,11 @@ def validate(recipe, content=None, style=None):
     if recipe in craft.CRAFT:
         result['font_text'] = string(style.get('font_text', craft.TEXT_FONT), 'font_text', 100)
         result['font_label'] = string(style.get('font_label', craft.LABEL_FONT), 'font_label', 100)
+        if recipe == 'lower_third_reveal':
+            plate = style.get('plate')
+            if plate is not None and not (isinstance(plate, str) and re.fullmatch(r'#[0-9a-fA-F]{6}', plate)):
+                raise ValueError('plate must be #RRGGBB or omitted')
+            result['plate'] = None if plate is None else [int(plate[i:i+2], 16) / 255 for i in (1, 3, 5)]
         string(result['label'], 'label', 24)
         result['recipe'] = recipe
         craft.check_text(result)

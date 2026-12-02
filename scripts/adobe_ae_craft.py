@@ -180,6 +180,13 @@ var label=addText(comp,'Label / editable',C.label,C.font_label,L.label_size,[m,L
 ease(tr(label,'ADBE Opacity'),[T.label_in[0],T.label_in[1],T.exit[0],T.exit[1]],[0,100,100,0],FADE);
 var ctx=addText(comp,'Context / editable',C.subtitle,C.font_text,L.ctx_size,[m,L.ctx_base],PAPER,0);
 var title=addText(comp,'Title / editable',C.title,C.font,L.title_size,[m,L.title_base],PAPER,20);
+if(C.plate){ // legibility scrim under the text, measured from the text itself, sent to the bottom
+ var tr0=textRect(title,L.title_size),cr0=textRect(ctx,L.ctx_size),pad=L.title_size*.7;
+ var right=m+Math.max(tr0.x1,cr0.x1)+pad,top=L.label_base-L.label_size*1.9,bottom=L.ctx_base+L.ctx_size*.9;
+ var plate=polyLayer(comp,'Plate / scrim',[[-pad,top],[right-m,top],[right-m,bottom],[-pad,bottom]],C.plate);
+ tr(plate,'ADBE Position').setValue([m,0]);plate.moveToEnd();
+ ease(tr(plate,'ADBE Opacity'),[T.rule_in[0],T.rule_in[1]+.2,T.exit[0],T.exit[1]],[0,82,82,0],FADE);F.plate=true;
+}
 var rise=L.title_size*.6, crise=L.ctx_size*.9;
 var tt=[T.title_in[0],T.title_in[1],T.exit[0],T.exit[1]],ct=[T.ctx_in[0],T.ctx_in[1],T.exit[0],T.exit[1]];
 // Each line rises from behind its own animated mask edge.
@@ -271,7 +278,8 @@ L.poster_time=D*.7;
 
 def expected(config):
     """(layers, title position keys, title opacity keys) for a craft recipe."""
-    return CRAFT[config['recipe']]
+    layers, pos, opa = CRAFT[config['recipe']]
+    return (layers + 1 if config.get('plate') else layers), pos, opa
 
 
 def verify_craft(evidence, config):
