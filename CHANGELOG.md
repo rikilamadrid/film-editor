@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to Film Editor, by Lamadrid Labs. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/):
+All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/):
 
 - **PATCH**: fixes, documentation, branding and non-breaking maintenance.
 - **MINOR**: new backward-compatible capabilities and integrations.
@@ -8,7 +8,16 @@ All notable changes to Film Editor, by Lamadrid Labs. The format follows [Keep a
 
 ## Unreleased
 
-Nothing yet.
+Renamed to SPLICE 87 ("Cut from a different frame."), an autonomous multidisciplinary creative studio. Behaviour is unchanged.
+
+### Changed
+- Skill name and folder slug are `splice87` (preferred invocation `/splice87`); the repository moves to `rikilamadrid/splice87` (GitHub redirects the old URL).
+- `install.sh` links `splice87` and keeps `film-editor` working through `compat/film-editor/SKILL.md`, a pointer stub that defers to the root `SKILL.md`. An install made before the rename (a `film-editor` link to this repository) is migrated to the stub; `--no-legacy` skips the legacy links; `uninstall` removes only links that resolve to this repository or its stub.
+- `session.py link` now links the skill into a project as `.claude/skills/splice87`.
+- CI validates both `splice87` and `splice87/compat/film-editor` with `skills-ref`.
+
+### Unchanged on purpose
+- `FILM_EDITOR_HOME`, `~/.film-editor/`, `<project>/.film-editor/`, JSON `kind` strings, the vault marker `.film-editor-vault.json`, script names and CLI flags keep their names, so existing data and projects need no migration.
 
 ## 1.11.0 — 2026-12-02
 
