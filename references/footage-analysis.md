@@ -42,6 +42,17 @@ python3 -I "$SKILL_DIR/scripts/photos_import.py" verify --project "<project root
 
 Plan for time: iCloud downloads go through Photos, which must be open and signed in; in one production about 60 assets and 1.6 GB took about 7 minutes. Check `storage.py estimate` first for large selections. Run `verify` before analysis and at handoff. Analyse `00 - Source/photos/` like any footage folder.
 
+### Verify originals in Apple Photos (PhotoKit)
+
+`scripts/photos_verify.py` checks, byte for byte, whether local originals (a production's sources, or any folder) also exist in Photos. It uses `scripts/photos_kit.swift` (compiled on first use and cached in the data folder; no osxphotos). Read-only towards the library: it never edits, deletes or imports.
+
+- **Authorization.** `photos_verify.py status` reads the permission and never asks for it (a dialog cannot be answered unattended). No access: stop and ask the director to allow the terminal in System Settings → Privacy & Security → Photos. *Limited* access hides assets, so say the results are incomplete.
+- **Commands.** `index [--refresh]` (metadata only, no download; cached, stale after 24 h or when the library changes); `match --project ROOT [--sources]` or `--path ...` (strong = same name and size, weak = size only, none; no network: use it for duplicate detection before importing); `verify --project ROOT [--sources] [--limit N] [--dry-run]` (strong candidates only, `--include-weak` for size-only ones; `--expect-manifest JSON` uses known hashes instead of reading local files). `photos_import.py inspect --photos-index` also reports selected assets already in the project by name and size.
+- **Budget.** `verify` hashes one original at a time from Photos into SHA-256 and writes no file, but iCloud-only originals are downloaded (network ≈ bytes verified; a failed file is retried whole) and Photos keeps them in its library (internal disk grows about as much). Always `--dry-run` first and report the estimate. It re-checks a free-space floor before every file (`--floor-gb`, default the storage policy's warning tier, 60 GB) and stops cleanly; re-running resumes and never re-hashes an unchanged verified file.
+- **Results.** verified / mismatch / unverified (not found, size unknown) / error (network, iCloud, throttling, timeout: retried next run, never a mismatch) / skipped. Exit 0 done, 2 mismatches, 3 no access (the run stops), 4 floor reached.
+- **Evidence.** A verified file carries the evidence class `photos-verified`: another accessible copy on the same Apple account, **not an independent backup** (sync can propagate a deletion), weaker than `second-independent-copy`. Cleanup shows it next to protected originals and never removes an original because of it.
+- **Privacy.** The index (data folder `cache/photos/`) and results (`<project>/.film-editor/photos-verify/results.jsonl`, or the data folder for loose paths) hold identifiers and file names: private (0600), never committed, never quoted in shared documents.
+
 ## 1. Technical analysis (stage 2)
 
 Check disk first (`df -h <project root>`). Budget about 6 JPEGs × 30–60 KB per clip, plus small JSON files.

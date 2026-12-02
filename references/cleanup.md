@@ -56,6 +56,11 @@ package, publication assets, QA records), **retained-record**, **reusable-contri
 
 Version cleanup supersedes only versions **older** than the approved one; newer work in progress is kept.
 
+**Apple Photos evidence.** Inventory and plans annotate protected originals that `photos_verify.py verify` found
+byte-identical in Apple Photos (`photos_evidence`, valid while the file's size and modification time are unchanged)
+and count them in the summary. It is evidence only, `photos-verified`, never an independent backup: it does not
+change any classification or make an original removable.
+
 ## Profiles
 
 | Profile | Removes | Keeps |

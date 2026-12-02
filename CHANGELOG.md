@@ -8,7 +8,10 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
-Nothing yet.
+### Added
+- `scripts/photos_verify.py` and `scripts/photos_kit.swift`: verify local originals against Apple Photos with PhotoKit. `status` (reads authorization, never prompts), `index` (private, cached metadata index; staleness visible), `match` (strong name+size, weak size-only candidates; no network), `verify` (streams one original at a time into SHA-256, writes no file; resumable results, a free-space floor re-checked before every file, download and Photos-cache estimate up front, errors kept apart from mismatches, `--dry-run`). Verified files carry the `photos-verified` evidence class: another accessible copy on the same account, not an independent backup.
+- `cleanup.py` inventory and plans show how many protected originals are also verified in Apple Photos; `photos_verify.photos_evidence()` exposes that evidence to other tools. Originals stay protected: the evidence never makes them removable.
+- `photos_import.py inspect --photos-index`: reports selected assets already in the project by name and size, from the cached index (read-only).
 
 ## 1.12.1 — 2026-12-02
 

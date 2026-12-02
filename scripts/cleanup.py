@@ -49,6 +49,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lifecycle as L  # noqa: E402
+import photos_verify as PV  # noqa: E402
 import storage as S  # noqa: E402
 import vault as V  # noqa: E402
 
@@ -1024,6 +1025,7 @@ def make_plan(project, operation, version=None, keep=(), film=None, profile="fin
             "recovery_location": recovery, "tracked": tracked_state(ctx),
             "blockers": ctx.blockers, "uncertainties": ctx.uncertainties,
             "delivery_package": ctx.has_delivery,
+            "photos_evidence": photos_annotation(root, classes, {r: i["size"] for r, i in ctx.files.items()}),
             "note": "Proposal only. Nothing was moved. Apply needs the director's approval and the token."}
     key = os.urandom(32)
     kd = keys_dir()
@@ -1037,6 +1039,25 @@ def make_plan(project, operation, version=None, keep=(), film=None, profile="fin
     V.write_json(d / "plan.json", plan, exclusive=True)
     (d / "summary.md").write_text(summary_md(plan))
     return plan, d
+
+
+def photos_annotation(root, classes, sizes):
+    """Protected originals that also have photos-verified evidence (photos_verify.py results, file unchanged since).
+    Evidence only: it never makes an original removable (Apple Photos is not an independent backup)."""
+    cache = PV.evidence_map(root)
+    files = {}
+    for rel, c in classes.items():
+        if c["class"] == ORIGINAL and rel in cache:
+            ev = PV.photos_evidence(root, rel, _cache=cache)
+            if ev:
+                files[rel] = {"verified_at": ev["verified_at"], "sha256": ev["sha256"], "checked": ev["checked"]}
+    return {"evidence": PV.EVIDENCE, "count": len(files), "bytes": sum(sizes[r] for r in files), "files": files,
+            "note": "also verified byte for byte in Apple Photos: " + PV.EVIDENCE_NOTE + ". Originals stay protected."}
+
+
+def photos_line(ev):
+    return (f"{ev['count']} originals also verified in Apple Photos (not an independent backup), "
+            f"{gb(ev['bytes'])}." if ev and ev["count"] else None)
 
 
 def move_order(c):
@@ -1079,6 +1100,8 @@ def summary_md(plan):
         if cls in plan["protected"]:
             lines.append(f"| {cls} | {plan['protected'][cls]['count']} | {gb(plan['protected'][cls]['bytes'])} |")
     lines.append("")
+    if photos_line(plan.get("photos_evidence")):
+        lines += [photos_line(plan["photos_evidence"]) + " This is evidence only: originals are never removed.", ""]
     if plan["unknown_count"]:
         lines += [f"{plan['unknown_count']} files are **unknown** and kept (no metadata says what they are), for example:", ""]
         lines += [f"- `{u['path']}`: {u['reason']}" for u in plan["unknown"][:8]] + [""]
@@ -1689,6 +1712,7 @@ def inventory(project, pol=None, also_scan=()):
             "approved_version": vlabel(max(approved)) if approved else None,
             "largest": [{"path": i["path"], "bytes": i["size"], "class": classes[i["path"]]["class"]} for i in largest],
             "quarantined_bytes": parked, "symlinks": len(ctx.links), "blockers": ctx.blockers,
+            "photos_evidence": photos_annotation(root, classes, {r: i["size"] for r, i in ctx.files.items()}),
             "note": "read-only. Reclaimable here assumes the recorded approval; make a plan to see exactly. "
                     + V.APFS_CAVEAT}
 
@@ -1707,6 +1731,8 @@ def print_inventory(r):
     print("largest:")
     for i in r["largest"][:5]:
         print(f"  {gb(i['bytes']):>10}  {i['path']}  [{i['class']}]")
+    if photos_line(r.get("photos_evidence")):
+        print(photos_line(r["photos_evidence"]))
     if r["quarantined_bytes"]:
         print(f"already parked in {QUARANTINE_DIR}: {gb(r['quarantined_bytes'])}")
     for b in r["blockers"]:

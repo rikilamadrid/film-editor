@@ -8,6 +8,8 @@ import  --project ROOT SELECTION: export unedited originals of exactly that sele
     is checked against the library's original size, hashed (SHA-256), published without overwriting anything
     and made read-only. Re-running imports only what is missing.
 verify  --project ROOT: re-hash every file in the manifest.
+inspect --photos-index also reports selected assets already present in the project by name and size, from the
+    cached PhotoKit index (photos_verify.py index); read-only.
 SELECTION: --from-date / --to-date (ISO 8601; --to-date is exclusive; a date without offset means the capture's
     local calendar time, wherever it was taken), --album (repeatable), optional
     --keyword (repeatable), --only-movies / --only-photos, --library PATH. A date window or an album is required.
@@ -227,7 +229,37 @@ def check_existing(root, entry):
     return True
 
 
-def inspect(root, sel, exe=None):
+def present_in_project(root, assets, max_age_hours=24.0):
+    """Read-only: which selected assets already have a file in the project with the same name and size, using the
+    cached PhotoKit index (photos_verify.py index) when it is fresh. It never queries Photos itself."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import photos_verify as PV
+    doc, stale = PV.load_index(max_age_hours)
+    if doc is None or stale:
+        return {'status': 'no-index' if doc is None else 'stale', 'reasons': stale,
+                'note': 'run `photos_verify.py index --refresh` to compare the selection with the project'}
+    resources = {}
+    for r in doc['resources']:
+        resources.setdefault(r['id'].split('/')[0], []).append(r)
+    local = {}
+    for folder, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d != '.film-editor' and not d.startswith('.')]
+        for n in names:
+            p = Path(folder) / n
+            if not p.is_symlink():
+                local.setdefault((n.casefold(), p.stat().st_size), p.relative_to(root).as_posix())
+    hits = []
+    for a in assets:
+        rows = resources.get(a['uuid']) or [{'name': a.get('original_filename') or '', 'size': a.get('original_filesize')}]
+        found = sorted({local[(r['name'].casefold(), r['size'])] for r in rows
+                        if r.get('size') and (r['name'].casefold(), r['size']) in local})
+        if found:
+            hits.append({'uuid': a['uuid'], 'paths': found})
+    return {'status': 'fresh', 'count': len(hits), 'assets': hits, 'index_created_at': doc['created_at'],
+            'note': 'name and size only (not a hash); `photos_verify.py verify` confirms byte identity'}
+
+
+def inspect(root, sel, exe=None, use_index=False):
     exe = exe or need_osxphotos()
     assets, outside = query(exe, sel)
     _, manifest = load_manifest(root)
@@ -252,6 +284,8 @@ def inspect(root, sel, exe=None):
                           'required_bytes_lower_bound': need_bytes},
               'assets': [summary(a) for a in assets],
               'excluded_outside_window': [{'uuid': a['uuid'], 'capture_date': a.get('date')} for a in outside]}
+    if use_index:
+        report['present_in_project'] = present_in_project(root, assets)
     if not assets:
         report['errors'].append('The selection matched no assets in the Photos library; nothing to import.')
     if any(a.get('original_filesize') is None for a in todo):
@@ -477,6 +511,9 @@ def main(argv=None):
     parser.add_argument('--library', help='Photos library path (default: the system library)')
     parser.add_argument('--dest', default='00 - Source/photos', help='source folder relative to the project root')
     parser.add_argument('--skip-live', action='store_true', help='do not export the video part of Live Photos')
+    parser.add_argument('--photos-index', action='store_true',
+                        help='inspect: also report selected assets already in the project by name and size '
+                             '(uses the cached PhotoKit index from photos_verify.py; read-only)')
     args = parser.parse_args(argv)
     root = args.project.expanduser().resolve()
     if not root.is_dir():
@@ -494,7 +531,7 @@ def main(argv=None):
         if args.command == 'verify':
             result, code = verify(root)
         elif args.command == 'inspect':
-            result, _ = inspect(root, sel)
+            result, _ = inspect(root, sel, use_index=args.photos_index)
             atomic_json(out / 'photos-inspection.json', result)
             code = 0 if result['status'] == 'ready' else 1
         else:

@@ -48,8 +48,10 @@ jobs:
         run: |
           python3 splice87/tests/test_vault.py
           python3 splice87/tests/test_vault_library.py
-      - name: Apple Photos import (osxphotos mocked)
-        run: python3 splice87/tests/test_photos.py
+      - name: Apple Photos import (osxphotos mocked) and PhotoKit verification (fake photos_kit)
+        run: |
+          python3 splice87/tests/test_photos.py
+          python3 splice87/tests/test_photos_verify.py
       - name: Premiere client and connector preflight (fake MCP server, no Premiere)
         run: |
           python3 splice87/tests/test_premiere_client.py

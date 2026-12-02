@@ -93,19 +93,19 @@ prmcp is MIT-licensed, by zahediamrei, based on antipaster/Adobe-Premiere-Pro-MC
 | Status | **Tested against a mock server** (pagination, errors, redaction); not exercised against Google in this release |
 | Limits | No stream formats, so no `fetch` from it; `/c/` custom URLs cannot be resolved (use the @handle) |
 
-## Apple Photos (osxphotos)
+## Apple Photos (osxphotos, PhotoKit)
 
 | | |
 |---|---|
-| Purpose | Bring a production's footage and photos out of a Photos library by date window, album and optional keyword (`scripts/photos_import.py`): `inspect` reports counts, the photo/video split, total size and how many originals are iCloud-only, without downloading; `import` exports unedited originals of exactly that selection into the project, downloading iCloud-only originals through Photos; `verify` re-hashes them |
+| Purpose | Bring a production's footage and photos out of a Photos library by date window, album and optional keyword (`scripts/photos_import.py`): `inspect` reports counts, the photo/video split, total size and how many originals are iCloud-only, without downloading; `import` exports unedited originals of exactly that selection into the project, downloading iCloud-only originals through Photos; `verify` re-hashes them. `scripts/photos_verify.py` (PhotoKit through `scripts/photos_kit.swift`, no osxphotos) indexes the library, matches local originals by name and size, and verifies them byte for byte by streaming each original into SHA-256 without writing a file; the result is `photos-verified` evidence (another copy on the same account, not an independent backup) |
 | Required | Optional. Without it, copy files out of Photos yourself (File → Export Unmodified Original) and analyse that folder |
 | Platforms | macOS only |
 | Install | You install it: `uv tool install osxphotos` or `python3 -m pip install --user osxphotos`. Point `FILM_EDITOR_OSXPHOTOS` at a specific binary if needed. The script never installs it |
 | Licence | osxphotos is MIT-licensed, by Rhet Turnbull. It is not bundled or modified here |
 | Permissions | macOS asks you to allow your terminal to access Photos (and, for iCloud downloads, to control Photos). Write access to the project's `00 - Source/photos/` and `.film-editor/ingest/` |
 | Privacy | Local, except that iCloud-only originals are downloaded by Photos from your own iCloud library. The manifest records identifiers, filenames, capture dates, sizes, hashes and cloud status; people, places and descriptions stay in the JSON sidecars inside the project. Nothing goes into this repository |
-| Status | **Tested with a mocked osxphotos** (`tests/test_photos.py`). The command sequence it automates (query, then export with `--skip-edited --download-missing --use-photokit`, size check against the library, SHA-256, read-only) was used by hand in a personal production with osxphotos 0.78.1 |
-| Limits | A date window or an album is required: the whole library is never selected. `--to-date` is exclusive. iCloud downloads are slow (in one production, about 60 assets and 1.6 GB took about 7 minutes) and need Photos running and signed in. Byte identity is checked against the library's `original_filesize`; Live Photo video and RAW companions have no library size, so they are hashed but marked unverified. Burst frames other than the key photo are not exported with `--download-missing` |
+| Status | **Tested with a mocked osxphotos** (`tests/test_photos.py`) and a fake PhotoKit tool (`tests/test_photos_verify.py`; the Swift tool is compiled in tests, never run against a library). The command sequence it automates (query, then export with `--skip-edited --download-missing --use-photokit`, size check against the library, SHA-256, read-only) was used by hand in a personal production with osxphotos 0.78.1 |
+| Limits | A date window or an album is required: the whole library is never selected. `--to-date` is exclusive. iCloud downloads are slow (in one production, about 60 assets and 1.6 GB took about 7 minutes) and need Photos running and signed in. Byte identity is checked against the library's `original_filesize`; Live Photo video and RAW companions have no library size, so they are hashed but marked unverified. Burst frames other than the key photo are not exported with `--download-missing`. `photos_verify.py` reads file sizes through an undocumented PhotoKit key (unknown sizes cannot be verified), never requests authorization, downloads iCloud-only originals into the Photos library while verifying (it stops at a free-space floor), and is incomplete under limited access |
 
 ## In development
 
