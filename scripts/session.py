@@ -1364,7 +1364,7 @@ def exclusive_premiere(env, project):
     return problems
 
 
-def lifecycle_ensure(project, expect):
+def lifecycle_ensure(project, expect, wait=45.0, timeout=None):
     """Launch Premiere if needed, connect (auto-start agent), and open or create the production's own project —
     refusing whenever another project is open or another harness holds Premiere (app_lifecycle.py)."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1378,7 +1378,9 @@ def lifecycle_ensure(project, expect):
         return 5
     try:
         al.lease_gate()
-        r = al.ensure_project(project, expect, al.Connector(str(project)), rec)
+        al.claim_premiere(project)             # lease first: no other harness can launch or open meanwhile
+        conn = al.Connector(str(project), timeout=timeout or 60.0, connect_wait=max(wait, 45.0))
+        r = al.ensure_project(project, expect, conn, rec, wait=max(wait, 60.0) * 4)
     except al.Refused as e:
         print(f"BLOCKED: {e}")
         return e.code
@@ -1394,11 +1396,12 @@ def cmd_startup(a):
     the start: (1) the connector answers live and get_status reports the panel connected and names the active
     project (the expected one, with --expect-project); (2) every denied tool is refused before it reaches the
     server; (3) this session takes the exclusive Premiere lease (`claim --premiere`) and is verified to hold it
-    alone. Nothing in Premiere is mutated."""
+    alone. With --expect-project, step 0 (app_lifecycle.py) first launches Premiere if needed and opens or creates the
+    production's own project when nothing else is open; the checks themselves mutate nothing."""
     project = project_dir(a.project)
     if a.expect_project and not getattr(a, "no_lifecycle", False):
         print("-- 0. application lifecycle (app_lifecycle.py ensure)")
-        rc = lifecycle_ensure(project, a.expect_project)
+        rc = lifecycle_ensure(project, a.expect_project, wait=a.wait, timeout=a.timeout)
         if rc:
             print("startup     : NOT READY — the lifecycle step refused (reason above); no Premiere work")
             return rc
