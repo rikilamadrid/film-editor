@@ -31,6 +31,7 @@ python3 tests/test_audio.py      # audio scripts (needs ffmpeg)
 python3 tests/test_production.py # plan builder, render match, reframing, events, subject QA, VLM client (needs ffmpeg)
 python3 tests/test_session.py    # session leases; run it from inside a Claude Code or Codex session
 python3 tests/test_photos.py     # Apple Photos import with a mocked osxphotos
+python3 tests/test_media_intelligence.py  # catalogue, fake PhotoKit fetch, triage, transcription, sheets
 python3 tests/test_photo_ingest.py   # photo ingest, EXIF, contact sheets (needs ffmpeg)
 python3 tests/test_motion_render.py  # geo layer and title regression (macOS with swift; skips elsewhere)
 ```

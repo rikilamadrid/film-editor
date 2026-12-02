@@ -25,6 +25,8 @@ Load this for stage 2 (ingestion and technical analysis), stage 3 (visual review
 
 ## 0. Sourcing from Apple Photos (stage 2, optional)
 
+All Photos work goes through one subsystem: the PhotoKit helper `scripts/photos_kit.swift` (status, index, hash, export; compiled once into the data folder's `cache/bin/`) and `scripts/photos_lib.py`, which share one private index. Pick the entry point by the job: `photos_import.py` for one bounded selection copied in with a manifest (below), `photos_verify.py` to prove local originals also exist in Photos (below), and `media_catalog.py` for a large or growing library catalogued from metadata, triaged from Photos' own previews and fetched on demand (`references/media-sources.md`).
+
 When the footage lives in a Photos library, bring in only the production's originals before analysis. `scripts/photos_import.py` drives osxphotos (optional, macOS; never install it yourself: if it is missing the script says so, and you ask the director). Always inspect first:
 
 ```bash

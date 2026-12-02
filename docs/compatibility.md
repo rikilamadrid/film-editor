@@ -33,8 +33,9 @@ Statuses: **Tested** (exercised on real systems), **Supported by design** (meets
 | YouTube Data API v3 (optional) | v3 | **Tested against a mock server** only |
 | Premiere remaster apply lists | | **Supported by design**: generated and checked offline; not yet applied live |
 | osxphotos (optional, Apple Photos import) | 0.78.1 | **Tested with a mocked osxphotos**; the command sequence was used by hand in production |
-| Apple Photos discovery by place/person, per-cut iCloud retrieval | | **Planned**: in development |
-| whisper.cpp | | **Planned**: in development |
+| PhotoKit helper (`photos_kit.swift`: verify, catalogue discovery, fetch) | macOS 26, Swift 6 toolchain | **Tested with a fake helper**; compiled in tests and asked only for refusals, never run against a library in CI |
+| whisper.cpp (`transcribe.py`, `song_manifest.py`) | | **Tested with a fake whisper-cli**; validated on real speech in one production |
+| Apple Photos discovery by place/person beyond osxphotos metadata, per-cut retrieval | | **Planned**: in development |
 
 ## Connector techniques
 

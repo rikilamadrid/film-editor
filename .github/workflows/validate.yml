@@ -52,6 +52,8 @@ jobs:
         run: |
           python3 splice87/tests/test_photos.py
           python3 splice87/tests/test_photos_verify.py
+      - name: Media intelligence (catalogue, fake PhotoKit fetch, triage, boundaries, transcription, sheets)
+        run: python3 splice87/tests/test_media_intelligence.py
       - name: Premiere client and connector preflight (fake MCP server, no Premiere)
         run: |
           python3 splice87/tests/test_premiere_client.py
