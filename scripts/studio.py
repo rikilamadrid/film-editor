@@ -194,7 +194,7 @@ def registry_preview(e, out, log):
     try:
         if pv.get("generate"):
             log(f"[registry] {e['id']} preview")
-            r = subprocess.run(pv["generate"], shell=True, cwd=ROOT, env=dict(os.environ, OUT=str(dest)),
+            r = subprocess.run(["/bin/sh", "-c", pv["generate"]], cwd=ROOT, env=dict(os.environ, OUT=str(dest)),
                                capture_output=True, text=True, timeout=600)
             if r.returncode:
                 return {"error": sanitize((r.stderr or r.stdout).strip()[-300:] or f"exit {r.returncode}")}
