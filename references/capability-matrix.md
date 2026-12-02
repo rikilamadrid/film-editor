@@ -204,7 +204,7 @@ Scripts and methods from `references/media-sources.md` and `references/media-int
 | Local multilingual transcription (whisper.cpp) | D | I on real speech; parsing, flags, caching and the shared model discovery tested with a fake `whisper-cli`. Confirm lines by ear. |
 | Labelled contact sheets, adaptive deep sheets, visual-note caching | D | I; renders on macOS in tests. Deep review is sampled frames, not motion or sound. |
 | Local status dashboard | D | I with production paths; configurable title and paths synthetic-tested. |
-| Reference conformance gate (`reference_gate.py`, `--self-check` against a blueprint) | S | Synthetic fingerprints and ffmpeg colour-bar clips with known cuts only; not yet run on a production export. Measures resemblance to a reference, never quality (`references/creative-reference.md`). |
+| Reference conformance gate (`reference_gate.py`, `--self-check` against a blueprint) | S | Synthetic fingerprints and ffmpeg colour-bar clips with known cuts only; not yet run on a production export. Intent brief (declared divergence, undeclared MISS), TOO-CLOSE copy guard and grammar extraction are interpretations of timing and level numbers. Measures resemblance to a reference, never quality (`references/creative-reference.md`). |
 | Dialogue search, deep-review importer, face or person recognition | A | Not provided. Photos People names are metadata only; identity comes from visual evidence or the director. |
 
 ## Promotion rule

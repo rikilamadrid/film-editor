@@ -12,10 +12,17 @@ A result says how closely numbers agree, nothing more: it is not a judgement of 
 can be the right choice for the story. The report keeps measured, to interpret and not available
 apart, like the fingerprint report.
 
+With an intent brief (--intent) the metrics are read against what the film takes from the reference
+and what it does differently: a deviation the brief declares is DECLARED-DIVERGENCE, an undeclared
+MISS is flagged for a decision. A derivation guard flags an export that reproduces the reference's
+cut timing (TOO-CLOSE: mechanical copy risk). The report also states the reference's grammar
+(principles interpreted from the measurements) and the questions only eyes and ears can answer.
+
 Usage:
   reference_gate.py REFERENCE.fingerprint.json RENDER.fingerprint.json OUT_DIR [--label NAME]
                     [--music-json RENDER_TRACK.music.json] [--reference-music-json REF.music.json]
-                    [--tolerances FILE.json] [--tol METRIC=PASS,NEAR ...] [--strict]
+                    [--tolerances FILE.json] [--tol METRIC=PASS,NEAR ...] [--intent BRIEF.json|.md]
+                    [--vary-min 2] [--strict]
   reference_gate.py --self-check BLUEPRINT_OR_FINGERPRINT.json RENDER.fingerprint.json OUT_DIR
 
   --self-check     compare the export with the blueprint it was cut to (the reference fingerprint run
@@ -24,7 +31,14 @@ Usage:
   --music-json     music_analysis.py output for the export's track: cuts-on-beat is measured against it.
                    Without it, the beat figures embedded in the fingerprints are used when present.
   --tolerances     JSON {"metric": {"pass": x, "near": y}}; --tol does the same for one metric.
-  --strict         exit 2 when any metric is a MISS (default: always exit 0 once the report is written).
+  --intent         what is taken from the reference and what is deliberately different. JSON
+                   {"take": [...], "diverge": [...]} (strings, or {"dimension", "direction", "note"}), or
+                   Markdown bullets under headings with "Take" and "Diverge". Dimensions: pace,
+                   rhythm_variety, pacing_shape, beat, loudness, quiet, text, black, length; directions
+                   up/down/any (slower/faster, more/less). Plain sentences are matched by keyword; a tag
+                   like [pace slower] makes it explicit. Lines no dimension covers are listed as not measurable.
+  --vary-min       how many dimensions the TOO-CLOSE hint asks to vary (default 2).
+  --strict         exit 2 on any MISS that is not a declared divergence, or TOO-CLOSE (default: exit 0).
 
 Writes OUT_DIR/<label>.conformance.json and OUT_DIR/<label>.conformance.md. Local files only.
 """
@@ -441,6 +455,259 @@ def compare_blueprint(bp, ren, tol):
     return rows
 
 
+# ---------------------------------------------------------------- intent brief
+
+# A dimension groups the metrics one sentence of a brief can speak about. "up" words move the dimension one way;
+# each metric's sign says whether it rises (+1) or falls (-1) when the dimension moves "up". 0: no direction.
+DIMENSIONS = {
+    "pace": {"metrics": {"median_shot_s": 1, "shot_changes_per_minute": -1, "share_over_4s": 1, "share_under_1s": -1,
+                         "section_mean_shot_s": 1, "section_shots": -1},
+             "keywords": r"hold|restrain|restraint|slow|fast|pace|pacing|tempo|cut rate|quick|tight|calm|breath|frantic|energetic",
+             "up": r"slower|longer|calmer|more restraint|fewer cuts|less cutting|holds? longer|unhurried",
+             "down": r"faster|quicker|shorter|tighter|more cuts|more energetic|brisker"},
+    "rhythm_variety": {"metrics": {"relative_spread": 1},
+                       "keywords": r"varied|variety|uniform|even|steady|contrast|metronom|irregular",
+                       "up": r"more varied|more contrast|irregular|less uniform", "down": r"more uniform|steadier|more even|regular"},
+    "pacing_shape": {"metrics": {"pacing_curve_correlation": 0, "intensity_shape_correlation": 0},
+                     "keywords": r"structure|shape|arc|build|accelerat|decelerat|curve|section", "up": r"$^", "down": r"$^"},
+    "beat": {"metrics": {"on_beat_share": 1},
+             "keywords": r"beat|phrase|downbeat|bar|music|on the cut", "up": r"more on (the )?beat|tighter to the music|on phrase",
+             "down": r"off the beat|against the beat|less on (the )?beat|looser"},
+    "loudness": {"metrics": {"integrated_lufs": 1, "loudness_range_lu": 0},
+                 "keywords": r"loud|level|lufs|dynamic|mix level", "up": r"louder|hotter", "down": r"quieter overall|softer|gentler"},
+    "quiet": {"metrics": {"quiet_share": 1, "quiet_moments_per_minute": 1, "loudness_curve_correlation": 0},
+              "keywords": r"silence|silent|\bquiet\b|pause|room tone", "up": r"more silence|more quiet|more pauses|longer silence",
+              "down": r"less silence|fewer pauses|no silence|wall.to.wall"},
+    "text": {"metrics": {"text_frame_share": 1},
+             "keywords": r"typograph|text|title|caption|type|lettering|lower third",
+             "up": r"more text|more titles|more type", "down": r"less text|fewer titles|no titles|less type|sparing"},
+    "black": {"metrics": {"black_share": 1, "section_black_share": 1},
+              "keywords": r"black|fade", "up": r"more black|longer fades", "down": r"less black|no fades|shorter fades"},
+    "length": {"metrics": {"duration_s": 1}, "keywords": r"running time|duration|length of the film|longer film|shorter film",
+               "up": r"longer", "down": r"shorter"},
+}
+METRIC_DIMENSION = {m: d for d, spec in DIMENSIONS.items() for m in spec["metrics"]}
+
+
+def intent_item(raw, kind):
+    """One brief line -> {kind, text, dimensions, direction}. Explicit fields win; otherwise keywords are matched."""
+    if isinstance(raw, dict):
+        text = str(raw.get("note") or raw.get("text") or "")
+        dims = raw.get("dimensions") or ([raw["dimension"]] if raw.get("dimension") else [])
+        direction = raw.get("direction") or "any"
+    else:
+        text, dims, direction = str(raw), [], "any"
+        tag = re.search(r"\[([a-z_]+)(?:\s+([a-z]+))?\]", text)       # optional explicit tag: [pace slower]
+        if tag and tag.group(1) in DIMENSIONS:
+            dims, direction = [tag.group(1)], tag.group(2) or "any"
+    low = text.lower()
+    if not dims:
+        dims = [d for d, spec in DIMENSIONS.items() if d != "length" and re.search(spec["keywords"], low)]
+    for d in dims:
+        if d not in DIMENSIONS:
+            raise GateError(f"intent: unknown dimension {d!r} (known: {', '.join(DIMENSIONS)})")
+    if direction == "any" and len(dims) == 1:
+        spec = DIMENSIONS[dims[0]]
+        direction = "up" if re.search(spec["up"], low) else "down" if re.search(spec["down"], low) else "any"
+    direction = {"slower": "up", "higher": "up", "more": "up", "faster": "down", "lower": "down", "less": "down"}.get(direction, direction)
+    if direction not in ("up", "down", "any"):
+        raise GateError(f"intent: direction must be up, down or any (or slower/faster, more/less), not {direction!r}")
+    return {"kind": kind, "text": text, "dimensions": dims, "direction": direction}
+
+
+def parse_intent(path):
+    """JSON {"take": [...], "diverge": [...]} or Markdown with headings that say take/keep and diverge/differ, bullets below."""
+    p = Path(path)
+    if not p.is_file():
+        raise GateError(f"intent: not a local file: {path}")
+    text = p.read_text(encoding="utf-8")
+    take, diverge = [], []
+    if p.suffix.lower() == ".json":
+        try:
+            d = json.loads(text)
+        except ValueError as e:
+            raise GateError(f"intent: not valid JSON ({str(e)[:120]})")
+        if not isinstance(d, dict):
+            raise GateError("intent: expected an object with take and diverge lists")
+        take, diverge = d.get("take") or [], d.get("diverge") or []
+        if not isinstance(take, list) or not isinstance(diverge, list):
+            raise GateError("intent: take and diverge must be lists")
+    else:
+        bucket = None
+        for line in text.splitlines():
+            h = re.match(r"\s*#+\s*(.+)", line)
+            if h:
+                t = h.group(1).lower()
+                bucket = diverge if re.search(r"diverg|differ|instead|our own|not take", t) else \
+                    take if re.search(r"take|keep|carry|learn|borrow", t) else None
+                continue
+            b = re.match(r"\s*[-*]\s+(.+)", line)
+            if b and bucket is not None:
+                bucket.append(b.group(1).strip())
+    items = [intent_item(x, "take") for x in take] + [intent_item(x, "diverge") for x in diverge]
+    if not items:
+        raise GateError("intent: no take or diverge lines found (JSON lists, or Markdown bullets under 'Take' / 'Diverge' headings)")
+    return items
+
+
+def moved(r):
+    """'up' or 'down' for the row's dimension, or None when the metric has no direction."""
+    dim = METRIC_DIMENSION.get(r["metric"])
+    sign = DIMENSIONS[dim]["metrics"][r["metric"]] if dim else 0
+    if not sign or r["reference"] is None or r["render"] is None or r["render"] == r["reference"]:
+        return None
+    return "up" if (r["render"] - r["reference"]) * sign > 0 else "down"
+
+
+def apply_intent(rows, intent):
+    """Judge each row against the brief. Declared deviations become DECLARED-DIVERGENCE; undeclared MISSes are flagged."""
+    for r in rows:
+        dim = METRIC_DIMENSION.get(r["metric"])
+        if r["result"] == "N/A":
+            continue
+        dec = [i for i in intent or [] if i["kind"] == "diverge" and dim in i["dimensions"]]
+        tak = [i for i in intent or [] if i["kind"] == "take" and dim in i["dimensions"]]
+        way = moved(r)
+        if r["result"] in ("NEAR", "MISS") and dec:
+            fits = [i for i in dec if i["direction"] == "any" or way is None or i["direction"] == way]
+            if fits:
+                r["measured_result"], r["result"] = r["result"], "DECLARED-DIVERGENCE"
+                r["intent"] = f"Declared in the brief: \"{fits[0]['text']}\". The export departs here on purpose; check it reads as a choice."
+            else:
+                r["intent"] = (f"The brief declares \"{dec[0]['text']}\", but the export moved the other way on this number: "
+                               "decide which is right.")
+                r["undeclared"] = r["result"] == "MISS"
+        elif r["result"] == "MISS":
+            r["undeclared"] = True
+            r["intent"] = ("Undeclared: decide whether intentional. "
+                           + (f"The brief says we take this from the reference (\"{tak[0]['text']}\"), and the export departs from it."
+                              if tak else "If it is, add it to the intent brief's diverge list; if not, adjust."
+                              if intent else "No intent brief was given (--intent), so no deviation is declared."))
+        elif r["result"] == "PASS" and dec:
+            r["intent"] = (f"The brief declares \"{dec[0]['text']}\", yet this number still matches the reference: "
+                           "the divergence may not be visible here.")
+        elif r["result"] == "PASS" and tak:
+            r["intent"] = f"Carried over as the brief intends (\"{tak[0]['text']}\")."
+    return rows
+
+
+# ---------------------------------------------------------------- derivation guard
+
+COPY_CURVE_MIN = 0.95        # pacing-curve correlation at or above this, plus one pattern signal: too close
+COPY_CUT_MATCH = 0.80        # share of cut times that coincide after normalising both films to length 1
+COPY_CUT_WINDOW = 0.015      # how close two normalised cut times must be to coincide (1.5% of the running time)
+
+
+def norm_cuts(fp):
+    d = duration(fp)
+    return [t / d for t in change_times(fp)]
+
+
+def derivation_guard(ref, ren, curve, vary_min=2):
+    """Learning keeps the principle and changes the timing. Flag an export whose cut pattern reproduces the reference's."""
+    if not (is_fingerprint(ref) and is_fingerprint(ren)):
+        return {"status": "N/A", "reason": "needs both fingerprints (a bare blueprint has no shot timing to compare)"}
+    rc, vc = norm_cuts(ref), norm_cuts(ren)
+    match = None
+    if rc and vc:
+        hit = sum(1 for t in rc if min(abs(t - u) for u in vc) <= COPY_CUT_WINDOW)
+        match = round(hit / max(len(rc), len(vc)), 2)
+    rl, vl = [x / duration(ref) for x in lengths(ref)], [x / duration(ren) for x in lengths(ren)]
+    same_sequence = len(rl) == len(vl) and len(rl) > 1 and max(abs(a - b) for a, b in zip(rl, vl)) <= 0.02
+    rf, vf = fifth_means(ref), fifth_means(ren)
+    same_sections = all(a and b and abs((b / duration(ren)) / (a / duration(ref)) - 1) <= 0.10 for a, b in zip(rf, vf))
+    signals = {"pacing_curve_correlation": curve, "cut_times_coincide_share": match,
+               "same_shot_length_sequence": same_sequence, "same_section_proportions": same_sections}
+    close = curve is not None and curve >= COPY_CURVE_MIN and ((match or 0) >= COPY_CUT_MATCH or same_sequence or same_sections)
+    if not close:
+        return {"status": "OK", "signals": signals,
+                "message": "The export does not reproduce the reference's shot-by-shot timing."}
+    return {"status": "TOO-CLOSE", "signals": signals,
+            "message": "Too close: mechanical copy risk. Scaled to the same length, the export cuts where the reference cuts.",
+            "hint": (f"Vary at least {vary_min} of these: the order and lengths of shots, where the cuts fall, the section "
+                     "proportions, the opening and the ending, the relation to the beat. Keep the principle you came for (the "
+                     "rhythm grammar, the hierarchy between long and short shots, the timing relationships such as a hold before "
+                     "the release), and let your own material set the actual timing.")}
+
+
+# ---------------------------------------------------------------- grammar extraction
+
+def grammar(ref):
+    """Transferable principles of the reference, each with the measurement behind it and its basis."""
+    if not is_fingerprint(ref):
+        return []
+    out = []
+
+    def add(measured, principle):
+        out.append({"measured": measured, "principle": principle, "basis": "interpreted from measurements"})
+    s = shape(ref)
+    med, spread = s["median_shot_s"], s["relative_spread"]
+    texture = ("steady: most shots are close to the typical length" if spread is not None and spread < 0.5 else
+               "contrasting: long holds answer short shots" if spread is not None and spread > 1.5 else
+               "mixed: shot lengths vary, without extremes dominating")
+    add(f"median shot {med} s; interquartile range {spread} of the median; {round(s['share_under_1s'] * 100)}% of shots under 1 s, "
+        f"{round(s['share_over_4s'] * 100)}% over 4 s", f"The rhythm is {texture}.")
+    f = fifth_means(ref)
+    if f[0] and f[1] and f[3] and f[4]:
+        early, late = (f[0] + f[1]) / 2, (f[3] + f[4]) / 2
+        ratio = late / early
+        trend = ("accelerates toward the end (shots get shorter)" if ratio < 0.75 else
+                 "slows toward the end (shots get longer)" if ratio > 1.33 else "keeps a similar pace from start to end")
+        add(f"mean shot length {round(early, 2)} s in the first two fifths, {round(late, 2)} s in the last two",
+            f"The film {trend}.")
+        mid = f[2]
+        if mid and mid < 0.7 * min(early, late):
+            add(f"middle fifth {round(mid, 2)} s against {round(min(early, late), 2)} s around it",
+                "The cutting peaks in the middle and releases on both sides.")
+    o = ref.get("opening") or {}
+    if o.get("first_cut_s") is not None:
+        add(f"first picture cut at {o['first_cut_s']} s; {o.get('cuts_in_first_5s')} cuts in the first 5 s",
+            "It opens on a hold before the first cut." if o["first_cut_s"] >= 3 else "It opens cutting, without a settling hold.")
+    a = ref.get("audio") or {}
+    changes = change_times(ref)
+    if a.get("quiet_moments") is not None and changes:
+        last = changes[-1]
+        before = [q for q in a["quiet_moments"] if q["end"] <= last + 0.3 and q["end"] >= last - 3.0]
+        if before:
+            add(f"a quiet stretch {before[-1]['start']}–{before[-1]['end']} s, just before the last cut at {round(last, 2)} s",
+                "Sound drops out before the final cut: a held breath before the release.")
+        n = len(a["quiet_moments"])
+        add(f"{n} quiet moments in {duration(ref)} s", "Silence is part of the grammar." if n else "Sound carries through without pauses.")
+    b = a.get("cut_to_beat")
+    conf = ((a.get("music") or {}).get("tempo_confidence"))
+    if b and (conf is None or conf >= MIN_GRID_CONFIDENCE):
+        lead = b["on_beat_share"] - b["expected_by_chance"]
+        add(f"{round(b['on_beat_share'] * 100)}% of cuts on the beat against {round(b['expected_by_chance'] * 100)}% by chance",
+            "Cuts favour the beat." if lead >= 0.2 else "Cuts are not tied to the beat: they follow something else (action, phrase, story).")
+    t = ref.get("on_screen_text")
+    if t:
+        hits = [x for x in t if x.get("text")]
+        times = [x["t"] for x in hits if isinstance(x.get("t"), (int, float))]
+        if hits and times:
+            first = min(times) / duration(ref)
+            add(f"text in {len(hits)} of {len(t)} sampled frames; first at {round(first * 100)}% of the running time",
+                "Type enters late and is sparing." if first > 0.3 and len(hits) / len(t) < 0.3 else
+                "Type is present early and often." if len(hits) / len(t) >= 0.3 else "Type is sparing.")
+    if ref.get("black_total_s"):
+        add(f"{ref['black_total_s']} s on black in {len(ref.get('black_segments') or [])} segments",
+            "Black is used as punctuation (fades or cards).")
+    return out
+
+
+def review_prompts(ref, ren):
+    p = ["Does each cut have a reason (action, look, sound, idea), or is it there to hit a number?",
+         "Does the pace serve the emotion of each passage, not only the reference's curve?",
+         "Which principle from the reference does this cut carry over, in its own material and timing?",
+         "Where does the film depart from the reference on purpose, and does that departure read as a choice?",
+         "Do the opening and the ending do their own jobs (promise, earned close)?",
+         "Listen: do the quiet moments land as intended, and does the music relation feel motivated?"]
+    if any(fp and fp.get("on_screen_text") is not None for fp in (ref if is_fingerprint(ref) else None, ren)):
+        p.append("Is the typography hierarchy clear (what is read first), and does type enter when it is needed?")
+    else:
+        p.append("If the film uses type, is the hierarchy clear and does it enter when it is needed? (Not measured: no OCR.)")
+    return p
+
+
 # ---------------------------------------------------------------- report
 
 def limits(ref, ren, self_check):
@@ -458,7 +725,7 @@ def limits(ref, ren, self_check):
     return L
 
 
-def build(reference, render, tol, self_check=False, music=None, ref_music=None, label=None):
+def build(reference, render, tol, self_check=False, music=None, ref_music=None, label=None, intent=None, vary_min=2):
     if not is_fingerprint(render):
         raise GateError("render: not a fingerprint JSON from reference_fingerprint.py (no shots)")
     bp = blueprint_of(reference)
@@ -474,7 +741,11 @@ def build(reference, render, tol, self_check=False, music=None, ref_music=None, 
         rows += compare_blueprint(bp, render, tol)
     if is_fingerprint(reference):
         rows += compare_fingerprints(reference, render, tol, music, ref_music)
-    counts = {k: sum(1 for r in rows if r["result"] == k) for k in ("PASS", "NEAR", "MISS", "N/A")}
+    apply_intent(rows, intent)
+    curve = next((r["render"] for r in rows if r["metric"] == "pacing_curve_correlation"), None)
+    guard = derivation_guard(reference, render, curve, vary_min)
+    counts = {k: sum(1 for r in rows if r["result"] == k) for k in ("PASS", "NEAR", "MISS", "DECLARED-DIVERGENCE", "N/A")}
+    counts["undeclared"] = sum(1 for r in rows if r.get("undeclared"))
     return {"schema": SCHEMA, "mode": "self-check" if self_check else "reference",
             "label": label or render.get("label") or "render",
             "reference": {"label": reference.get("label") if isinstance(reference, dict) else None,
@@ -482,7 +753,13 @@ def build(reference, render, tol, self_check=False, music=None, ref_music=None, 
                           "duration_s": duration(reference) if is_fingerprint(reference) else None,
                           "blueprint_target_s": bp["target_duration_s"] if bp and self_check else None},
             "render": {"label": render.get("label"), "file": render["source"].get("file"), "duration_s": duration(render)},
-            "counts": counts, "metrics": rows,
+            "counts": counts, "metrics": rows, "derivation_guard": guard,
+            "intent": {"given": bool(intent), "items": intent or [],
+                       "not_measurable": [i["text"] for i in intent or [] if not i["dimensions"]]},
+            "grammar": {"principles": grammar(reference),
+                        "note": "Each principle is an interpretation of the measurements beside it, not a finding about content. "
+                                "Carry the principle over in your own material and timing; do not reproduce the shot-by-shot timing."},
+            "review_prompts": review_prompts(reference, render),
             "interpret": [
                 "Decide for each NEAR and MISS whether the departure serves this film. A number is a prompt to look, not an instruction.",
                 "Look at the export's contact sheet and the timeline around any section the pacing rows point to before re-cutting.",
@@ -510,14 +787,20 @@ def markdown(rep):
          f"Export: `{rep['render']['file']}` ({rep['render']['duration_s']} s). Reference: {ref['label'] or 'blueprint'}"
          + (f" ({ref['duration_s']} s)" if ref["duration_s"] else "")
          + (f"; blueprint for {ref['blueprint_target_s']} s" if ref["blueprint_target_s"] else "") + ".", "",
-         f"{c['PASS']} PASS, {c['NEAR']} NEAR, {c['MISS']} MISS, {c['N/A']} not available.", "",
-         f"> {rep['quality_note']}", "", "## Measured", "",
-         "| Metric | Reference | Export | Tolerance | Result | What to adjust |", "|---|---|---|---|---|---|"]
+         f"{c['PASS']} PASS, {c['NEAR']} NEAR, {c['MISS']} MISS ({c['undeclared']} undeclared), "
+         f"{c['DECLARED-DIVERGENCE']} declared divergence, {c['N/A']} not available.", "",
+         f"> {rep['quality_note']}", ""]
+    g = rep["derivation_guard"]
+    if g["status"] == "TOO-CLOSE":
+        L += [f"**{g['message']}** {g['hint']}", ""]
+    L += ["## Measured", "",
+          "| Metric | Reference | Export | Tolerance | Result | What to adjust | Against the intent |", "|---|---|---|---|---|---|---|"]
     for r in rep["metrics"]:
         if r["result"] == "N/A":
             continue
+        res = r["result"] + (f" (measured {r['measured_result']})" if r.get("measured_result") else "")
         L.append(f"| {r['label']} | {fmt(r['reference'], r['metric'])} | {fmt(r['render'], r['metric'])} | {r['tolerance_text']} | "
-                 f"**{r['result']}** | {r['what_to_adjust']} |")
+                 f"**{res}** | {r['what_to_adjust']} | {r.get('intent', '')} |")
     extra = [r for r in rep["metrics"] if r.get("fifths_mean_shot_s")]
     for r in extra:
         f = r["fifths_mean_shot_s"]
@@ -530,7 +813,29 @@ def markdown(rep):
         L += ["", f"Cuts on the beat by chance alone: about {fmt(ch['render'], 'on_beat_share')} for the export"
               + (f", {fmt(ch['reference'], 'on_beat_share')} for the reference" if ch["reference"] is not None else "") + ". "
               + (beat.get("caveat") or "")]
+    sig = g.get("signals") or {}
+    L += ["", "## Derivation guard", "",
+          f"{g['status']}: {g.get('message') or g.get('reason')}"
+          + (f" Signals: pacing-curve correlation {sig.get('pacing_curve_correlation')}, cut times coinciding after normalising "
+             f"for length {sig.get('cut_times_coincide_share')}, same shot-length sequence {sig.get('same_shot_length_sequence')}, "
+             f"same section proportions {sig.get('same_section_proportions')}." if sig else "")]
+    it = rep["intent"]
+    L += ["", "## Intent brief", ""]
+    if it["given"]:
+        L += [f"- {'Take' if i['kind'] == 'take' else 'Diverge'}: {i['text']} -> "
+              + (", ".join(i["dimensions"]) + (f" ({i['direction']})" if i["direction"] != "any" else "") if i["dimensions"]
+                 else "not measurable by this gate: judge it by eye and ear") for i in it["items"]]
+    else:
+        L += ["- None given (--intent). Every MISS is undeclared: write what you take from the reference and what you do "
+              "differently, then run the gate again."]
+    gr = rep["grammar"]
+    if gr["principles"]:
+        L += ["", "## Grammar of the reference (measured, then interpreted)", "", gr["note"], "",
+              "| Measured | Interpreted principle |", "|---|---|"]
+        L += [f"| {x['measured']} | {x['principle']} |" for x in gr["principles"]]
     L += ["", "## To interpret", ""] + [f"- {x}" for x in rep["interpret"]]
+    L += ["", "### Questions the numbers cannot answer (answer them before presenting the cut)", ""]
+    L += [f"- {x}" for x in rep["review_prompts"]]
     L += ["", "## Not available", ""]
     L += [f"- {x['label']}: {x['reason']}." for x in rep["not_available"]] or ["- Every metric was measured on both sides."]
     L += [f"- {x}" for x in rep["limits"]] + [""]
@@ -543,6 +848,7 @@ def main(argv=None):
     ap.add_argument("--self-check", action="store_true")
     ap.add_argument("--label"); ap.add_argument("--music-json"); ap.add_argument("--reference-music-json")
     ap.add_argument("--tolerances"); ap.add_argument("--tol", action="append", default=[])
+    ap.add_argument("--intent"); ap.add_argument("--vary-min", type=int, default=2)
     ap.add_argument("--strict", action="store_true")
     a = ap.parse_args(argv)
     try:
@@ -554,7 +860,8 @@ def main(argv=None):
         for m, what in ((music, "music-json"), (ref_music, "reference-music-json")):
             if m is not None and not (isinstance(m, dict) and isinstance(m.get("beats"), list) and "beat_period_s" in m):
                 raise GateError(f"{what}: not music_analysis.py output (no beats)")
-        rep = build(reference, render, tol, a.self_check, music, ref_music, a.label)
+        intent = parse_intent(a.intent) if a.intent else None
+        rep = build(reference, render, tol, a.self_check, music, ref_music, a.label, intent, a.vary_min)
     except GateError as e:
         sys.exit(f"reference_gate: {e}")
     out = Path(a.out)
@@ -563,9 +870,11 @@ def main(argv=None):
     (out / f"{label}.conformance.json").write_text(json.dumps(rep, indent=1))
     (out / f"{label}.conformance.md").write_text(markdown(rep))
     c = rep["counts"]
-    print(f"{label} ({rep['mode']}): {c['PASS']} PASS, {c['NEAR']} NEAR, {c['MISS']} MISS, {c['N/A']} N/A "
+    too_close = rep["derivation_guard"]["status"] == "TOO-CLOSE"
+    print(f"{label} ({rep['mode']}): {c['PASS']} PASS, {c['NEAR']} NEAR, {c['MISS']} MISS ({c['undeclared']} undeclared), "
+          f"{c['DECLARED-DIVERGENCE']} declared, {c['N/A']} N/A{'; TOO CLOSE to the reference' if too_close else ''} "
           f"-> {out / (label + '.conformance.md')}")
-    return 2 if a.strict and c["MISS"] else 0
+    return 2 if a.strict and (c["MISS"] or too_close) else 0
 
 
 if __name__ == "__main__":
