@@ -55,6 +55,37 @@ If a separate finished-film collection already matches archived exports by SHA-2
 index instead of copying the same bytes again. Preserve distinct versions, rights evidence and editable thumbnail
 sources even when their names resemble one another.
 
+## Archive the final products (default)
+
+For a finished film the default archive keeps only what you publish and the records that prove it: the final
+YouTube and Instagram films, the approved thumbnail and cover, any extras you approved in the delivery package, and
+the credits, rights and licences. One folder per film, nothing nested:
+
+```
+Films/My Film/
+  My Film YT.mp4
+  My Film Reel.mp4
+  Recommended Thumbnail.jpg
+  Recommended Cover.jpg
+  .provenance/manifest.json      checksums, roles, approval
+  .provenance/records/...        credits, rights, licences, publication texts, QA
+```
+
+```sh
+python3 scripts/cleanup.py archive-products --project "/path/My Film" --vault            # dry run: the layout
+python3 scripts/cleanup.py archive-products --project "/path/My Film" --vault --apply    # copy and verify
+python3 scripts/cleanup.py archive-products --project "/path/My Film" --to "/path/Finished Films" --apply   # no vault
+```
+
+Files are copied first and verified by SHA-256; nothing in the production is moved. The local closeout that
+follows (`cleanup.py closeout`, profile `final-products`) removes the editable Premiere project only after a second,
+explicit confirmation, because that ends re-editing; footage and photos stay unless a verified copy exists in a
+full vault envelope or on another drive (`cleanup.py record-copy`). A copy in Apple Photos alone is not enough.
+To keep the editable project, use the full envelope below (`vault.py archive`) and the `final-cut` closeout.
+
+Your existing archives stay as they are. To see how one would look in the new layout, without changing anything:
+`python3 scripts/cleanup.py migration-proposal --archive "01 - Film Library/Travel/Completed Film"`.
+
 ## Restore for another cut
 
 ```sh
