@@ -43,6 +43,8 @@ def atomic_json(path, value):
 def application_operation(app, output_dir, reserve=512 * 1024**2):
     if app not in APPS:
         raise AdobeError('Unsupported Adobe application')
+    if app == 'media-encoder':
+        raise AdobeError('The Media Encoder lease is persistent and never auto-released; use adobe_ame.py arm')
     import session
     env = session.environment()
     if not session.require_authorised(env):

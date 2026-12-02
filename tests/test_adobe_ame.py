@@ -188,8 +188,13 @@ function fixture() {
     assert.match(failed.scope, /independent delivery QA/);
     const eventCount = [...f.files.keys()].filter(x => x.startsWith('ame-event-')).length;
     f.callbacks.complete({jobId: 'unrelated-id'});
-    await Promise.resolve();
+    for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+    await f.controller.serial;
     assert.equal([...f.files.keys()].filter(x => x.startsWith('ame-event-')).length, eventCount);
+    f.callbacks.complete({jobId: 'host-id'});
+    for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+    await f.controller.serial;
+    assert.ok([...f.files.keys()].filter(x => x.startsWith('ame-event-')).length > eventCount, 'matching job callback must record an observation');
     // Reload recovers IDs but still refuses duplicate submission.
     let reload = new Controller(f.app, f.folder, f.io);
     assert.equal((await reload.load()).job_id, 'host-id');

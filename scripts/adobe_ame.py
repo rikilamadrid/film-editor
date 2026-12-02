@@ -101,10 +101,13 @@ def arm(folder):
     env = session.environment()
     if not session.require_authorised(env):
         raise AdobeError('Only the registered root operator may arm AME work')
-    request = validate(root, json.loads((root / 'ame-request.json').read_text()))
+    request_bytes = (root / 'ame-request.json').read_bytes()  # one read: parse and hash the same bytes
+    request = validate(root, json.loads(request_bytes))
     for name in ['ame-authorization.json', 'ame-submission-attempt.json']:
         if (root / name).exists() or (root / name).is_symlink():
             raise AdobeError('Existing authorization/attempt must be reconciled, never replayed')
+    for key in ('source', 'preset'):
+        (root / request[key]).chmod(0o444)  # the binding must hold until the host reads the files
     reserve = max(512 * 1024**2, request['source_size'] * 2)
     storage_check(root, reserve=reserve)
     storage_check('/', reserve=reserve)
@@ -121,7 +124,7 @@ def arm(folder):
         generation = uuid.uuid4().hex
         record = {'holder': env, 'project': str(root), 'generation': generation, 'app': 'media-encoder',
                   'claimed_at': session.now(), 'state': 'armed', 'transport': 'experimental-ame-uxp',
-                  'request_sha256': digest(root / 'ame-request.json')}
+                  'request_sha256': hashlib.sha256(request_bytes).hexdigest()}
         atomic_json(path, record)
         # Failure after claiming deliberately leaves a lease for inspection.
         try:
