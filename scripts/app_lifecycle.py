@@ -31,6 +31,15 @@ AGENT_ID = "com.premiereconnector.agent"
 OWN_LOG = "app-lifecycle.json"          # projects this production created or opened, in <root>/.film-editor/
 
 
+def fake_boundary():
+    """True in unit tests (SPLICE87_APP_BOUNDARY=fake, set by the test kit) or when the configured connector is a fake
+    server: nothing may launch, quit or drive a real application. Native tests live in tests/native/ (SPLICE87_NATIVE=1)."""
+    if os.environ.get("SPLICE87_APP_BOUNDARY") == "fake":
+        return True
+    server = os.environ.get("FILM_EDITOR_CONNECTOR_SERVER", "")
+    return Path(server).name.startswith("fake")
+
+
 class Refused(Exception):
     def __init__(self, msg, code=2):
         super().__init__(msg)
@@ -82,6 +91,8 @@ def running(rec):
 
 def launch(rec, document=None):
     """Launch through LaunchServices (the supported route). A .prproj document opens straight into it."""
+    if fake_boundary():
+        raise Refused("test boundary: refusing to launch a real application", 2)
     cmd = ["open", "-a", rec["app"]] + ([str(document)] if document else [])
     subprocess.run(cmd, check=True, capture_output=True)
 
@@ -318,7 +329,7 @@ def main(argv=None):
                 lease_gate()
             if a.cmd == "status":
                 up = bool(running(rec))
-                connected, info = conn.state(wait=2.0) if up else (False, None)
+                connected, info = conn.state(wait=15.0) if up else (False, None)
                 out = {"premiere": rec["version"], "running": up, "connected": connected, "agent": agent_installed(),
                        "active": (info or {}).get("path"), "open": open_paths(info)}
             elif a.cmd == "ensure":

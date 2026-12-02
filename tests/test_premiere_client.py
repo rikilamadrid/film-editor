@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import os
+os.environ.setdefault("SPLICE87_APP_BOUNDARY", "fake")   # unit tests never launch or drive real apps
 import shutil
 import socket
 import subprocess
