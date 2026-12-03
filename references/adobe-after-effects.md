@@ -51,8 +51,9 @@ Use the production's art direction to populate those fields; missing font substi
 reviewed in the native project. This first adapter intentionally does not interpret the entire
 motion-kit style schema. Preserve its editable source and generated request with the output.
 
-These demonstrate native animation building blocks. Automated footage tracking, rotoscoping,
-external asset compositing, geographic projection and MOGRT packaging are not implemented.
+These demonstrate native animation building blocks. Photo and footage compositing (collage, registered
+photo/cutout pairs, mask reveals, track mattes, footage windows) is in `references/adobe-ae-compositing.md`
+(experimental). Automated footage tracking, rotoscoping, geographic projection and MOGRT packaging are not implemented.
 Keep their capability metadata planned. Do not promise Dynamic Link without compatible majors
 and a live round trip. A verified rendered alpha overlay is the initial Premiere interchange.
 For sound, use existing cue/SFX tooling and only add accents where movement has an editorial job.

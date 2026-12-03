@@ -1,0 +1,20 @@
+{
+  "id": "ae-footage-window",
+  "section": "motion",
+  "app": "after-effects",
+  "status": "experimental",
+  "title": "Footage in a photograph's window, growing to full frame",
+  "summary": "**Achieves:** a video plays inside a window of a still photograph; photo and footage push together until the window fills the frame and the footage takes over. **Use when:** moving from an archive print into its moment. **Not when:** a straight cut or dissolve tells it as well. **Customise:** window rectangle, push timing, footage in-point, photo fade, feather.",
+  "requires": [
+    "After Effects 2027",
+    "macOS Automation permission",
+    "Media under the production root",
+    "ffmpeg / ffprobe"
+  ],
+  "command": "python3 scripts/adobe_ae.py build footage_window --project ROOT --out ROOT/graphics/window_v01 --content content.json",
+  "evidence": "Offline only: typed request, generated script, media binding, tamper refusal and evidence checks are unit-tested on synthetic fixtures. Not yet run in After Effects; native validation is the root operator's runbook in docs/adobe-validation.md.",
+  "preview": {
+    "kind": "none"
+  },
+  "editable_source": ".aep"
+}

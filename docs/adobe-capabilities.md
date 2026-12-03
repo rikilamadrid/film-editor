@@ -47,7 +47,10 @@ Use a rendered interchange asset for the initial Premiere path: a transparent mo
 | Native AE comp creation, editable text/shapes, keyframes, save | **Native-verified** (AE 27.0.0.78) | `adobe_ae.py build/run`: created, saved, readback of layers/keys; `parallax_depth` also closed and reopened natively |
 | Mask-reveal lower third, staggered kinetic type | **Native-verified** | `lower_third_reveal` (with `plate`), `type_stagger`: rendered with alpha, decoded, frame-measured (`adobe_qa.py`). Legacy `kinetic_type`, `lower_third` also native. Geographic route diagrams, compositing of footage: not done |
 | Camera movement, depth, parallax and 2.5D | **Native-verified** | `parallax_depth`: foreground moved 25 px vs 3 px for the sun in measured frames |
-| Tracking, Roto Brush, automatic subject isolation | Unsupported here | No bounded implemented/trusted automated contract demonstrated; retain manual specialist workflow |
+| Photo/footage compositing in AE (collage, registered photo/cutout pair, mask reveal, track matte, footage window) | Experimental | `adobe_ae_composite.py` (generator 5): media bound by hash under the production root, recipe facts in native readback, frame QA in `adobe_qa.py`; unit-tested only, native runbook in `adobe-validation.md` pending |
+| Automatic subject isolation (Photoshop Select Subject; external Vision mask into a layer mask) | Experimental | `adobe_ps_subject.py`: mask, feather and mask-bounds readback after PSD reopen; unit-tested only |
+| Smart Objects, Smart Filters, clipped adjustment layers in PS | Experimental | `adobe_ps_layout.py`: `placeEmbedded`, Color Halftone Smart Filter, clipped Gradient Map / Levels, three templates; unit-tested only |
+| Tracking, Roto Brush | Unsupported here | No bounded implemented/trusted automated contract demonstrated; retain manual specialist workflow |
 | AE render queue / aerender | **Native-verified** | `adobe_render.py`: QuickTime Animation with alpha, ffprobe and full decode |
 | Reusable `.aep` animation systems | Experimental | Parameterized recipe plus reopen test required |
 | `.mogrt` packaging/import | Experimental | Do not equate editable AEP with a Premiere Motion Graphics template |
@@ -58,7 +61,7 @@ Use a rendered interchange asset for the initial Premiere path: a transparent mo
 | Delivery completion / interrupted-job recovery | Unit-tested only | `adobe_delivery.py` journal, `adobe_ame.py qa`, `--ame-folder` binding: synthetic files only; no real AME job |
 | Premiere 26 ↔ AE/AME 27 Dynamic Link | Unsupported here | Version-policy mismatch; no direct test attempted |
 | AE 27 ↔ AME 27 Dynamic Link | Experimental | Matching major version only; application test required |
-| Photoshop / AE assets into Premiere | Not tested | Premiere round trip (rendered ProRes alpha, PNG) pending a free Premiere; Premiere's connector verifies alpha movies on V2 |
+| Photoshop / AE assets into Premiere | Not tested | Premiere round trip (rendered ProRes alpha, PNG) pending a free Premiere; `adobe_handoff.py` checks codec, exact frame rate, size and colour tags offline and writes the placement steps |
 | Illustrator orchestration | Unsupported here | Not installed; no justification for adding another app before AE shape/SVG workflows are exhausted |
 
 ## Creative routing and Studio contract
