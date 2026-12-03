@@ -42,7 +42,7 @@ import storage  # noqa: E402
 
 GIB = 1024 ** 3
 DEFAULT_BUDGET_GIB = 2.0
-HARNESS_SCRATCH_GLOB = "/private/tmp/claude-*/*/scratchpad"      # the one depth the harness uses; never recursive
+HARNESS_SCRATCH_GLOB = "/private/tmp/claude-*/*/*/scratchpad"   # claude-<uid>/<project>/<session>/scratchpad; never recursive
 MARKER = ".splice87-job.json"
 
 

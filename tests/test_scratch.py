@@ -282,3 +282,11 @@ class RunProcessHandling(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(self.run_scratch(d, '--name', 't', '--storage-override', '--', 'sh', '-c', 'exit 7')[0], 7)
             self.assertEqual(self.run_scratch(d, '--name', 't', '--storage-override', '--', 'sh', '-c', 'kill -9 $$')[0], 128 + 9)
+
+
+class HarnessScratchGlob(unittest.TestCase):
+    def test_default_glob_matches_the_real_harness_layout(self):
+        import fnmatch
+        real = "/private/tmp/claude-501/-Users-someone-Workspace-project/0123abcd-session/scratchpad"
+        self.assertTrue(fnmatch.fnmatch(real, SC.HARNESS_SCRATCH_GLOB))
+        self.assertNotIn("**", SC.HARNESS_SCRATCH_GLOB)        # never a recursive walk of every session's files

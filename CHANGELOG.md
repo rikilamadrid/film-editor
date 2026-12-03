@@ -6,6 +6,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## 1.16.1 — 2026-12-03
+
+### Fixed
+
+- `scratch.py report` and `session.py status` found no harness scratch folders: the glob narrowed during review no longer matched the real layout (`claude-<uid>/<project>/<session>/scratchpad`). A test now checks a real path. `SKILL.md` routing names `scratch.py` job folders and `resource_ledger.py` reservations.
+
 ## 1.16.0 — 2026-12-03
 
 First published release since 1.14.0; it also carries 1.15.0 (application lifecycle, fake application boundary,
