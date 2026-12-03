@@ -66,6 +66,44 @@ same-name twin mounted (`/Volumes/X 1`, created by macOS when a stale folder sit
 - Unplug a production drive only when no session holds a lease on a production on it and Premiere has closed its
   projects; eject it from Finder first.
 
+## Moving a production to another root
+
+`scripts/production_migrate.py` moves a production between roots (internal to an external SSD, one drive to another)
+copy-first; it never modifies, moves or removes the source. The copy is `DEST_ROOT/<name>` (`--as NAME` to rename);
+`DEST_ROOT` must exist and, when it is a configured root, be available.
+
+```sh
+python3 scripts/production_migrate.py plan    "<SRC production>" "<DEST root>"   # read-only
+python3 scripts/production_migrate.py copy    "<SRC production>" "<DEST root>"   # SHA-256 verified, resumable
+python3 scripts/production_migrate.py rewrite "<SRC production>" "<DEST root>"   # in the copy only
+python3 scripts/production_migrate.py verify  "<SRC production>" "<DEST root>" [--allow-external PREFIX ...]
+```
+
+1. **plan** reports files, logical and allocated size, free space against the destination's floor, symlinks, live
+   leases, and every absolute path pointing inside SRC: `.prproj` media paths (gzip XML, vault.py's reader) and other
+   SRC strings in it (scratch and preview paths), build plans, graphics specs, journals and call logs
+   (`editing/build/**`), `graphics/**/INDEX.json`, scripts, manifests, `.film-editor/**` records and any other text
+   file. Show it to the director before copying.
+2. **copy** writes each file through `.partial` with fsync, compares SHA-256 of both sides, then renames; the manifest
+   (`DEST/.film-editor/migration/manifest.json`) lets an interrupted copy resume. The destination root is re-checked
+   between files. A project or Premiere lease held by a live session refuses the copy: hand off first, or pass
+   `--checkpointed` when the director confirms the project is saved and checkpointed.
+3. **rewrite** changes absolute SRC paths to DEST paths in the copy (exact prefix on a path boundary, also
+   JSON-escaped, URL-encoded, XML-escaped and NFD forms), `.prproj` copies through vault.py's offline relink, and
+   links whose absolute target is inside SRC. Links pointing outside the production stay as they are; files in source
+   folders (`01 - Footage`, `00 - Source`, ...) are originals and are never rewritten. Each changed file keeps
+   `<file>.pre-migrate`. The project lease is re-issued at DEST: none is carried, the generation counter continues
+   from SRC's and a `migrated` event is logged, so the next claim at DEST takes a fresh generation.
+4. **verify** re-hashes the copy, checks that every media path in the migrated projects and build plans exists under
+   DEST or is an allowed external path (`--allow-external`, configured roots, the Film Vault), that nothing still
+   points into SRC, and that SRC has not changed since the copy (if it has, copy, rewrite and verify again). It writes
+   `DEST/.film-editor/migration/report.md`.
+
+Offline verification is not a Premiere test. After `verify` passes, the **root operator** runs `session.py startup
+--project <DEST>` and opens, edits, renders and exports the migrated project in Premiere; the tool never does. The
+source stays where it is: removing it is the director's decision, through `cleanup.py`'s plan, approval and apply
+flow (`references/cleanup.md`), and only after that Premiere test.
+
 ## Policy and tiers
 
 `FILM_EDITOR_HOME/storage-policy.json` (or the file named by `FILM_EDITOR_STORAGE_POLICY`); every key is optional

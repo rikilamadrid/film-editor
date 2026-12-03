@@ -22,6 +22,14 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
   without the file the storage policy's `production_roots` are used unchanged. Drive-disconnection protection:
   startup refuses a production on an unavailable root, the storage gate refuses jobs targeting one (not
   overridable), and `storage.py watch` lets long jobs stop between steps. Tests: `tests/test_production_roots.py`.
+- Verified production migration (`scripts/production_migrate.py`): `plan` (read-only: size, free space, leases,
+  symlinks and every absolute path into the source in projects, build plans, journals, graphics indexes, scripts,
+  manifests and `.film-editor` records), `copy` (SHA-256 verified, manifest, resumable, never touches the source),
+  `rewrite` (source paths to destination paths in the copy only, `.prproj` through vault.py's offline relink,
+  `.pre-migrate` backups, originals never rewritten, lease re-issued at the destination) and `verify` (copy
+  re-hashed, every referenced media path under the destination or an allowed external path, nothing pointing into
+  the source). Its report states that a Premiere open/edit/render/export test by the root operator is still
+  required; removing the source is left to `cleanup.py`'s approval flow. Tests: `tests/test_production_migrate.py`.
 
 ### Security
 - Studio registry previews run sandboxed (#25): `preview.generate_argv` (argv list) runs only repository scripts
