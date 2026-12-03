@@ -105,7 +105,7 @@ class NativeRenderer(unittest.TestCase):
     def test_project_changed_since_creation_refuses_before_renderer(self):
         self.project.write_bytes(b'CHANGED NATIVE PROJECT QUEUE')
         with patch.object(R.subprocess, 'run') as process:
-            with self.assertRaisesRegex(C.AdobeError, 'project changed'):
+            with self.assertRaisesRegex(C.AdobeError, 'signed transport'):     # the sealed project no longer matches
                 R.render(self.package, renderer='synthetic-aerender')
         process.assert_not_called()
 

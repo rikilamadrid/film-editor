@@ -175,12 +175,43 @@ class Attestation(unittest.TestCase):
         import adobe_attest
         self.sign = adobe_attest.sign_transport
 
-    def test_signed_transport_makes_native_verified(self):
+    def test_signed_and_sealed_transport_makes_native_verified(self):
+        (self.out / 'subject.psd').write_bytes(b'PSD')
         self.sign(self.out, 'photoshop', 'a' * 64)
+        self.assertEqual(A.native_status(self.out, 'photoshop', 'a' * 64), 'native-verified')
+
+    def test_swapping_an_output_or_report_after_the_run_breaks_it(self):
+        (self.out / 'subject.psd').write_bytes(b'REAL PSD')
+        (self.out / 'subject-report.json').write_text('{"status": "saved"}')
+        self.sign(self.out, 'photoshop', 'a' * 64)
+        self.assertEqual(A.native_status(self.out, 'photoshop', 'a' * 64), 'native-verified')
+        (self.out / 'subject.psd').write_bytes(b'SWAPPED PSD')
+        self.assertEqual(A.native_status(self.out, 'photoshop', 'a' * 64), 'native-inspected')
+        (self.out / 'subject.psd').write_bytes(b'REAL PSD')
+        self.assertEqual(A.native_status(self.out, 'photoshop', 'a' * 64), 'native-verified')
+        (self.out / 'subject-report.json').write_text('{"status": "hand written"}')
+        self.assertEqual(A.native_status(self.out, 'photoshop', 'a' * 64), 'native-inspected')
+
+    def test_a_signed_run_without_sealed_outputs_is_not_enough(self):
+        self.sign(self.out, 'photoshop', 'a' * 64)          # no output files existed when it was signed
+        self.assertEqual(A.native_status(self.out, 'photoshop', 'a' * 64), 'native-inspected')
+
+    def test_sealing_needs_the_lease_of_the_run(self):
+        (self.out / 'subject.psd').write_bytes(b'PSD')
+        self.sign(self.out, 'photoshop', 'a' * 64, seal=False)
+        home = Path(self.tmp.name) / 'home'
+        (home / 'leases').mkdir(parents=True)
+        with patch.object(A, 'data_home', return_value=home):
+            self.assertFalse(A.try_seal(self.out, 'photoshop', 'a' * 64, ['subject.psd']))          # no lease: afterwards, outside a run
+            (home / 'leases' / 'photoshop.json').write_text(json.dumps({'state': 'running', 'generation': 'other-run'}))
+            self.assertFalse(A.try_seal(self.out, 'photoshop', 'a' * 64, ['subject.psd']))          # someone else's lease
+            (home / 'leases' / 'photoshop.json').write_text(json.dumps({'state': 'running', 'generation': 'test-generation'}))
+            self.assertTrue(A.try_seal(self.out, 'photoshop', 'a' * 64, ['subject.psd']))
         self.assertEqual(A.native_status(self.out, 'photoshop', 'a' * 64), 'native-verified')
 
     def test_everything_else_is_only_inspected(self):
         self.assertEqual(A.native_status(self.out, 'photoshop', 'a' * 64), 'native-inspected')       # no transport at all
+        (self.out / 'subject.psd').write_bytes(b'PSD')
         rec = self.sign(self.out, 'photoshop', 'a' * 64)
         self.assertEqual(A.native_status(self.out, 'after-effects', 'a' * 64), 'native-inspected')   # other application
         self.assertEqual(A.native_status(self.out, 'photoshop', 'b' * 64), 'native-inspected')       # other script
@@ -193,6 +224,16 @@ class Attestation(unittest.TestCase):
         self.assertEqual(A.native_status(self.out, 'photoshop', 'a' * 64), 'native-inspected')       # edited payload
         (self.out / 'transport.json').write_text('{"app": "photoshop", "state": "returned"}')
         self.assertEqual(A.native_status(self.out, 'photoshop', 'a' * 64), 'native-inspected')       # hand-written
+
+    def test_empty_or_truncated_key_is_refused_never_used(self):
+        import adobe_attest
+        home = Path(self.tmp.name) / 'home2'
+        home.mkdir()
+        (home / 'attest.key').write_bytes(b'')
+        with patch.object(A, 'data_home', return_value=home), patch.object(A, '_attestation_key', adobe_attest.REAL_KEY_FUNCTION):
+            with self.assertRaises(A.AdobeError):
+                A._attestation_key()
+            self.assertFalse(A.attested(self.out, 'photoshop', 'a' * 64))     # fails closed, no signature accepted
 
     def test_real_key_is_created_private_and_stable(self):
         import adobe_attest

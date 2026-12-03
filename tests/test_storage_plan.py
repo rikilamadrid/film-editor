@@ -49,7 +49,7 @@ class Gate(unittest.TestCase):
 
 class Volumes(unittest.TestCase):
     def test_private_config_and_env(self):
-        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {'SPLICE87_HOME': d}, clear=False):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {'FILM_EDITOR_HOME': d}, clear=False):
             (Path(d) / 'storage.json').write_text(json.dumps({'scratch': '/Volumes/X/scratch', 'junk': 1}))
             self.assertEqual(S.volumes(), {'scratch': '/Volumes/X/scratch'})
             with mock.patch.dict(os.environ, {'SPLICE87_MEDIA_CACHE': '/Volumes/Y'}):

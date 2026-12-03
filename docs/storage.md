@@ -43,9 +43,10 @@ Checked by searching the scripts, not assumed:
 
 | Tool | Called by | Enforced? |
 |---|---|---|
-| `storage.py` gate and preflight | `native_build`, `native_finish`, `remaster`, `plan_preview`, `motion_kit`, `takeout_*`, `yt_acquire`, `geodata`, `session.py startup` | Yes: the script refuses at a restricted tier |
-| `storage_plan` workload requirement | every Adobe operation (`adobe_common.run_script` and `application_operation`) and the After Effects render | Yes |
-| `resource_ledger.claim` | `motion_kit` render (reserves the render's estimated space while it runs) and `scratch.job_dir` | Yes for those two |
+| `storage.py` gate | `native_build`, `native_finish`, `remaster`, `plan_preview`, `motion_kit`, `takeout_*`, `yt_acquire`, `geodata`, `scratch.job_dir` | Yes: the script refuses at a restricted tier, unless the director's explicit `--storage-override` is given |
+| `storage.py preflight`, scratch summary | `session.py startup` and `status` | Informational: reported, never blocks |
+| `storage_plan` workload requirement | `adobe_common.run_script` (After Effects and Photoshop scripts) and the After Effects render | Yes. The Media Encoder adapter, delivery journal and demo still use the older flat 60 GiB check (`storage_check`) |
+| `resource_ledger.claim` | `motion_kit` render (reserves the render's estimated space, with margin, while it runs) and `scratch.job_dir`; claims are per disk (device), not per folder | Yes for those two |
 | `scratch.py` job folders | agents that follow `references/orchestration.md` and `references/sound-mixing.md` | **No**: a documented rule, not enforced by any script. `session.py status` shows what is large |
 | `native_finish`, `remaster`, `plan_preview` exports | gate only | They do not reserve space, so two exports at once can still both pass the gate |
 

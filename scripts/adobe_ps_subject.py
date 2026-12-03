@@ -222,29 +222,34 @@ def load(out, project):
     return p
 
 
-MIN_CLEAR = .01       # a real cutout leaves at least 1 % of the frame transparent ...
-MIN_SOLID = .01       # ... and keeps at least 1 % of it opaque
+MIN_CLEAR = .002      # a real cutout leaves at least 0.2 % of the frame transparent ...
+MIN_SOLID = .002      # ... and keeps at least 0.2 % of it visible (partly or fully opaque)
 
 
-def alpha_profile(png, width=96):
-    """(fraction of fully transparent pixels, fraction of opaque pixels) of an RGBA PNG, sampled at reduced size."""
+def alpha_profile(png, width=192):
+    """(fraction of transparent pixels, fraction of visible pixels) of an RGBA PNG, sampled at reduced size.
+
+    Transparent: alpha 8 or less. Visible: any alpha above 8, so glass, smoke and soft edges count as kept."""
     import shutil
     import subprocess
     if not shutil.which('ffmpeg'):
         raise ValueError('ffmpeg is needed to sample the cutout alpha; the subject cannot be verified without it')
     w, h = image_dimensions(png)[:2]
     sh = max(1, round(h * width / w))
-    r = subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(png), '-vf', 'scale=%d:%d:flags=area' % (width, sh),
-                        '-f', 'rawvideo', '-pix_fmt', 'rgba', '-'], capture_output=True, timeout=60)
+    try:
+        r = subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(png), '-vf', 'scale=%d:%d:flags=area' % (width, sh),
+                            '-f', 'rawvideo', '-pix_fmt', 'rgba', '-'], capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError('sampling the subject PNG timed out') from exc
     if r.returncode or len(r.stdout) != width * sh * 4:
         raise ValueError('could not decode the subject PNG to sample its alpha')
     alpha = r.stdout[3::4]
     n = len(alpha)
-    return sum(1 for a in alpha if a <= 8) / n, sum(1 for a in alpha if a >= 247) / n
+    return sum(1 for a in alpha if a <= 8) / n, sum(1 for a in alpha if a > 8) / n
 
 
 def verify(out, project):
-    from adobe_common import native_status
+    from adobe_common import native_status, try_seal
     out, project = Path(out).resolve(), Path(project).resolve()
     p = load(out, project)
     report = json.loads((out / 'subject-report.json').read_text())
@@ -267,16 +272,18 @@ def verify(out, project):
     dims = image_dimensions(out / 'subject.png')
     if dims[:2] != (w, h) or dims[2] != 'png' or not png_has_alpha(out / 'subject.png'):
         raise ValueError('subject PNG must be RGBA at the photograph size')
-    if (sb[2] - sb[0]) * (sb[3] - sb[1]) >= .99 * w * h:
-        raise ValueError('the selection covers the whole canvas: nothing was isolated')
     clear, solid = alpha_profile(out / 'subject.png')
-    if clear < MIN_CLEAR or solid < MIN_SOLID:
-        raise ValueError('subject PNG is not a cutout: %.1f%% transparent and %.1f%% opaque pixels (need at least %g%% of each)'
-                         % (clear * 100, solid * 100, MIN_CLEAR * 100))
+    if clear < MIN_CLEAR:
+        raise ValueError('nothing was isolated: only %.2f%% of the PNG is transparent (a select-all or an opaque export); '
+                         'need at least %g%%' % (clear * 100, MIN_CLEAR * 100))
+    if solid < MIN_SOLID:
+        raise ValueError('the cutout keeps almost nothing: only %.2f%% of the PNG is opaque; need at least %g%%'
+                         % (solid * 100, MIN_SOLID * 100))
     for name in ('subject.png.splice87.json', 'native-verification.json'):
         if (out / name).is_symlink():
             raise ValueError(name + ' must not be a symlink')
     coverage = (sb[2] - sb[0]) * (sb[3] - sb[1]) / (w * h)
+    try_seal(out, 'photoshop', p['script_sha256'], ['subject.psd', 'subject.png', 'subject-report.json'])   # only inside the leased run
     sidecar = {'kind': 'splice87/derived-asset', 'version': spec['version'], 'app': 'photoshop',
                'editable_sources': [cover.relative(out / n, project) for n in ('subject.psd', 'build.jsx', 'package.json')],
                'inputs': [e['source'] for e in p['inputs'].values()] + [cover.relative(out / e['copy'], project) for e in p['inputs'].values()],

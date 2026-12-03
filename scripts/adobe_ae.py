@@ -401,9 +401,10 @@ def run_package(package):
     verified = {}
 
     def readback():
-        from adobe_common import atomic_json, native_status
+        from adobe_common import atomic_json, native_status, try_seal
         wait_for_native_files(out)
         verified.update(verify_native(out, config))
+        try_seal(out, 'after-effects', hashlib.sha256(expected).hexdigest(), ['composition.aep', 'ae-evidence.json', 'poster.png'])
         atomic_json(out / 'native-verification.json', {
             'schema': 1, 'app': 'after-effects',
             'status': native_status(out, 'after-effects', hashlib.sha256(expected).hexdigest()),

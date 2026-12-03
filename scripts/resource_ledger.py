@@ -66,14 +66,15 @@ def reserve(agent, production, nbytes, volume='/'):
     while not p.exists():
         p = p.parent
     with _ledger() as led:
-        claimed = sum(r['bytes'] for r in led['rows'] if r['volume'] == str(p))
+        dev = os.stat(p).st_dev       # one disk, however it is reached: claims are keyed by device, not by path text
+        claimed = sum(r['bytes'] for r in led['rows'] if r.get('dev') == dev)
         free = shutil.disk_usage(p).free
         if free - claimed - nbytes < sp.HEADROOM:
             raise ValueError('Not enough room: %.1f GiB free, %.1f GiB already reserved by other jobs, %.1f GiB asked, '
                              '%d GiB headroom kept' % (free / sp.GiB, claimed / sp.GiB, nbytes / sp.GiB, sp.HEADROOM // sp.GiB))
         token = uuid.uuid4().hex
         led['rows'].append({'token': token, 'agent': agent, 'production': production, 'bytes': int(nbytes),
-                            'volume': str(p), 'pid': os.getpid(), 'at': time.time()})
+                            'volume': str(p), 'dev': dev, 'pid': os.getpid(), 'at': time.time()})
     return token
 
 

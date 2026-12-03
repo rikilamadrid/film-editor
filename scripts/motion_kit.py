@@ -2843,10 +2843,10 @@ def render_component(component, style_path, content_path, out, size=(1920, 1080)
         mov = out / f"{name}.mov"
         if not spec_only:
             storage.gate(out, "package", need_gb=max(0.1, dur * 0.05))
-            # Claim the space for the length of the render, so a second render started now sees it as taken. A window
+            # Claim the space for the length of the render, so a second render started now, on the same disk, sees it as taken. A window
             # renders two movies and merges a third, hence the factor.
             est = storage_plan.estimate("prores4444_alpha", max(dur, 0.1), size[0], size[1], fps)
-            need = (est["output_bytes"] * (3 if win else 1)) + est["scratch_bytes"]
+            need = int(((est["output_bytes"] * (3 if win else 1)) + est["scratch_bytes"]) * storage_plan.MARGIN)
             with contextlib.ExitStack() as stack:
                 try:
                     stack.enter_context(resource_ledger.claim("motion_kit", name, need, str(out)))

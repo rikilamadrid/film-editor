@@ -551,11 +551,14 @@ class VerificationCannotBeForged(Fixture):
             sign_transport(out, 'photoshop')
             png(out / 'subject.png', 64, 48, alpha=True, cutout=True)
             (out / 'subject-report.json').write_text(json.dumps(dict(base, subject_bounds=[0, 0, 64, 48])))
-            with self.assertRaisesRegex(ValueError, 'whole canvas'):
-                subject.verify(out, root)                      # select-all
+            png(out / 'subject.png', 64, 48, alpha=True)       # select-all: RGBA but every pixel opaque
+            with self.assertRaisesRegex(ValueError, 'nothing was isolated'):
+                subject.verify(out, root)
+            png(out / 'subject.png', 64, 48, alpha=True, cutout=True)   # a tight crop whose box fills the frame is fine
+            self.assertEqual(subject.verify(out, root)['kind'], 'splice87/derived-asset')
             (out / 'subject-report.json').write_text(json.dumps(dict(base, subject_bounds=[10, 5, 40, 44])))
-            png(out / 'subject.png', 64, 48, alpha=True)       # RGBA but every pixel opaque
-            with self.assertRaisesRegex(ValueError, 'not a cutout'):
+            png(out / 'subject.png', 64, 48, alpha=True, colour=(1, 2, 3))
+            with self.assertRaisesRegex(ValueError, 'nothing was isolated'):
                 subject.verify(out, root)
             png(out / 'subject.png', 64, 48, alpha=True, cutout=True)
             self.assertEqual(subject.verify(out, root)['kind'], 'splice87/derived-asset')

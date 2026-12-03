@@ -198,7 +198,7 @@ def load(out, project):
 
 
 def verify(out, project):
-    from adobe_common import native_status
+    from adobe_common import native_status, try_seal
     out, project = Path(out).resolve(), Path(project).resolve()
     p = load(out, project)
     report = json.loads((out / 'editorial-report.json').read_text())
@@ -219,6 +219,7 @@ def verify(out, project):
         raise ValueError('PSD signature/dimensions mismatch')
     if image_dimensions(out / 'cover.png')[:2] != (w, h):
         raise ValueError('PNG dimensions mismatch')
+    try_seal(out, 'photoshop', p['script_sha256'], ['cover.psd', 'cover.png', 'editorial-report.json'])   # only inside the leased run
     sidecar = {'kind': 'splice87/derived-asset', 'version': p['content']['version'], 'app': 'photoshop',
                'editable_sources': [cover.relative(out / name, project) for name in ('cover.psd', 'build.jsx', 'package.json')],
                'inputs': [p['input'], cover.relative(out / p['copy'], project)],

@@ -41,17 +41,31 @@ def storage_check(path, reserve=512 * 1024**2, need=None):
 
 
 def _attestation_key():
-    """A per-installation secret (0600, in the data home, never printed). It signs what the transport really ran."""
+    """A per-installation secret (0600, in the data home, never printed). It signs what the transport really ran.
+
+    Created through a private temporary file and an atomic link, so a concurrent reader never sees a partial key; a key
+    shorter than 32 bytes is refused (an empty key would let anyone forge a signature).
+    """
     path = data_home() / 'attest.key'
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name('attest.key.' + uuid.uuid4().hex + '.tmp')
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, 'wb') as f:
                 f.write(os.urandom(32))
-        except FileExistsError:
-            pass
-    return path.read_bytes()
+                f.flush()
+                os.fsync(f.fileno())
+            try:
+                os.link(tmp, path)          # exclusive: the first writer wins, nobody sees a partial file
+            except FileExistsError:
+                pass
+        finally:
+            tmp.unlink(missing_ok=True)
+    key = path.read_bytes()
+    if len(key) < 32:
+        raise AdobeError('The attestation key is missing or truncated; refusing to sign or verify with it')
+    return key
 
 
 def _sign(payload):
@@ -64,26 +78,75 @@ def transport_attestation(app, script_sha256, generation):
     return {'payload': payload, 'sig': _sign(payload)}
 
 
-def attested(out, app, script_sha256):
-    """True only when out/transport.json carries a valid signature for this app and script.
+def _transport(out):
+    return json.loads((Path(out) / 'transport.json').read_text())
 
-    A native-verified status needs this: a hand-written report, a copied folder or a file from another machine has
-    no valid signature. It proves provenance, not correctness, and it is not a defence against someone who reads the
-    installation key; Adobe's own readback fields still have to match.
+
+def _dispatched(t, app, script_sha256):
+    a = t['attestation']
+    p = a['payload']
+    return (t.get('state') == 'returned' and t.get('app') == app and t.get('script_sha256') == script_sha256
+            and p == {'app': app, 'script_sha256': script_sha256, 'generation': p['generation']}
+            and hmac.compare_digest(a['sig'], _sign(p)))
+
+
+def _file_hashes(out, names):
+    hashes = {}
+    for name in names:
+        p = Path(out) / name
+        if p.is_symlink() or not p.is_file() or p.resolve().parent != Path(out).resolve():
+            raise AdobeError('Cannot seal %s: not a regular file in the package' % name)
+        hashes[name] = hashlib.sha256(p.read_bytes()).hexdigest()
+    return hashes
+
+
+def seal_artifacts(out, app, script_sha256, names):
+    """While the application lease is still held, sign the hashes of the files the run produced.
+
+    Callable only inside the run (the lease must be 'running' under the generation the transport recorded), so a
+    report written or an output swapped afterwards, outside a leased run, cannot be sealed and never verifies.
+    """
+    out = Path(out)
+    t = _transport(out)
+    if not _dispatched(t, app, script_sha256):
+        raise AdobeError('No valid transport record to seal')
+    lease = json.loads((data_home() / 'leases' / (app + '.json')).read_text())
+    if lease.get('state') != 'running' or lease.get('generation') != t['attestation']['payload']['generation']:
+        raise AdobeError('The application lease is not held by this run; outputs cannot be sealed')
+    artifacts = _file_hashes(out, names)
+    t['artifacts'] = artifacts
+    t['seal'] = _sign({'payload': t['attestation']['payload'], 'artifacts': artifacts})
+    atomic_json(out / 'transport.json', t)
+
+
+def try_seal(out, app, script_sha256, names):
+    """seal_artifacts() for a verifier: sealed inside a leased run, quietly not sealed anywhere else."""
+    try:
+        seal_artifacts(out, app, script_sha256, names)
+        return True
+    except (AdobeError, OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def attested(out, app, script_sha256):
+    """True only for a package whose run was signed and whose sealed output files are unchanged.
+
+    native-verified needs this: a hand-written report, a swapped output, a copied folder or a record for another script
+    has no valid signature or seal. It proves provenance, not correctness (the application's readback must still match),
+    and it does not stop someone who reads the installation key.
     """
     try:
-        t = json.loads((Path(out) / 'transport.json').read_text())
-        a = t['attestation']
-        p = a['payload']
-        return (t.get('state') == 'returned' and t.get('app') == app and p == {'app': app, 'script_sha256': script_sha256,
-                'generation': p['generation']} and t.get('script_sha256') == script_sha256
-                and hmac.compare_digest(a['sig'], _sign(p)))
-    except (OSError, ValueError, KeyError, TypeError):
+        t = _transport(out)
+        artifacts = t['artifacts']
+        return bool(artifacts) and _dispatched(t, app, script_sha256) and hmac.compare_digest(
+            t['seal'], _sign({'payload': t['attestation']['payload'], 'artifacts': artifacts})) \
+            and _file_hashes(out, artifacts) == artifacts
+    except (OSError, ValueError, KeyError, TypeError, AdobeError):
         return False
 
 
 def native_status(out, app, script_sha256):
-    """'native-verified' only with a valid transport attestation; otherwise the observation is only 'native-inspected'."""
+    """'native-verified' only for an attested, sealed run; otherwise the observation is only 'native-inspected'."""
     return 'native-verified' if attested(out, app, script_sha256) else 'native-inspected'
 
 
@@ -218,6 +281,7 @@ def run_script(app, script_path, output_dir, verify=None, pre_dispatch=None, est
     if estimate is None:  # a generated script builds a project or still; it renders no movie
         import storage_plan
         estimate = storage_plan.estimate('script_light')
+    _attestation_key()      # a key problem must surface before Adobe is touched, not after it has run
     with application_operation(app, out, estimate=estimate) as lease:
         readiness = readiness_probe(app, out)
         if pre_dispatch is not None:

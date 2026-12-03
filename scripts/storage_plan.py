@@ -10,7 +10,7 @@ replaces it with an evidence-based requirement per workload:
 Only the ProRes 4444 rate was measured (ffprobe on this skill's own 1080p30 renders). The other rates are
 published or assumed figures and the overhead multipliers are allowances, not measurements; each is labelled. The 60 GiB floor still applies to any job that does not declare a workload.
 Where the big files go is configurable and personal, so volumes are read from a private file
-(`$SPLICE87_HOME/storage.json`, never part of the repository) or environment variables.
+(the data home's `storage.json`, never part of the repository) or environment variables.
 
 Nothing is deleted here. `hold` moves superseded files into a manifest-backed holding folder on the same
 volume and `restore` puts them back; emptying a holding folder is a separate, human decision.
@@ -44,7 +44,9 @@ OVERHEAD = {'prores4444_alpha': 0.25, 'prores422hq': 0.25, 'prores422proxy': 0.1
 
 
 def home():
-    return Path(os.environ.get('SPLICE87_HOME') or os.environ.get('FILM_EDITOR_HOME') or Path.home() / '.splice87')
+    """The data home, resolved exactly as everything else does (FILM_EDITOR_HOME, SPLICE87_HOME, ~/.splice87)."""
+    from splice_home import data_home
+    return data_home()
 
 
 def volumes():

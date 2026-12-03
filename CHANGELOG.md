@@ -10,8 +10,8 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ### Changed
 
-- Native verification is now attested: `adobe_common.run_script` signs what it dispatched (application, script hash, lease generation) in `transport.json`; `native-verified` needs that signature (`native_status`), otherwise `native-inspected`, and the After Effects renderer refuses an unsigned package. A hand-written report can no longer establish a verified capability. `docs/adobe-capabilities.md` lists what each experimental capability still needs.
-- Subject isolation verification rejects a selection covering the whole canvas and a PNG that is not a cutout (it samples the alpha).
+- Native verification is now attested: `adobe_common.run_script` signs what it dispatched (application, script hash, lease generation) in `transport.json`; `native-verified` needs that signature (`native_status`), otherwise `native-inspected`, and the After Effects renderer refuses an unsigned package. The signature is sealed over the produced files while the lease is held, so a hand-written report or a swapped output cannot establish a verified capability. `docs/adobe-capabilities.md` lists what each experimental capability still needs.
+- Subject isolation verification rejects a select-all and an opaque export: the PNG's alpha is sampled (at least 0.2 % transparent and 0.2 % visible).
 - The graphics renderer (`motion_kit`) claims its estimated space in the reservation ledger while it renders, so a concurrent render sees it as taken. `docs/storage.md` records which tools are enforced by code and which are only conventions.
 
 ### Fixed

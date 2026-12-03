@@ -285,7 +285,7 @@ def load(out, project):
 
 
 def verify(out, project):
-    from adobe_common import native_status
+    from adobe_common import native_status, try_seal
     out, project = Path(out).resolve(), Path(project).resolve()
     p = load(out, project)
     spec = p['content']
@@ -307,6 +307,7 @@ def verify(out, project):
     for name in ('layout.png.splice87.json', 'native-verification.json'):
         if (out / name).is_symlink():
             raise ValueError(name + ' must not be a symlink')
+    try_seal(out, 'photoshop', p['script_sha256'], ['layout.psd', 'layout.png', 'layout-report.json'])   # only inside the leased run
     sidecar = {'kind': 'splice87/derived-asset', 'version': spec['version'], 'app': 'photoshop',
                'editable_sources': [cover.relative(out / n, project) for n in ('layout.psd', 'build.jsx', 'package.json')],
                'inputs': [e['source'] for e in p['inputs']] + [cover.relative(out / e['copy'], project) for e in p['inputs']],

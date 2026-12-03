@@ -17,7 +17,7 @@ import storage_plan as S
 class Reservations(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.env = mock.patch.dict(os.environ, {'SPLICE87_HOME': self.tmp.name})
+        self.env = mock.patch.dict(os.environ, {'FILM_EDITOR_HOME': self.tmp.name})
         self.env.start()
 
     def tearDown(self):
