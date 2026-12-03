@@ -6,7 +6,10 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
-## Unreleased
+## 1.16.0 — 2026-12-03
+
+First published release since 1.14.0; it also carries 1.15.0 (application lifecycle, fake application boundary,
+publication identity guard), which was never tagged. Notes: `docs/releases/1.16.0.md`.
 
 ### Added
 - Resource management. `scripts/scratch.py`: budgeted job scratch folders (`with job_dir("sim", budget_gib=2)`,
@@ -19,10 +22,6 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
   opts in to 16-bit FLAC. A production simulation had left 14 GB of float WAV stems in a scratchpad.
 - Orchestration rule: worker intermediates go in a `scratch.py` job folder, deleted before reporting, with the
   peak size in the report.
-
-## 1.16.0 — 2026-12-03
-
-### Added
 
 - `scratch.py run` hardening (review fixes): the whole process group is stopped on a budget overflow, SIGTERM/SIGHUP clean the job folder, signal deaths exit 128+n. Known limits: the budget is polled (about one second of writes can overshoot), sparse and unlinked files are not counted, and a mix measurement of silence or under 0.4 s reports the meter floor (-70 LUFS), not a measurement.
 - Migration safety (review fixes): `copy` refuses a migration already rewritten or verified unless `--recopy`; copy and rewrite refuse a destination holding a lease and never clear one; the destination root is re-checked (device and mount) before every file and nothing is recreated if a drive vanishes; sources holding `*.pre-migrate` files are blocked; `verify --quick` records `verified-quick`. The environment override of the Adobe floor was dropped in favour of workload-sized requirements.
@@ -73,7 +72,6 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
   throwaway directory); elsewhere a before/after snapshot fails the preview. Violations are listed under
   "Registry problems". Tests: `tests/test_studio.py` (`StudioPreviewSandbox`).
 
-### Added
 - Local visual search (`scripts/visual_search.py`, `scripts/visual_index.swift`): index a video or photo library on
   device with Apple Vision (classification labels with confidences, feature prints, optional face count and text)
   over scene-change keyframes, cached and resumable, then `query` free text mapped onto Vision's label vocabulary,
@@ -87,6 +85,15 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
   (feature print under 0.5) duplicates and never deletes. Indexes are written with 0600/0700 permissions, never into
   a Photos library or the Film Vault, and catalogue holds placed after indexing remove frames.
 
+### Fixed
+
+- Studio sample-image captions come from `PROVENANCE.json` (#28).
+- Lifecycle: a shared temp folder (such as `/tmp`) is never a production; a stray `.prproj` there no longer breaks
+  lifecycle and vault suites (#35).
+- Tests: AME QA tests no longer depend on the machine's free disk space; the Studio phone-width probe waits for
+  Chrome's page target; the render-match offset-scan test uses a seeded source (it was flaky).
+- Adobe free-space gate: scripted After Effects and Photoshop jobs and After Effects renders need free space sized to
+  their workload (about 22 GiB) instead of one 60 GiB floor; a job that declares no workload keeps 60 GiB.
 
 ## 1.15.0 — 2026-12-02
 
