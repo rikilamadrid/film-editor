@@ -179,6 +179,23 @@ Each event: `frame` (number), `t` (seconds), `layer` (the layer `id`, or null), 
 
 `{version, size, fps, frames, layers:[{index, type, layer, routes:[{index, kind, drawKey, points}], asset}], assets, fonts, warnings}`: what the render used, including route kinds and any `maxWidth` or font warnings.
 
+## Photo compositing techniques (and where to build them)
+
+Techniques proven in a production, named so that a plan can ask for them; pick the cheapest tool that gives an equal frame.
+
+| technique | how | build it in |
+|---|---|---|
+| registered pair | a photograph and its alpha cutout as full-image layers with identical scale/centre keys: out-of-bounds, lift, ink pass (halftone between photo and true-colour cutout) | Premiere, two tracks with identical keys; AE `registered_pair` when the layers must scale apart |
+| 2.5D parallax | the cutout scales 2-5 % more than its photograph about a pinned face | AE `registered_pair` (anchor at the pivot) |
+| type between | a word on a layer between the photograph and its cutout | AE `registered_pair` with `type_between` |
+| crop reveal | reveal down/up/right = animate Crop Bottom/Top/Right from (100 - opposite base crop) to the base cover-fit crop | Premiere Crop keys (hard edge); AE `mask_reveal` for rounded, feathered or iris edges |
+| footage in letters | footage through a text or shape matte | AE `track_matte` |
+| print to moment | footage inside a print's window, pushing to full frame | AE `footage_window` |
+| beat collage, contact strip | prints landing on a beat grid, or in an equal-width strip | Premiere box items; AE `photo_collage` when the collage must stay one editable comp |
+| freeze to print | a freeze-frame hold that shrinks to a printed card, a mount PNG with the same keys underneath | Premiere (freeze hold plus re-based motion keys) |
+
+Keep picture tiers fixed (paper/mounts, footage/base photos, ink/insets/type, cutouts/prints/labels) so z-order never depends on start order. The AE recipes and their honest status are in `references/adobe-ae-compositing.md`.
+
 ## Limits
 
 `raster` is equirect only; on a globe it is ignored with a warning. Large world rasters (e.g. 10800x5400 shaded relief) are decoded once, kept as a half-size pyramid (adjusted per level on first use) and only the visible crop is drawn each frame: about 1 s to decode, a few ms per 1080p frame after. Halve very large files for 4K-wide renders only if memory matters (the full decode is about 230 MB). The camera is 2D (zoom, pan, roll). Ortho land outlines are clipped at the horizon; very large polygons that wrap the whole visible side may fill imperfectly. `contain` photos need a `borderColor` that suits the letterbox.

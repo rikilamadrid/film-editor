@@ -1,0 +1,19 @@
+{
+  "id": "ps-smart-object-layout",
+  "section": "editorial",
+  "app": "photoshop",
+  "status": "experimental",
+  "title": "Smart-object thumbnail and cover templates",
+  "summary": "**Achieves:** one to three photographs placed as embedded Smart Objects in a 1280x720, 1080x1350 or 1080x1920 template, cropped by masks, with non-destructive treatments (clipped two-ink Gradient Map duotone, Color Halftone Smart Filter, clipped Levels) and editable type; swap a photograph with Replace Contents. **Use when:** a thumbnail or cover must stay editable and re-usable. **Not when:** a one-off still from the Swift print tools is enough. **Customise:** template, treatment per photo, focus, inks, levels, halftone radius, text.",
+  "requires": [
+    "Photoshop 2027",
+    "macOS Automation permission",
+    "Project-local PNG/JPEG"
+  ],
+  "command": "python3 scripts/adobe_ps_layout.py build --project ROOT --input ROOT/photos/a.jpg --out ROOT/graphics/thumb_v01 --content content.json",
+  "evidence": "Offline only: typed request, generated script, media binding, tamper refusal and evidence checks are unit-tested on synthetic fixtures. Not yet run in Photoshop; native validation is the root operator's runbook in docs/adobe-validation.md.",
+  "preview": {
+    "kind": "none"
+  },
+  "editable_source": ".psd"
+}

@@ -8,6 +8,21 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+### Added (experimental: offline-tested, native runbook pending)
+- After Effects compositing recipes (`scripts/adobe_ae_composite.py`, generator 5, through `scripts/adobe_ae.py`):
+  `photo_collage` (photographs on a beat grid, contact strip), `registered_pair` (photo and alpha cutout scaling
+  apart about a pinned pivot, optional word between), `mask_reveal` (rect, rounded or elliptical, feathered, four
+  directions or iris), `track_matte` (footage inside type or a shape), `footage_window` (video in a print's window
+  growing to full frame). Media are production-relative, images copied and hashed, video hashed in place; every
+  run, verify and render rebinds them. Recipe facts are read back natively; `scripts/adobe_qa.py` measures each.
+- `scripts/adobe_handoff.py`: Premiere hand-off check of a decoded AE alpha render (codec, exact frame rate,
+  size, Rec. 709 tags) with placement steps; Premiere 26 and AE 27 cannot Dynamic Link.
+- Photoshop `scripts/adobe_ps_subject.py` (Select Subject or an external Vision mask into an editable layer mask,
+  RGBA cutout at source size) and `scripts/adobe_ps_layout.py` (embedded Smart Objects, clipped Gradient Map and
+  Levels, Color Halftone Smart Filter; 1280x720, 1080x1350, 1080x1920).
+- `scripts/adobe_demo.py --compositing`: synthetic fixture for the root operator's runbook in
+  `docs/adobe-validation.md`. References: `references/adobe-ae-compositing.md`, `references/adobe-photoshop-subject.md`.
+
 ### Security
 - Studio registry previews run sandboxed (#25): `preview.generate_argv` (argv list) runs only repository scripts
   (`scripts/…`) and known tools (ffmpeg, ffprobe, python3, swift); a legacy `preview.generate` shell string is

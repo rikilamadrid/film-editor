@@ -3,7 +3,8 @@
 
 Decodes a few frames of the rendered transparent MOV at reduced size (ffmpeg, raw RGBA) and checks the
 claimed behaviour: a mask reveal that widens then closes, depth layers that move by different amounts,
-words that arrive one after another. Results are measurements; a person still judges the result.
+words that arrive one after another; for compositing recipes, a reveal that grows from its edge, photographs
+that land on their beats, a pinned pivot, picture only inside a matte, and a window that ends as the footage. Results are measurements; a person still judges the result.
 """
 import argparse
 import json
@@ -148,11 +149,156 @@ def type_stagger(movie, config):
 CHECKS = {'lower_third_reveal': lower_third, 'parallax_depth': parallax, 'type_stagger': type_stagger}
 
 
+# ------------------------------------------------------------------ compositing recipes (generator 5)
+
+def coverage(frame, w, h, paper=None, threshold=128, tol=24):
+    """Fraction of pixels that carry picture: opaque, and (on a paper ground) not the paper colour."""
+    hit = 0
+    for o in range(0, w * h * 4, 4):
+        if frame[o + 3] > threshold and (paper is None or any(abs(frame[o + k] - paper[k]) > tol for k in range(3))):
+            hit += 1
+    return hit / (w * h)
+
+
+def changed(a, b, tol=24):
+    """Fraction of pixels whose colour or alpha changed between two frames."""
+    n = len(a) // 4
+    hit = sum(1 for o in range(0, len(a), 4) if abs(a[o + 3] - b[o + 3]) > 64 or any(abs(a[o + k] - b[o + k]) > tol for k in range(3)))
+    return hit / n
+
+
+def centroid(frame, w, h, threshold=128):
+    sx = sy = n = 0
+    for y in range(h):
+        for x in range(w):
+            if frame[(y * w + x) * 4 + 3] > threshold:
+                sx += x
+                sy += y
+                n += 1
+    return None if not n else (sx / n, sy / n)
+
+
+def patch_diff(a, b, w, h, cx, cy, r=3):
+    total = n = 0
+    for y in range(max(0, int(cy) - r), min(h, int(cy) + r + 1)):
+        for x in range(max(0, int(cx) - r), min(w, int(cx) + r + 1)):
+            o = (y * w + x) * 4
+            total += sum(abs(a[o + k] - b[o + k]) for k in range(3)) / 3
+            n += 1
+    return total / n if n else 0.0
+
+
+def _index(config, t):
+    last = round(config['duration'] * config['fps']) - 1
+    return max(0, min(last, round(t * config['fps'])))
+
+
+def mask_reveal(movie, config, package=None):
+    t0, t1 = config['reveal']
+    marks = [t0, t0 + (t1 - t0) * .25, t0 + (t1 - t0) * .5, t0 + (t1 - t0) * .75, t1 + 2 / config['fps']]
+    idx = [_index(config, m) for m in marks]
+    w, h, fr = frames(movie, config, idx)
+    cov = [round(coverage(fr[i], w, h), 4) for i in idx]
+    grows = all(b >= a - .005 for a, b in zip(cov, cov[1:])) and sum(1 for a, b in zip(cov, cov[1:]) if b > a + .01) >= 3
+    probe = fr[idx[1] if config['direction'] == 'iris' else idx[2]]
+    c = centroid(probe, w, h)
+    d = config['direction']
+    if c is None:
+        side = False
+    elif d == 'down':
+        side = c[1] < h * .5
+    elif d == 'up':
+        side = c[1] > h * .5
+    elif d == 'right':
+        side = c[0] < w * .5
+    elif d == 'left':
+        side = c[0] > w * .5
+    else:
+        side = abs(c[0] - config['origin'][0] * w) < w * .15 and abs(c[1] - config['origin'][1] * h) < h * .15
+    ok = cov[0] < .05 and grows and cov[-1] >= .97 and side
+    return {'check': 'the mask opens from its edge (or origin) in the requested direction until the frame is full',
+            'frames': idx, 'coverage': cov, 'probe_centroid_px_at_320': c and [round(v, 1) for v in c],
+            'direction': d, 'passed': bool(ok)}
+
+
+def photo_collage(movie, config, package=None):
+    fps = config['fps']
+    marks = [max(0, config['start'] - 1 / fps)] + [config['start'] + i * config['beat'] + config['entry'] + 1 / fps
+                                                   for i in range(len(config['photos']))]
+    idx = [_index(config, m) for m in marks]
+    w, h, fr = frames(movie, config, idx)
+    paper = tuple(round(v * 255) for v in config['paper']) if config['paper_ground'] else None
+    cov = [round(coverage(fr[i], w, h, paper), 4) for i in idx]
+    steps = [round(changed(fr[a], fr[b]), 4) for a, b in zip(idx, idx[1:])]
+    ok = cov[0] < .01 and all(s > .003 for s in steps) and cov[-1] > .02
+    return {'check': 'nothing before the first beat; every photograph changes the picture when it lands',
+            'frames': idx, 'coverage': cov, 'changed_per_beat': steps, 'paper_ground': paper is not None, 'passed': bool(ok)}
+
+
+def registered_pair(movie, config, package):
+    media = {m['role']: m for m in json.loads((Path(package) / 'package.json').read_text())['media']}
+    iw, ih = media['photo']['dimensions']
+    W, H = config['width'], config['height']
+    base = max(W / iw, H / ih)
+    px = W / 2 + (config['pivot'][0] * iw - iw / 2) * base
+    py = H / 2 + (config['pivot'][1] * ih - ih / 2) * base
+    a, b = _index(config, config['move'][0] + 1 / config['fps']), _index(config, config['move'][1] - 1 / config['fps'])
+    w, h, fr = frames(movie, config, [a, b])
+    s = w / W
+    pivot = patch_diff(fr[a], fr[b], w, h, px * s, py * s)
+    ring = [(px * s + dx * w, py * s + dy * h) for dx, dy in ((-.3, 0), (.3, 0), (0, -.3), (0, .3))]
+    ring = [(min(w - 4, max(3, x)), min(h - 4, max(3, y))) for x, y in ring]
+    edge = sum(patch_diff(fr[a], fr[b], w, h, x, y) for x, y in ring) / len(ring)
+    ok = edge >= 3 and pivot <= edge * .5
+    return {'check': 'the pivot stays pinned while the picture away from it moves (scale about the pivot)',
+            'frames': [a, b], 'pivot_px_at_320': [round(px * s, 1), round(py * s, 1)],
+            'pivot_change': round(pivot, 2), 'away_change': round(edge, 2), 'passed': bool(ok),
+            'note': 'needs a textured photograph; a flat image measures nothing'}
+
+
+def track_matte(movie, config, package=None):
+    idx = [_index(config, 1 / config['fps']), _index(config, config['duration'] * .5)]
+    w, h, fr = frames(movie, config, idx)
+    cov = [round(coverage(fr[i], w, h), 4) for i in idx]
+    ok = all(.01 <= c <= .8 for c in cov)
+    return {'check': 'picture only inside the matte: neither empty nor the full frame', 'frames': idx,
+            'coverage': cov, 'passed': bool(ok)}
+
+
+def source_frame(path, t, w, h):
+    cmd = ['ffmpeg', '-nostdin', '-v', 'error', '-ss', '%.4f' % t, '-i', str(path), '-frames:v', '1', '-vf',
+           'scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d' % (w, h, w, h), '-f', 'rawvideo', '-pix_fmt', 'rgba', '-']
+    data = subprocess.run(cmd, capture_output=True, timeout=120, check=True).stdout
+    if len(data) != w * h * 4:
+        raise AdobeError('Could not decode the source footage frame')
+    return data
+
+
+def footage_window(movie, config, package):
+    import adobe_ae_composite as composite
+    manifest = json.loads((Path(package) / 'package.json').read_text())
+    footage = [m for m in composite.check_media(package, manifest, config) if m['role'] == 'footage'][0]['file']
+    t = min(config['push'][1] + 2 / config['fps'], config['duration'] - 1 / config['fps'])
+    i = _index(config, t)
+    w, h, fr = frames(movie, config, [i])
+    ref = source_frame(footage, config['footage_in'] + i / config['fps'], w, h)
+    frame = fr[i]
+    diff = sum(abs(frame[o + k] - ref[o + k]) for o in range(0, len(frame), 4) for k in range(3)) / (w * h * 3)
+    cov = coverage(frame, w, h)
+    ok = cov >= .97 and diff < 20
+    return {'check': 'after the push the window fills the frame with the footage (compared with the decoded source)',
+            'frames': [i], 'coverage': round(cov, 4), 'mean_abs_difference_to_source': round(diff, 2), 'passed': bool(ok)}
+
+
+COMPOSITE_CHECKS = {'mask_reveal': mask_reveal, 'photo_collage': photo_collage, 'registered_pair': registered_pair,
+                    'track_matte': track_matte, 'footage_window': footage_window}
+
+
 def run(package):
     out = Path(package).resolve()
     request = json.loads((out / 'request.json').read_text())
     config = adobe_ae.validate(request['recipe'], request['content'], request['style'])
-    if config['recipe'] not in CHECKS:
+    if config['recipe'] not in CHECKS and config['recipe'] not in COMPOSITE_CHECKS:
         raise AdobeError('No frame-content check for this recipe')
     render = json.loads((out / 'render-evidence.json').read_text())
     movie = out / 'composition.mov'
@@ -165,7 +311,10 @@ def run(package):
     previous = out / 'content-qa.json'
     if previous.is_symlink() or (previous.exists() and json.loads(previous.read_text()).get('output_sha256') != actual):
         raise AdobeError('content-qa.json belongs to a different render; use a fresh package')
-    result = CHECKS[config['recipe']](movie, config)
+    if config['recipe'] in COMPOSITE_CHECKS:
+        result = COMPOSITE_CHECKS[config['recipe']](movie, config, out)
+    else:
+        result = CHECKS[config['recipe']](movie, config)
     result.update({'schema': 1, 'recipe': config['recipe'], 'output_sha256': render['output_sha256'],
                    'scope': 'measurements of decoded frames at 320 px wide; creative judgement is separate'})
     atomic_json(out / 'content-qa.json', result)

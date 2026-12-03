@@ -60,3 +60,20 @@ Prerequisites (no Premiere needed, all done): Venice assets under the demo proje
 4. `scripts/verify_export.py` on the file; `export_frame` at 5.5 s to confirm the lower third composites with alpha; check frame-accurate start. Record in `adobe_delivery.py`.
 5. Save nothing on the main project without asking; release the lease and log "Premiere free".
 Result so far: not executed; Premiere was in use by production sessions.
+
+## Milestone 4 (2026-12-03): photo and footage compositing, subject isolation, smart objects
+
+Built from a production's generalised notes (no private media), offline only; nothing run in an Adobe application.
+- AE `adobe_ae_composite.py` (generator 5, dispatched by `adobe_ae.py`): `photo_collage`, `registered_pair`,
+  `mask_reveal`, `track_matte`, `footage_window`. Media are production-relative paths; images copied and hashed,
+  video hashed in place; regenerate-and-rebind before run, verify and render; recipe facts in native readback.
+  Frame checks in `adobe_qa.py`; `adobe_handoff.py` checks a decoded render against the Premiere sequence.
+- PS `adobe_ps_subject.py` (Select Subject or an external Vision mask into an editable layer mask, RGBA cutout at
+  source size) and `adobe_ps_layout.py` (embedded Smart Objects, clipped Gradient Map / Levels, Color Halftone Smart
+  Filter, 1280x720, 1080x1350, 1080x1920).
+- `adobe_demo.py --compositing` makes the synthetic fixture (procedural textured photo, drawn figure, cutout,
+  mask, ffmpeg test pattern) and every package.
+- Registry: eight `experimental` entries. Next: the root operator runs the runbook in `adobe-validation.md`
+  (AE and PS leases, storage floor), then promotes only the recipes that pass every row.
+- Storage: on a 460 GB disk at about 50 GiB free, the 60 GiB floor refuses every Adobe operation (and four AME QA
+  unit tests). A configurable floor with a documented minimum is proposed separately; the default stays 60 GiB.

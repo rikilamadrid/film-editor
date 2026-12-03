@@ -1,0 +1,18 @@
+{
+  "id": "adobe-premiere-alpha-handoff",
+  "section": "delivery",
+  "app": "after-effects",
+  "status": "experimental",
+  "title": "Alpha movie hand-off to Premiere",
+  "summary": "**Achieves:** an offline check of a rendered AE alpha movie against the target sequence: alpha codec (Animation or ProRes 4444), exact frame rate (29.97 is not 30), frame size and Rec. 709 colour tags, plus the placement steps (upper track, 100 %). **Use when:** any AE overlay goes into a Premiere 26 film (no Dynamic Link with AE 27). **Not when:** the overlay can be built natively in Premiere.",
+  "requires": [
+    "ffprobe",
+    "A decoded render from adobe_render.py"
+  ],
+  "command": "python3 scripts/adobe_handoff.py --package ROOT/graphics/reveal_v01 --sequence-fps 25 --sequence-size 1920x1080",
+  "evidence": "Unit-tested on synthetic render evidence (codec, frame rate, size, colour, changed movie). No Premiere import has been performed: Premiere placement is the root operator's runbook step in docs/adobe-validation.md.",
+  "preview": {
+    "kind": "none"
+  },
+  "editable_source": ".mov"
+}

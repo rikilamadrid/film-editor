@@ -55,7 +55,7 @@ subject segmentation or validation on personal photographs. The initial text-bea
 also showed overlapping headline content, so the default headline now uses an explicit line break;
 layout still requires visual review. Mark each expanded live recipe separately in the capability matrix.
 
-This recipe does not perform automatic subject cutouts, semantic selection, face-aware framing,
+This recipe does not perform automatic subject cutouts (see `references/adobe-photoshop-subject.md`), semantic selection, face-aware framing,
 photo retouching or smart-object workflows. The photo layer remains editable raster content;
 resizing that copied layer is a raster transform. The crop can be revised through the saved
 mask, and the original/copy dependencies permit rebuilding at a different scale. Human review
