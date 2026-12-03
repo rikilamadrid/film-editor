@@ -12,8 +12,14 @@ const chrome = spawn(process.env.CHROME, ["--headless=new", "--disable-gpu", "--
   `--user-data-dir=${prof}`, "about:blank"], { stdio: "ignore" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let targets;
-for (let i = 0; i < 75 && !targets; i++) { try { targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); } catch { await sleep(200); } }
-const ws = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl);
+// Chrome can take a while to expose its page target on a busy runner: wait for a page target, not just for the port.
+let page;
+for (let i = 0; i < 300 && !page; i++) {
+  try { targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); page = targets.find((t) => t.type === "page"); } catch { /* not up yet */ }
+  if (!page) await sleep(200);
+}
+if (!page) { console.error("Chrome did not expose a page target within 60 s"); chrome.kill(); process.exit(1); }
+const ws = new WebSocket(page.webSocketDebuggerUrl);
 await new Promise((r) => (ws.onopen = r));
 let id = 0; const pending = {};
 ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id && pending[d.id]) { pending[d.id](d); delete pending[d.id]; } };
