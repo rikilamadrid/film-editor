@@ -553,6 +553,11 @@ class StudioRender(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr[-800:])
         saved = os.environ.get("FE_MOTION_BIN")
         os.environ["FE_MOTION_BIN"] = str(binp)
+        from fe_testkit import permissive_storage_policy
+        saved_policy = os.environ.get("FILM_EDITOR_STORAGE_POLICY")
+        os.environ["FILM_EDITOR_STORAGE_POLICY"] = permissive_storage_policy()   # not this machine's free disk
+        self.addCleanup(lambda: os.environ.pop("FILM_EDITOR_STORAGE_POLICY", None) if saved_policy is None
+                        else os.environ.__setitem__("FILM_EDITOR_STORAGE_POLICY", saved_policy))
         try:
             cache = Path(os.environ["FILM_EDITOR_HOME"]) / "cache" / "studio"
             content = {"text": "Studio test", "sub": "one line"}

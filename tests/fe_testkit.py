@@ -12,6 +12,7 @@ Not a test module (the name does not match test*.py). Each test file must pass b
   cases. cases_testcase() and main_testcase() expose them to unittest without changing how the
   script itself runs.
 """
+import json
 import os
 import tempfile
 import unittest
@@ -84,10 +85,32 @@ def cases_testcase(module_name, cases, skip_exc, name="ScriptCases"):
     return type(name, (unittest.TestCase,), body)
 
 
+_PERMISSIVE = []
+
+
+def permissive_storage_policy():
+    """Path of a storage policy whose tiers never refuse, so a test's result does not depend on this machine's free
+    disk space (the tiers themselves are tested in test_storage.py with their own policies)."""
+    if not _PERMISSIVE:
+        fd, path = tempfile.mkstemp(prefix="fe-permissive-policy-", suffix=".json")
+        with os.fdopen(fd, "w") as f:
+            json.dump({"tiers_gb": {"healthy": 0, "warning": 0, "restricted": 0, "critical": 0}}, f)
+        _PERMISSIVE.append(path)
+    return _PERMISSIVE[0]
+
+
 def main_testcase(module_name, main, name="ScriptMain"):
     """A TestCase that runs a monolithic script main() and expects exit status 0."""
     def test_main(self):
-        rc = main()
+        saved = os.environ.get("FILM_EDITOR_STORAGE_POLICY")
+        os.environ["FILM_EDITOR_STORAGE_POLICY"] = permissive_storage_policy()
+        try:
+            rc = main()
+        finally:
+            if saved is None:
+                os.environ.pop("FILM_EDITOR_STORAGE_POLICY", None)
+            else:
+                os.environ["FILM_EDITOR_STORAGE_POLICY"] = saved
         self.assertTrue(rc == 0 and rc is not False, f"main() returned {rc!r}")
 
     return type(name, (unittest.TestCase,), {"__module__": module_name, "test_main": test_main})
