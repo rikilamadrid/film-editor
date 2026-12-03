@@ -7,6 +7,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -17,22 +18,45 @@ from splice_home import data_home
 
 APPS = {'after-effects': 'com.adobe.AfterEffects.application',
         'photoshop': 'com.adobe.Photoshop', 'media-encoder': 'com.adobe.ame.application.27'}
-FLOOR = 60 * 1024**3
+FLOOR = 60 * 1024**3          # the default free-space floor; floor() is what storage_check applies
+MINIMUM_FLOOR_GIB = 30        # documented minimum for SPLICE87_ADOBE_FLOOR_GIB
 
 
 class AdobeError(RuntimeError):
     pass
 
 
-def storage_check(path, reserve=512 * 1024**2, floor=None):
-    """Refuse work that would leave the volume under its floor. The floor is 60 GiB unless the caller
-    supplies a workload-specific one (storage_plan.required_free), which is never below the OS headroom."""
+def floor():
+    """Free space every Adobe operation must leave behind, in bytes. Read at call time.
+
+    Default 60 GiB. SPLICE87_ADOBE_FLOOR_GIB may set another value, never below MINIMUM_FLOOR_GIB (30): After
+    Effects' disk cache, Photoshop scratch, macOS swap and APFS snapshots all grow during an operation, on top of
+    the output estimate. A malformed or too-low value refuses Adobe work rather than falling back silently.
+    """
+    raw = os.environ.get('SPLICE87_ADOBE_FLOOR_GIB', '').strip()
+    if not raw:
+        return FLOOR
+    try:
+        gib = float(raw)
+    except ValueError:
+        gib = float('nan')
+    if not math.isfinite(gib) or gib < MINIMUM_FLOOR_GIB:
+        raise AdobeError(f'SPLICE87_ADOBE_FLOOR_GIB must be a number of GiB, at least {MINIMUM_FLOOR_GIB}; Adobe work refused')
+    return int(gib * 1024**3)
+
+
+def storage_check(path, reserve=512 * 1024**2, need=None):
+    """Refuse work that would leave the volume under its floor.
+
+    A job that declares its workload passes a floor sized to it (storage_plan.required_free, never below the OS
+    headroom). A job that declares none keeps floor(): 60 GiB, or SPLICE87_ADOBE_FLOOR_GIB (at least 30).
+    """
     p = Path(path).resolve()
     while not p.exists():
         p = p.parent
-    limit = FLOOR if floor is None else floor
+    limit = floor() if need is None else need
     if shutil.disk_usage(p).free - reserve < limit:
-        raise AdobeError('Adobe work refused: must retain %d GiB free after estimated output' % -(-limit // 1024**3))
+        raise AdobeError('Adobe work refused: must retain %g GiB free after estimated output' % (limit / 1024**3))
 
 
 def atomic_json(path, value):

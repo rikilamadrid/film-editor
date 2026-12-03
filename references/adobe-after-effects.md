@@ -14,7 +14,7 @@ python3 scripts/adobe_ae.py run --package /tmp/s87-fixture/graphics/type_v01
 Building writes a fixed generated `build.jsx`, validated `request.json`, hash-bearing
 `package.json` and C2 dependency sidecar. It launches nothing and produces no `.aep`.
 Running regenerates the source from the typed request and compares it before using the
-shared application lease/60 GiB guard. It requires an **empty, unsaved AE project** and refuses
+shared application lease/60 GiB guard (`SPLICE87_ADOBE_FLOOR_GIB` can set another floor, at least 30 GiB). It requires an **empty, unsaved AE project** and refuses
 an existing project or any output collision. It never closes or replaces an open project.
 Do not reset an existing project to satisfy this condition without coordinating its owner.
 Automation permission and AE script file-write permission may require manual authorization;
