@@ -1106,19 +1106,37 @@ def status(pol, extra=(), internal=None, measure=True):
     except Refused as e:
         idx, rows = {}, rows + [{"production": INDEX_FILE, "state": "invalid", "warnings": [str(e)], "protected": False}]
     local = {index_key(r["path"]) for r in rows if r.get("path")}
+    offline = unavailable_roots()
+    for st in offline:
+        rows.append({"production": f"[root] {st['name']}", "path": st["path"], "state": "unavailable",
+                     "protected": False, "root": True, "warnings": [f"production root {st['name']} ({st['path']}) is "
+                                                                    f"unavailable: {'; '.join(st['problems'])}"]})
     for key, rec in sorted(idx.items()):
         path = rec.get("path") or key
         if key not in local and not Path(path).exists():
+            on = next((st for st in offline if index_key(path).startswith(index_key(st["path"]).rstrip("/") + "/")), None)
             rows.append({"production": rec["production"], "path": path, "state": rec["state"], "protected": False,
-                         "local_present": False, "archive": rec.get("archive"), "warnings": []})
+                         "local_present": None if on else False, "archive": rec.get("archive"),
+                         "warnings": [f"{rec['production']} is on {on['name']}, which is unavailable"] if on else []})
     return rows
+
+
+def unavailable_roots():
+    """Configured production roots that cannot be used now (a drive not mounted, swapped, below nothing else):
+    productions there are not 'gone', their drive is."""
+    try:
+        import production_roots as PR
+        return [st for st in PR.check_all(PR.configured()) if not st["available"]]
+    except Exception as e:      # noqa: BLE001 - status must still print
+        return [{"name": "storage-roots.json", "path": "", "problems": [f"{e.__class__.__name__}: {e}"]}]
 
 
 def warnings(pol, extra=(), internal=None):
     """Lifecycle warnings for preflight/startup: finished productions still occupying local storage."""
     out = []
     for r in status(pol, extra, internal):
-        out.extend(r.get("warnings") or [])
+        if not r.get("root"):                  # unavailable roots are reported by the storage preflight itself
+            out.extend(r.get("warnings") or [])
     return out
 
 
@@ -1130,7 +1148,8 @@ def _print_rows(rows):
             print(f"{r['production']:<32} protected — not managed")
             continue
         state = LABELS.get(r["state"], r["state"])
-        where = ("vault only" if r.get("local_present") is False else
+        where = ("root" if r.get("root") else "vault only" if r.get("local_present") is False else
+                 "drive off" if "local_present" in r and r["local_present"] is None else
                  ("internal" if r.get("internal") else "external"))
         size = f"{r['allocated_gb']:.1f} GB" if r.get("allocated_gb") is not None else ""
         rec = "" if r.get("recorded", True) else " (unrecorded: Active by default)"

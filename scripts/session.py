@@ -1435,6 +1435,18 @@ def cmd_startup(a):
     server; (3) this session takes the exclusive Premiere lease (`claim --premiere`) and is verified to hold it
     alone. With --expect-project, step 0 (app_lifecycle.py) first launches Premiere if needed and opens or creates the
     production's own project when nothing else is open; the checks themselves mutate nothing."""
+    try:                                   # drive-disconnection protection: a production on an unusable root is refused
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import production_roots as _pr
+        root_problems = _pr.guard(a.project)
+    except Exception as e:                 # noqa: BLE001 - an unreadable check refuses, it never passes silently
+        root_problems = [f"the production root could not be checked ({e.__class__.__name__}: {e})"]
+    if root_problems:
+        for pr in root_problems:
+            print(f"BLOCKED: production root: {pr}")
+        print("startup     : NOT READY — the production's storage root is not usable (drive disconnected, swapped "
+              "or ambiguous); reconnect it, never work from a stand-in folder (production_roots.py list)")
+        return 2
     project = project_dir(a.project)
     print("-- install currency (install_currency.py; never updates anything)")
     cur, lines = install_currency()

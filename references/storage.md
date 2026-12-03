@@ -33,6 +33,39 @@ production start (`session.py startup` runs it as its step 4 and prints the resu
 `storage: READY`, or `RESTRICTED` with the reason (exit 2). Restricted does not stop editing; it stops
 disk-intensive jobs (below).
 
+## Production storage roots
+
+Productions can live in several places: the internal disk, a fast external SSD, an archive drive. They are listed,
+in priority order, in `~/.splice87/storage-roots.json` (example with placeholder paths:
+`assets/templates/storage-roots.example.json`); each root has `path`, `kind` (`internal` or `external`), an optional
+`volume_uuid` (the drive must carry it), `min_free_gib` (a floor) and `role` (`active-productions` or `archive`).
+Without the file, the storage policy's `production_roots` are the roots, so existing productions keep working
+unchanged. Every active root is also a policy production root: lifecycle, cleanup, relocation and this preflight
+accept productions under any of them.
+
+```sh
+python3 scripts/production_roots.py list               # mounted? UUID? free space? writable? (cached perf, if any)
+python3 scripts/production_roots.py resolve "My Film"  # where it lives; refuses duplicates ("My Film 1", "/Volumes/X 1")
+python3 scripts/production_roots.py default            # where a new production goes: first available active root above its floor
+python3 scripts/production_roots.py perf studio-ssd    # explicit only: bounded write/read + small-file test, self-cleaning
+```
+
+**Drive-disconnection protection.** An external root whose drive is not mounted, carries another UUID, or has a
+same-name twin mounted (`/Volumes/X 1`, created by macOS when a stale folder sits on the mount path) is
+`unavailable`. Never replace it with a folder of the same name on the internal disk, and never create a mount path.
+
+- `session.py startup` refuses Premiere work (`NOT READY`) for a production on an unavailable root, before anything
+  else; `storage.py preflight` blocks on the production's own root and notes other unavailable roots and roots
+  below their floor; `lifecycle.py status` shows an unavailable root as such, not its productions as gone.
+- The storage gate refuses every render, export, package, import, extraction or download that targets an
+  unavailable root; `--storage-override` does not lift it.
+- Long jobs call `storage.py watch --project <root> [--need-gb N]` (or `production_roots.watch()`) between steps:
+  exit 2 means stop at the last verified step, reconnect the drive, check `production_roots.py list`, then resume
+  (builds and exports resume from their journals). If the drive went away mid-write, treat the last file as
+  unverified and re-run its verification before going on.
+- Unplug a production drive only when no session holds a lease on a production on it and Premiere has closed its
+  projects; eject it from Finder first.
+
 ## Policy and tiers
 
 `FILM_EDITOR_HOME/storage-policy.json` (or the file named by `FILM_EDITOR_STORAGE_POLICY`); every key is optional
@@ -129,6 +162,7 @@ only while the vault is mounted.
 | Moment | Command |
 |---|---|
 | Production start | `storage.py preflight --project <root>` (also step 4 of `session.py startup`) |
+| Between steps of a long render, export or copy | `storage.py watch --project <root>` |
 | Before importing a large package or batch | `storage.py gate --job import --target <root> --need-gb N` (the importers gate themselves) |
 | Before any render or export | `storage.py estimate --project <root> --minutes M --res WxH [--prores hq]`; the exporters gate themselves |
 | After export and QA | post-export housekeeping (below), then `relocate-plan` |

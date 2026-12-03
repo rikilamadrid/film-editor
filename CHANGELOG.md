@@ -15,6 +15,13 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
   (Studio registry ids, scripts, technique cards) against the release and `origin/main`. An install older than the
   latest release makes startup `NOT READY` unless `--accept-outdated "REASON"` is given (logged); it never updates
   anything and prints the update command. Tests: `tests/test_install_currency.py`, `tests/test_premiere_client.py`.
+- Configurable production storage roots (`scripts/production_roots.py`, `~/.splice87/storage-roots.json`, example in
+  `assets/templates/storage-roots.example.json`): roots in priority order with kind, optional volume UUID, free-space
+  floor and role; `list`, `resolve` (refuses duplicates such as `/Volumes/X 1`), `default`, `watch` and an explicit,
+  self-cleaning `perf` test. Active roots are production roots for lifecycle, cleanup, relocation and preflight;
+  without the file the storage policy's `production_roots` are used unchanged. Drive-disconnection protection:
+  startup refuses a production on an unavailable root, the storage gate refuses jobs targeting one (not
+  overridable), and `storage.py watch` lets long jobs stop between steps. Tests: `tests/test_production_roots.py`.
 
 ### Security
 - Studio registry previews run sandboxed (#25): `preview.generate_argv` (argv list) runs only repository scripts

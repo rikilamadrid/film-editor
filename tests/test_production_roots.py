@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""Tests for scripts/production_roots.py and its wiring into storage.py, lifecycle.py and session.py startup.
+
+    python3 tests/test_production_roots.py
+
+Synthetic roots in a temporary folder; drives, UUIDs and the internal disk are simulated with a fake probe, so
+nothing here depends on what is mounted on the machine running it.
+"""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fe_testkit import ModuleEnv  # noqa: E402
+
+SKILL = Path(__file__).resolve().parents[1]
+SCRIPTS = SKILL / "scripts"
+ENV = ModuleEnv.temp_home(prefix="fe-roots-home-", FILM_EDITOR_STORAGE_POLICY=None, SPLICE87_STORAGE_ROOTS=None)
+ENV.install(globals())
+
+
+def load(name):
+    sys.path.insert(0, str(SCRIPTS))
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="fe-roots-")).resolve()
+        self.home = Path(os.environ["FILM_EDITOR_HOME"])
+        for f in ("storage-roots.json", "storage-policy.json", "storage-roots-perf.json"):
+            (self.home / f).unlink(missing_ok=True)
+        self.PR = load("production_roots")
+        self.internal = self.tmp / "Internal Productions"
+        self.ext = self.tmp / "Studio SSD" / "Productions"
+        self.archive = self.tmp / "Archive Drive" / "Films"
+        for d in (self.internal, self.ext, self.archive):
+            d.mkdir(parents=True)
+        test = self
+
+        class Probe(self.PR.Probe):
+            stray = set()
+            uuids = {}
+            free = {}
+
+            def is_internal(self, path):
+                return any(str(path).startswith(str(s)) for s in self.stray) or str(path).startswith(str(test.internal))
+
+            def identity(self, path):
+                for prefix, u in self.uuids.items():
+                    if str(path).startswith(prefix):
+                        return {"mount_point": prefix, "volume_uuid": u}
+                raise RuntimeError("no identity")
+
+            def free_gib(self, path):
+                for prefix, g in self.free.items():
+                    if str(path).startswith(prefix):
+                        return g
+                return 500.0
+
+            def volumes(self):
+                return []
+
+        self.probe = Probe()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        for f in ("storage-roots.json", "storage-policy.json", "storage-roots-perf.json"):
+            (self.home / f).unlink(missing_ok=True)
+
+    def config(self, roots):
+        (self.home / "storage-roots.json").write_text(json.dumps({"schema": 1, "roots": roots}))
+
+    def standard(self, **ext):
+        self.config([
+            dict({"name": "studio", "path": str(self.ext), "kind": "external", "volume_uuid": "AAAA-1",
+                  "min_free_gib": 100, "role": "active-productions"}, **ext),
+            {"name": "internal", "path": str(self.internal), "kind": "internal", "min_free_gib": 40,
+             "role": "active-productions"},
+            {"name": "archive", "path": str(self.archive), "kind": "external", "role": "archive"},
+        ])
+        self.probe.uuids = {str(self.ext.parent): "aaaa-1"}
+
+    def film(self, root, name="My Film"):
+        d = root / name
+        (d / ".film-editor").mkdir(parents=True)
+        (d / "CLAUDE.md").write_text("# film\n")
+        return d
+
+
+class Availability(Base):
+    def test_without_configuration_the_storage_policy_roots_are_used_unchanged(self):
+        (self.home / "storage-policy.json").write_text(json.dumps({"production_roots": [str(self.internal)]}))
+        rs = self.PR.roots(probe=self.probe)
+        self.assertEqual([r["path"] for r in rs], [str(self.internal)])
+        self.assertEqual(rs[0]["source"], "storage-policy")
+        self.assertEqual(rs[0]["role"], "active-productions")
+        S = load("storage")
+        self.assertEqual(S.load_policy()["production_roots"], [str(self.internal)])
+
+    def test_list_reports_uuid_floor_and_a_missing_drive(self):
+        self.standard()
+        self.probe.free = {str(self.internal): 12.0}
+        shutil.rmtree(self.archive.parent)                           # archive drive unplugged
+        sts = {s["name"]: s for s in self.PR.check_all(probe=self.probe)}
+        self.assertTrue(sts["studio"]["available"] and sts["studio"]["uuid_ok"])
+        self.assertTrue(sts["internal"]["available"])
+        self.assertFalse(sts["internal"]["floor_ok"])
+        self.assertIn("below the floor", sts["internal"]["warnings"][0])
+        self.assertFalse(sts["archive"]["available"])
+        self.assertIn("not mounted", sts["archive"]["problems"][0])
+
+    def test_a_swapped_drive_with_another_uuid_is_unavailable(self):
+        self.standard()
+        self.probe.uuids = {str(self.ext.parent): "bbbb-2"}
+        st = self.PR.check(self.PR.configured()[0], self.probe)
+        self.assertFalse(st["available"])
+        self.assertIn("is not the configured aaaa-1", st["problems"][0])
+
+    def test_a_stray_folder_on_the_internal_disk_is_never_the_external_root(self):
+        self.standard(volume_uuid=None)
+        self.probe.stray = {self.ext}
+        st = self.PR.check(self.PR.configured()[0], self.probe)
+        self.assertFalse(st["available"])
+        self.assertIn("stray folder", st["problems"][0])
+
+    def test_twin_volume_names_are_detected(self):
+        class P(self.PR.Probe):
+            def volumes(self):
+                return ["Studio SSD", "Studio SSD 1", "Other"]
+        self.assertEqual(self.PR.twins("/Volumes/Studio SSD/Productions", P()), ["/Volumes/Studio SSD 1"])
+        self.assertEqual(self.PR.twins("/Volumes/Studio SSD 1/Productions", P()), ["/Volumes/Studio SSD"])
+        self.assertEqual(self.PR.twins("/Users/x/Movies", P()), [])
+
+    def test_invalid_configuration_is_an_error_never_ignored(self):
+        self.config([{"path": "relative/path", "kind": "usb"}])
+        with self.assertRaises(self.PR.RootsError):
+            self.PR.configured()
+        S = load("storage")
+        with self.assertRaises(SystemExit):
+            S.load_policy()
+
+
+class Resolution(Base):
+    def test_resolve_finds_a_production_and_refuses_duplicates(self):
+        self.standard()
+        self.film(self.ext, "My Film")
+        self.film(self.internal, "Other Film")
+        self.assertEqual(self.PR.resolve("My Film", probe=self.probe)["path"], str(self.ext / "My Film"))
+        self.assertEqual(self.PR.resolve("my film", probe=self.probe)["root"], "studio")
+        self.film(self.internal, "My Film 1")
+        with self.assertRaises(self.PR.Unavailable) as c:
+            self.PR.resolve("My Film", probe=self.probe)
+        self.assertIn("ambiguous", str(c.exception))
+        self.film(self.internal, "My Film")
+        with self.assertRaises(self.PR.Unavailable):
+            self.PR.resolve("Other Film 1", probe=self.probe)
+
+    def test_not_found_names_the_unavailable_roots_that_might_hold_it(self):
+        self.standard()
+        shutil.rmtree(self.ext.parent)
+        with self.assertRaises(self.PR.Unavailable) as c:
+            self.PR.resolve("My Film", probe=self.probe)
+        self.assertIn("studio", str(c.exception))
+
+    def test_default_is_the_first_available_active_root_above_its_floor(self):
+        self.standard()
+        self.assertEqual(self.PR.default(probe=self.probe)["name"], "studio")
+        self.probe.free = {str(self.ext): 50.0}                    # below the 100 GiB floor
+        self.assertEqual(self.PR.default(probe=self.probe)["name"], "internal")
+        self.probe.free = {str(self.ext): 50.0, str(self.internal): 10.0}
+        with self.assertRaises(self.PR.Unavailable):
+            self.PR.default(probe=self.probe)
+
+    def test_configured_active_roots_are_production_roots_for_lifecycle_and_storage(self):
+        self.standard()
+        S = load("storage")
+        pol = S.load_policy()
+        self.assertIn(str(self.ext), pol["production_roots"])
+        self.assertIn(str(self.internal), pol["production_roots"])
+        self.assertNotIn(str(self.archive), pol["production_roots"])
+        prod = self.film(self.ext)
+        (prod / "exports").mkdir()
+        L = load("lifecycle")
+        self.assertEqual(L.production_of(prod / "exports", pol), prod.resolve())
+        names = [r["production"] for r in L.status(pol, measure=False)]
+        self.assertIn("My Film", names)
+
+
+class DriveProtection(Base):
+    def unplug(self):
+        self.config([{"name": "studio", "path": str(self.ext), "kind": "external", "role": "active-productions"}])
+        prod = self.film(self.ext)
+        shutil.rmtree(self.ext.parent)
+        return prod
+
+    def test_watch_stops_a_long_job_when_the_drive_goes(self):
+        self.config([{"name": "studio", "path": str(self.ext), "kind": "external", "role": "active-productions"}])
+        prod = self.film(self.ext)
+        w = self.PR.watch(prod, probe=self.probe)
+        self.assertTrue(w["ok"], w)
+        shutil.rmtree(self.ext.parent)
+        w = self.PR.watch(prod, probe=self.probe)
+        self.assertFalse(w["ok"])
+        self.assertIn("not mounted", w["problems"][0])
+        p = subprocess.run([sys.executable, str(SCRIPTS / "storage.py"), "watch", "--project", str(prod)],
+                           capture_output=True, text=True, env=os.environ.copy())
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("STOP", p.stdout)
+
+    def test_the_storage_gate_refuses_writing_to_an_unplugged_root_even_with_override(self):
+        prod = self.unplug()
+        S = load("storage")
+        for override in (False, True):
+            with self.assertRaises(S.StorageRefused) as c:
+                S.gate(prod / "exports" / "film.mp4", "export", 1.0, override=override, quiet=True)
+            self.assertIn("unavailable", str(c.exception))
+
+    def test_lifecycle_status_shows_the_root_offline_not_the_production_gone(self):
+        self.unplug()
+        L = load("lifecycle")
+        S = load("storage")
+        rows = L.status(S.load_policy(), measure=False)
+        root_rows = [r for r in rows if r.get("root")]
+        self.assertEqual(root_rows[0]["state"], "unavailable")
+        self.assertEqual(L.warnings(S.load_policy()), [])            # the storage preflight reports it instead
+
+    def test_startup_refuses_premiere_work_when_the_production_root_is_missing(self):
+        prod = self.unplug()
+        env = {**os.environ, "SPLICE87_APP_BOUNDARY": "fake"}
+        p = subprocess.run([sys.executable, str(SCRIPTS / "session.py"), "startup", "--project", str(prod),
+                            "--expect-project", "My Film.prproj"], capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("BLOCKED: production root:", p.stdout)
+        self.assertIn("NOT READY", p.stdout)
+        self.assertFalse((self.home / "premiere-lease.json").exists())
+
+    def test_preflight_blocks_on_its_own_root_and_warns_about_others(self):
+        self.standard()
+        prod = self.film(self.internal)
+        self.probe.free = {str(self.internal): 20.0}
+        S = load("storage")
+        shutil.rmtree(self.ext.parent)
+        f = S.production_root_findings(prod, self.probe)
+        self.assertEqual(f["root"], "internal")
+        self.assertEqual(f["problems"], [])
+        self.assertTrue(any("below the floor" in w for w in f["warnings"]))
+        self.assertTrue(any("studio" in w and "unavailable" in w for w in f["warnings"]))
+
+
+class Perf(Base):
+    def test_perf_is_bounded_self_cleaning_and_cached(self):
+        self.config([{"name": "internal", "path": str(self.internal), "kind": "internal", "role": "active-productions"}])
+        before = sorted(os.listdir(self.internal))
+        r = self.PR.perf("internal", size_mib=2, small_files=5, probe=self.probe)
+        self.assertTrue(r["cleaned"])
+        self.assertGreater(r["write_mib_s"], 0)
+        self.assertEqual(sorted(os.listdir(self.internal)), before)
+        self.assertEqual(self.PR.cached_perf(str(self.internal))["size_mib"], 2)
+        with self.assertRaises(self.PR.RootsError):
+            self.PR.perf("internal", size_mib=999999, probe=self.probe)
+
+    def test_perf_refuses_an_unavailable_root(self):
+        self.config([{"name": "studio", "path": str(self.ext), "kind": "external", "role": "active-productions"}])
+        shutil.rmtree(self.ext.parent)
+        with self.assertRaises(self.PR.Unavailable):
+            self.PR.perf("studio", size_mib=1, probe=self.probe)
+
+    def test_cli_list_and_default_with_the_example_configuration_shape(self):
+        example = json.loads((SKILL / "assets" / "templates" / "storage-roots.example.json").read_text())
+        self.assertEqual(self.PR.validate(example), [])
+        self.config([{"name": "internal", "path": str(self.internal), "kind": "internal", "role": "active-productions"}])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = self.PR.main(["default"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.getvalue().strip(), str(self.internal))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -33,7 +33,7 @@ def load():
 
 
 def git(repo, *args):
-    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com",
                     "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args],
                    check=True, capture_output=True, text=True)
 
