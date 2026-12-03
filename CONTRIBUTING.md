@@ -40,6 +40,15 @@ CI also runs the official [`skills-ref`](https://github.com/agentskills/agentski
 
 Changes that touch Premiere behaviour should be exercised in a **disposable sandbox project**, never a real one, and the pull request should say which Premiere version and which tools were used.
 
+## Operating policy (integration and release)
+
+- **One integration and release owner.** Exactly one harness owns `main`, release branches, tags, releases and the global install at a time; the director names it. Everyone else hands work over as a branch and a note in `~/.splice87/coordination/COORDINATION.md`.
+- **No competing release branches and no unauthorised pushes to `main`.** A release is one linear integration branch. Merge by fast-forward push of noreply-authored commits, never the GitHub merge button (it records the account's personal email).
+- **No accumulation of open PRs.** Open a PR only for work that will be reviewed and merged in the same sitting; if five are open, stop and consolidate before opening a sixth. A freeze on new PRs is declared in the coordination log.
+- **Delivered means installed.** A feature is delivered only after implementation, independent review (by a reviewer that did not write it), merge, release and installation. A PR is not delivery.
+- **Capability labels stay honest.** Passing CI does not make a capability `verified`: that label needs native evidence (see `docs/adobe-validation.md`). Offline-tested work is `experimental`.
+- **One system per concern.** Before adding a mechanism, search for the existing one (for example storage: `docs/storage.md`) and extend it.
+
 ## Pull requests
 
 - One topic per pull request, with a short description of what changed and how it was verified.
