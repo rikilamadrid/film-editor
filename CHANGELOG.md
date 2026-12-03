@@ -8,8 +8,14 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
-### Added
+## 1.16.0 — 2026-12-03
 
+### Added
+- Phase 3 Adobe creative integration (#33): typed After Effects and Photoshop recipes with per-application
+  operation leases, a guarded AE renderer and a delivery journal. Native-verified: AE `lower_third_reveal`,
+  `type_stagger`, `parallax_depth` (build, run, aerender with alpha, frame QA via `scripts/adobe_qa.py`) and the
+  Photoshop editorial photo cover (`scripts/adobe_ps_editorial.py`). The Media Encoder adapter and UXP panel are
+  experimental (not verified). Every Adobe operation keeps a 60 GiB free-space floor. See `docs/adobe-capabilities.md`.
 - `scripts/reference_gate.py`: a conformance gate that re-measures an export's fingerprint against a reference's (cut rate, shot-length distribution, pacing curve, black, cuts on the beat, loudness and quiet moments, on-screen text), or with `--self-check` against the pacing blueprint it was cut to. Each metric has a configurable tolerance, PASS/NEAR/MISS/N/A and a hint; the report keeps measured, to interpret and not available apart and makes no quality claim. Routing in `SKILL.md`, section 4b of `references/creative-reference.md`, a Studio registry entry and `tests/test_reference_gate.py` (synthetic fingerprints and ffmpeg colour-bar clips with known cuts). With `--intent` (JSON or Markdown: what is taken from the reference, what is deliberately different) a declared deviation is DECLARED-DIVERGENCE and an undeclared MISS is flagged for a decision. A derivation guard reports TOO-CLOSE when the export reproduces the reference's cut timing after normalising for length. The report adds the reference's grammar (principles interpreted from the measurements) and review questions the numbers cannot answer. The idea of turning a reference into numbers and gating the render on them comes from the MIT-licensed unclejobs-ai/motion-video-skill; no code was taken.
 - Install currency check (`scripts/install_currency.py`): `session.py startup` and `status` report the installed
   version and commit, the latest approved release (GitHub releases, else remote tags; cached 6 h in
@@ -32,6 +38,19 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
   re-hashed, every referenced media path under the destination or an allowed external path, nothing pointing into
   the source). Its report states that a Premiere open/edit/render/export test by the root operator is still
   required; removing the source is left to `cleanup.py`'s approval flow. Tests: `tests/test_production_migrate.py`.
+- Local visual search (`scripts/visual_search.py`, `scripts/visual_index.swift`): index a video or photo library on
+  device with Apple Vision (classification labels with confidences, feature prints, optional face count and text)
+  over scene-change keyframes, cached and resumable, then `query` free text mapped onto Vision's label vocabulary,
+  `similar` by feature-print distance and `explain` the matched labels. No model download, no dependency, no
+  network. Label-vocabulary search, not open-vocabulary; run on a public-domain photograph and synthetic clips
+  (`docs/evidence/visual-search.json`).
+- Visual search library and duplicates: `--library` keeps one incremental index in the data home across
+  productions (results name the production), with moved, missing and restored files tracked and never silently
+  dropped. Multi-word queries rank by weighted concept coverage, with AND first and an OR fallback. Words with no
+  Vision label are reported, so the agent can fall back to contact sheets. `dupes` groups exact (SHA-256) and near
+  (feature print under 0.5) duplicates and never deletes. Indexes are written with 0600/0700 permissions, never into
+  a Photos library or the Film Vault, and catalogue holds placed after indexing remove frames.
+
 ### Added (experimental: offline-tested, native runbook pending)
 - After Effects compositing recipes (`scripts/adobe_ae_composite.py`, generator 5, through `scripts/adobe_ae.py`):
   `photo_collage` (photographs on a beat grid, contact strip), `registered_pair` (photo and alpha cutout scaling
@@ -47,6 +66,19 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - `scripts/adobe_demo.py --compositing`: synthetic fixture for the root operator's runbook in
   `docs/adobe-validation.md`. References: `references/adobe-ae-compositing.md`, `references/adobe-photoshop-subject.md`.
 
+### Changed
+- Adobe free-space floor is configurable with `SPLICE87_ADOBE_FLOOR_GIB` (minimum 30 GiB; a malformed or lower
+  value refuses Adobe work). The default stays 60 GiB. Tests: `tests/test_adobe_common.py`.
+
+### Fixed
+- Studio sample-image captions come from `PROVENANCE.json` (#28).
+- Lifecycle: a shared temp folder (such as `/tmp`) is never treated as a production; a stray `.prproj` there no
+  longer breaks lifecycle and vault suites (#35).
+- `production_migrate.py`: copying again after a rewrite drops the stale `.pre-migrate` backup, so a later edit at
+  the source is not lost, and `verify` requires a rewrite after every copy.
+- Tests: AME QA tests no longer depend on the machine's free disk space; the Studio phone-width probe waits for
+  Chrome's page target; the render-match offset-scan test uses a seeded Game of Life source (it was flaky).
+
 ### Security
 - Studio registry previews run sandboxed (#25): `preview.generate_argv` (argv list) runs only repository scripts
   (`scripts/…`) and known tools (ffmpeg, ffprobe, python3, swift); a legacy `preview.generate` shell string is
@@ -54,21 +86,6 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
   environment, time, CPU and size limits, and on macOS under `sandbox-exec` (no network, no writes outside the
   throwaway directory); elsewhere a before/after snapshot fails the preview. Violations are listed under
   "Registry problems". Tests: `tests/test_studio.py` (`StudioPreviewSandbox`).
-
-### Added
-- Local visual search (`scripts/visual_search.py`, `scripts/visual_index.swift`): index a video or photo library on
-  device with Apple Vision (classification labels with confidences, feature prints, optional face count and text)
-  over scene-change keyframes, cached and resumable, then `query` free text mapped onto Vision's label vocabulary,
-  `similar` by feature-print distance and `explain` the matched labels. No model download, no dependency, no
-  network. Label-vocabulary search, not open-vocabulary; run on a public-domain photograph and synthetic clips
-  (`docs/evidence/visual-search.json`).
-- Visual search library and duplicates: `--library` keeps one incremental index in the data home across
-  productions (results name the production), with moved, missing and restored files tracked and never silently
-  dropped. Multi-word queries rank by weighted concept coverage, with AND first and an OR fallback. Words with no
-  Vision label are reported, so the agent can fall back to contact sheets. `dupes` groups exact (SHA-256) and near
-  (feature print under 0.5) duplicates and never deletes. Indexes are written with 0600/0700 permissions, never into
-  a Photos library or the Film Vault, and catalogue holds placed after indexing remove frames.
-
 
 ## 1.15.0 — 2026-12-02
 

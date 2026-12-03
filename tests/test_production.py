@@ -772,7 +772,7 @@ def render_match_offset_scan_tells_timing_from_framing():
         t = Path(t)
         # every frame differs (Game of Life generations), so a few frames of slip decorrelate the picture
         src = t / "life.mp4"
-        ff("-f", "lavfi", "-i", "life=s=80x45:rate=30:ratio=0.5:mold=0,scale=640:360:flags=neighbor", "-t", 5,
+        ff("-f", "lavfi", "-i", "life=s=80x45:rate=30:ratio=0.5:mold=0:seed=87,scale=640:360:flags=neighbor", "-t", 5,
            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-g", 15, src)
         plan = rm_plan(t, str(src))
         late = enc(src, t / "late.mp4", "null", ss=1.1)                         # 3 frames of timing slip
