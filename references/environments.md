@@ -49,6 +49,34 @@ Then claim:
 
 Each claim or takeover gets the next **generation** number, printed by `claim` (a renewal by the current holder keeps its number). Note it in the session.
 
+## Install currency (every start)
+
+`session.py status` and `session.py startup` first print the installed skill against the latest approved release
+(`scripts/install_currency.py`; read-only, it never pulls or installs):
+
+```
+install     : installed 1.15.0 @ ed40646; latest release v1.14.0 (github-release); capabilities 8822add2a88b (77 scripts, 13 registry, 57 technique cards)
+              vs v1.14.0: 14 scripts not in the release: adobe_ae.py, ...; registry +9: ...
+              main (as last fetched; not fetched now) has 3 commits not installed; 2 newer scripts: ...
+```
+
+- **Version and commit:** SKILL.md `metadata.version`, plus the commit (and uncommitted changes) when the skill is a
+  git checkout.
+- **Latest approved release:** the newest published, non-draft, non-prerelease `vX.Y.Z` GitHub release (`gh release
+  list`), else the newest remote `vX.Y.Z` tag (`git ls-remote --tags`). Looked up at most every 6 hours and cached
+  with its timestamp in `~/.splice87/release-check.json`; offline it is the cached value with its age, or
+  "unknown", never a failure. `install_currency.py --refresh` looks it up now.
+- **Capability inventory:** Studio registry ids, the `scripts/*.py` set and the technique-card count, hashed and
+  compared with the release (its tag in the checkout, else the GitHub tree) and with `origin/main` as last fetched,
+  so a newer release's or main's capability changes are visible.
+
+Policy. **Older than the latest release:** startup prints `WARNING: outdated install` and the update command, and
+stops with `NOT READY` before touching Premiere. It reports READY only with `--accept-outdated "REASON"` on the
+director's word; the reason, versions and commit are logged in the project's `.film-editor/handoffs.jsonl`.
+**Newer than the release** (running from main): a note. **Unknown:** a note. Updating is never automatic: run the
+printed command (`git -C <checkout> pull --ff-only` for a checkout install; for a copy install, a fresh clone and
+`install.sh`) between productions, never mid-session.
+
 ## Resuming after a pause: `check` before writing
 
 A session that resumes after any pause (usage-limit reset, scheduled wake-up, a resumed conversation, a long wait) runs this before its next write:

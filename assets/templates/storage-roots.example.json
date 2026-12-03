@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "_comment": "Copy to ~/.splice87/storage-roots.json and replace the placeholder paths and UUIDs. Roots are in priority order: `production_roots.py default` picks the first available active root above its floor. Find a volume's UUID with `diskutil info /Volumes/<name>` (Volume UUID).",
+  "roots": [
+    {
+      "name": "studio-ssd",
+      "path": "/Volumes/Example Studio SSD/Productions",
+      "kind": "external",
+      "volume_uuid": "00000000-0000-0000-0000-000000000000",
+      "min_free_gib": 200,
+      "role": "active-productions"
+    },
+    {
+      "name": "internal",
+      "path": "/Users/example/Movies/Productions",
+      "kind": "internal",
+      "min_free_gib": 60,
+      "role": "active-productions"
+    },
+    {
+      "name": "archive",
+      "path": "/Volumes/Example Archive/Films",
+      "kind": "external",
+      "volume_uuid": "11111111-1111-1111-1111-111111111111",
+      "min_free_gib": 50,
+      "role": "archive"
+    }
+  ]
+}

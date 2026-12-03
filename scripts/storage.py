@@ -7,6 +7,7 @@ imports and renders, after export + QA, at handoff). See references/storage.md.
 
   storage.py preflight --project ROOT [--production ROOT ...] [--minutes M] [--json]   mandatory at production start
   storage.py gate     --job export|render|package|import|extract|download --target PATH [--need-gb N] [--override]
+  storage.py watch    --project ROOT [--need-gb N]   between steps of a long job: the production's root still usable
   storage.py inventory --project ROOT [--project ROOT ...] [--min-mb N] [--json]
   storage.py duplicates --project ROOT [--project ROOT ...] [--vault] [--min-mb N] [--json]
   storage.py hygiene  [--older-than-days N] [--remove --yes]   stale browser code-sign clones, agent scratch folders
@@ -118,6 +119,13 @@ def load_policy(path=None):
     t = pol["tiers_gb"]
     if not (t["healthy"] >= t["warning"] >= t["restricted"] >= t["critical"] >= 0):
         raise SystemExit(f"storage policy tiers must satisfy healthy >= warning >= restricted >= critical >= 0: {t}")
+    import production_roots as PR      # configured production storage roots (storage-roots.json) are production roots too
+    try:
+        extra = PR.active_paths()
+    except PR.RootsError as e:
+        raise SystemExit(str(e))
+    known = {os.path.abspath(os.path.expanduser(x)) for x in pol["production_roots"]}
+    pol["production_roots"] = list(pol["production_roots"]) + [x for x in extra if x not in known]
     return pol
 
 
@@ -169,6 +177,13 @@ def gate(target, job, need_gb=0.0, override=False, policy=None, internal=None, q
     if job not in DISK_JOBS:
         raise ValueError(f"unknown job {job!r}; one of {sorted(DISK_JOBS)}")
     pol = policy or load_policy()
+    import production_roots as PR      # a configured root whose drive is gone is never replaced by the internal disk
+    configured = PR.configured()
+    w = PR.watch(target, configured) if configured else {"root": None}
+    if w["root"] is not None and not w["root"]["available"]:
+        raise StorageRefused(f"storage: REFUSED — {job} to {target}: its production root {w['root']['name']} is "
+                             f"unavailable ({'; '.join(w['root']['problems'])}). Reconnect the drive; never write "
+                             "to a stand-in folder (not overridable)")
     p = Path(target).expanduser()
     while not p.exists():
         p = p.parent
@@ -183,6 +198,9 @@ def gate(target, job, need_gb=0.0, override=False, policy=None, internal=None, q
                f"{t[tier]} GB): no {job} until space is recovered")
     elif internal_target and need_gb and after < t["critical"]:
         why = f"{job} needs {need_gb:.1f} GB and would leave {after:.1f} GB, below critical ({t['critical']} GB)"
+    elif w["root"] is not None and need_gb and after < w["root"]["min_free_gib"]:
+        why = (f"{job} needs {need_gb:.1f} GB on {p} and would leave {after:.1f} GB, below the production root's "
+               f"floor ({w['root']['min_free_gib']:g} GiB)")
     elif not internal_target and need_gb and after < pol["external_min_free_gb"]:
         why = (f"{job} needs {need_gb:.1f} GB on {p} and would leave {after:.1f} GB, below the external minimum "
                f"({pol['external_min_free_gb']} GB)")
@@ -916,8 +934,30 @@ def lifecycle_findings(root, extra_productions, pol):
         return [f"lifecycle status unavailable ({e.__class__.__name__}: {e})"]
 
 
+def production_root_findings(root, probe=None):
+    """The configured production root holding this production (production_roots.py): an external root whose drive is
+    not mounted, swapped or ambiguous is a problem; below its floor, a warning. Every other configured active root
+    that is unavailable is a warning too (productions there cannot be reached)."""
+    import production_roots as PR
+    try:
+        rs = PR.configured()
+    except PR.RootsError as e:
+        return {"root": None, "kind": None, "free_gib": None, "problems": [str(e)], "warnings": []}
+    if not rs:
+        return {"root": None, "kind": None, "free_gib": None, "problems": [], "warnings": []}
+    w = PR.watch(root, rs, probe)
+    warnings = list(w["warnings"])
+    mine = (w["root"] or {}).get("path")
+    for st in PR.check_all(rs, probe):
+        if st["path"] != mine and st["role"] == "active-productions" and not st["available"]:
+            warnings.append(f"{st['name']} ({st['path']}) unavailable: {st['problems'][0]}")
+    return {"root": (w["root"] or {}).get("name"), "kind": (w["root"] or {}).get("kind"),
+            "free_gib": (w["root"] or {}).get("free_gib"), "problems": w["problems"] if w["root"] else [],
+            "warnings": warnings}
+
+
 def preflight(root, pol, extra_productions=(), minutes=None, res="1920x1080", vault_config=None, inspector=None,
-              dup_min_mb=100, home=None, locator=None):
+              dup_min_mb=100, home=None, locator=None, roots_probe=None):
     internal = disk(internal_volume())
     t = pol["tiers_gb"]
     tier = tier_of(internal["free_gb"], t)
@@ -959,7 +999,10 @@ def preflight(root, pol, extra_productions=(), minutes=None, res="1920x1080", va
             notes.append(f["say"])
     lifecycle = lifecycle_findings(root, extra_productions, pol)
     notes.extend(f"lifecycle: {w}" for w in lifecycle)
-    return {"internal": {"free_gb": round(internal["free_gb"], 1), "total_gb": round(internal["total_gb"], 1), "tier": tier},
+    proot = production_root_findings(root, roots_probe)
+    blockers.extend(f"production root: {x}" for x in proot["problems"])
+    notes.extend(f"production root: {x}" for x in proot["warnings"])
+    return {"production_root": proot,"internal": {"free_gb": round(internal["free_gb"], 1), "total_gb": round(internal["total_gb"], 1), "tier": tier},
             "project_volume": {"free_gb": round(project_disk["free_gb"], 1),
                                "internal": project_disk["device"] == internal["device"]},
             "tiers_gb": t, "vault": v, "estimate": est, "duplicates": dups, "paths": paths, "offline_references": offline,
@@ -977,6 +1020,9 @@ def cmd_preflight(a):
     print(f"internal    : {i['free_gb']:.1f} GB free of {i['total_gb']:.0f} GB (statvfs) — {i['tier'].upper()} "
           f"(healthy ≥{t['healthy']} · warning <{t['warning']} · restricted <{t['restricted']} · critical <{t['critical']})")
     print(f"project vol : {r['project_volume']['free_gb']:.1f} GB free ({'internal' if r['project_volume']['internal'] else 'external'})")
+    pr = r["production_root"]
+    if pr["root"]:
+        print(f"prod. root  : {pr['root']} ({pr['kind']}, {pr['free_gib']} GiB free)" + (" — UNAVAILABLE" if pr["problems"] else ""))
     v = r["vault"]
     print("vault       : " + {"connected": lambda: f"connected, UUID {v['volume_uuid']} matches, {v['free_gb']:.1f} GB free",
                               "not-registered": lambda: "not registered",
@@ -1000,6 +1046,29 @@ def cmd_preflight(a):
         print(f"BLOCKED: {b}")
     print("storage     : " + ("READY" if r["ready"] else "RESTRICTED — no disk-intensive jobs (see BLOCKED)"))
     return 0 if r["ready"] else 2
+
+
+def cmd_watch(a):
+    """Between the steps of a long job (render, export, copy): stop when the production's root is no longer usable."""
+    import production_roots as PR
+    try:
+        w = PR.watch(a.project)
+    except PR.RootsError as e:
+        print(f"storage: {e}")
+        return 1
+    for x in w["problems"]:
+        print(f"STOP: {x}")
+    for x in w["warnings"]:
+        print(f"WARN: {x}")
+    if w["ok"] and a.need_gb:
+        try:
+            gate(a.project, "render", a.need_gb, quiet=True)
+        except StorageRefused as e:
+            print(str(e))
+            return 2
+    print("watch       : " + ("ok" if w["ok"] else "STOP — pause the job; reconnect the drive (never a stand-in "
+                                                 "folder), then resume from the last verified step"))
+    return 0 if w["ok"] else 2
 
 
 def cmd_gate(a):
@@ -1322,6 +1391,9 @@ def main():
     s.add_argument("--minutes", type=float); s.add_argument("--res", default="1920x1080")
     s.add_argument("--vault-config", help="default FILM_EDITOR_HOME/vault.json")
     s.add_argument("--dup-min-mb", type=float, default=100); s.add_argument("--json", action="store_true")
+    s = sub.add_parser("watch", help="for long jobs between steps: is the production's storage root still usable")
+    s.add_argument("--project", required=True, help="the production (or the path the job writes)")
+    s.add_argument("--need-gb", type=float, help="also check this much room is left (the render gate)")
     s = sub.add_parser("gate", help="refuse a disk-intensive job at a refused tier")
     s.add_argument("--job", required=True, choices=sorted(DISK_JOBS)); s.add_argument("--target", required=True)
     s.add_argument("--need-gb", type=float); s.add_argument("--override", action="store_true")
@@ -1344,7 +1416,8 @@ def main():
     fn = {"status": cmd_status, "estimate": cmd_estimate, "audit": cmd_audit, "plan": cmd_plan,
           "verify-export": cmd_verify, "apply": cmd_apply, "preflight": cmd_preflight, "gate": cmd_gate,
           "inventory": cmd_inventory, "duplicates": cmd_duplicates, "hygiene": cmd_hygiene,
-          "relocate-plan": cmd_relocate_plan, "archive-dirs": cmd_archive_dirs, "relocate-apply": cmd_relocate_apply}[a.cmd]
+          "relocate-plan": cmd_relocate_plan, "archive-dirs": cmd_archive_dirs, "relocate-apply": cmd_relocate_apply,
+          "watch": cmd_watch}[a.cmd]
     sys.exit(fn(a))
 
 

@@ -11,6 +11,27 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 ### Added
 
 - `scripts/reference_gate.py`: a conformance gate that re-measures an export's fingerprint against a reference's (cut rate, shot-length distribution, pacing curve, black, cuts on the beat, loudness and quiet moments, on-screen text), or with `--self-check` against the pacing blueprint it was cut to. Each metric has a configurable tolerance, PASS/NEAR/MISS/N/A and a hint; the report keeps measured, to interpret and not available apart and makes no quality claim. Routing in `SKILL.md`, section 4b of `references/creative-reference.md`, a Studio registry entry and `tests/test_reference_gate.py` (synthetic fingerprints and ffmpeg colour-bar clips with known cuts). With `--intent` (JSON or Markdown: what is taken from the reference, what is deliberately different) a declared deviation is DECLARED-DIVERGENCE and an undeclared MISS is flagged for a decision. A derivation guard reports TOO-CLOSE when the export reproduces the reference's cut timing after normalising for length. The report adds the reference's grammar (principles interpreted from the measurements) and review questions the numbers cannot answer. The idea of turning a reference into numbers and gating the render on them comes from the MIT-licensed unclejobs-ai/motion-video-skill; no code was taken.
+- Install currency check (`scripts/install_currency.py`): `session.py startup` and `status` report the installed
+  version and commit, the latest approved release (GitHub releases, else remote tags; cached 6 h in
+  `~/.splice87/release-check.json`; offline is "unknown", never a failure) and a hashed capability inventory
+  (Studio registry ids, scripts, technique cards) against the release and `origin/main`. An install older than the
+  latest release makes startup `NOT READY` unless `--accept-outdated "REASON"` is given (logged); it never updates
+  anything and prints the update command. Tests: `tests/test_install_currency.py`, `tests/test_premiere_client.py`.
+- Configurable production storage roots (`scripts/production_roots.py`, `~/.splice87/storage-roots.json`, example in
+  `assets/templates/storage-roots.example.json`): roots in priority order with kind, optional volume UUID, free-space
+  floor and role; `list`, `resolve` (refuses duplicates such as `/Volumes/X 1`), `default`, `watch` and an explicit,
+  self-cleaning `perf` test. Active roots are production roots for lifecycle, cleanup, relocation and preflight;
+  without the file the storage policy's `production_roots` are used unchanged. Drive-disconnection protection:
+  startup refuses a production on an unavailable root, the storage gate refuses jobs targeting one (not
+  overridable), and `storage.py watch` lets long jobs stop between steps. Tests: `tests/test_production_roots.py`.
+- Verified production migration (`scripts/production_migrate.py`): `plan` (read-only: size, free space, leases,
+  symlinks and every absolute path into the source in projects, build plans, journals, graphics indexes, scripts,
+  manifests and `.film-editor` records), `copy` (SHA-256 verified, manifest, resumable, never touches the source),
+  `rewrite` (source paths to destination paths in the copy only, `.prproj` through vault.py's offline relink,
+  `.pre-migrate` backups, originals never rewritten, lease re-issued at the destination) and `verify` (copy
+  re-hashed, every referenced media path under the destination or an allowed external path, nothing pointing into
+  the source). Its report states that a Premiere open/edit/render/export test by the root operator is still
+  required; removing the source is left to `cleanup.py`'s approval flow. Tests: `tests/test_production_migrate.py`.
 
 ### Security
 - Studio registry previews run sandboxed (#25): `preview.generate_argv` (argv list) runs only repository scripts
