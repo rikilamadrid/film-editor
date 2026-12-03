@@ -1,0 +1,89 @@
+import gzip
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import resource_ledger as L
+import scratch
+import storage_plan as S
+
+
+class Reservations(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env = mock.patch.dict(os.environ, {'SPLICE87_HOME': self.tmp.name})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def test_reservations_prevent_concurrent_exhaustion(self):
+        with mock.patch('shutil.disk_usage') as du:
+            du.return_value.free = 50 * S.GiB
+            t1 = L.reserve('a', 'Film', 20 * S.GiB)
+            with self.assertRaises(ValueError):
+                L.reserve('b', 'Film', 20 * S.GiB)      # 50 - 20 - 20 = 10 < 20 headroom
+            L.release(t1)
+            L.reserve('b', 'Film', 20 * S.GiB)
+
+    def test_dead_process_reservation_expires(self):
+        with mock.patch('shutil.disk_usage') as du:
+            du.return_value.free = 50 * S.GiB
+            L.reserve('a', 'Film', 25 * S.GiB)
+            path = S.home() / 'reservations.json'
+            rows = json.loads(path.read_text()); rows[0]['pid'] = 999999
+            path.write_text(json.dumps(rows))
+            L.reserve('b', 'Film', 25 * S.GiB)
+
+    def test_nonsense_sizes_refused(self):
+        for bad in (0, -5, float('nan'), 1 << 60):
+            with self.assertRaises(ValueError):
+                L.reserve('a', 'Film', bad)
+
+    def test_job_scratch_claims_and_releases_its_budget(self):
+        root = Path(self.tmp.name) / 'jobs'
+        with mock.patch('storage.gate', return_value={}), mock.patch.dict(os.environ, {'SPLICE87_SCRATCH_ROOT': str(root)}):
+            with scratch.job_dir('sim', budget_gib=0.5, quiet=True):
+                rows = json.loads((S.home() / 'reservations.json').read_text())
+                self.assertEqual([r['production'] for r in rows], ['sim'])
+            self.assertEqual(json.loads((S.home() / 'reservations.json').read_text()), [])
+
+
+class GraphicsRetention(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.prod = Path(self.tmp.name) / 'film'
+        for name in ('card_v01', 'card_v02', 'card_v03', 'map_v01'):
+            d = self.prod / 'graphics' / name
+            d.mkdir(parents=True)
+            (d / (name + '.mov')).write_bytes(b'm' * 100)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_older_versions_are_planned_never_the_newest_or_singletons(self):
+        r = L.graphics_retention(self.prod)
+        self.assertEqual(sorted(Path(x['folder']).name for x in r['plan']), ['card_v01', 'card_v02'])
+        self.assertEqual(r['releasable_bytes'], 200)
+
+    def test_premiere_reference_by_exact_path_protects(self):
+        used = (self.prod / 'graphics/card_v01/card_v01.mov').resolve()
+        (self.prod / 'cut.prproj').write_bytes(gzip.compress(('<ActualMediaFilePath>%s</ActualMediaFilePath>' % used).encode()))
+        r = L.graphics_retention(self.prod)
+        self.assertEqual([Path(x['folder']).name for x in r['plan']], ['card_v02'])
+        self.assertEqual(r['protected'][0]['referenced'], ['card_v01.mov'])
+
+    def test_aep_reference_by_name_protects(self):
+        (self.prod / 'comp.aep').write_bytes(b'xx Card_V02.MOV xx')
+        self.assertEqual([Path(x['folder']).name for x in L.graphics_retention(self.prod)['plan']], ['card_v01'])
+
+
+if __name__ == '__main__':
+    unittest.main()

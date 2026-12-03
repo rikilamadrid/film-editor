@@ -105,6 +105,7 @@ class JobDir:
         self.path = None
         self.peak_bytes = 0
         self.gate = None
+        self.claim = None
 
     def __fspath__(self):
         return str(self.path)
@@ -134,8 +135,20 @@ class JobDir:
         self.gate = storage.gate(self.root, "scratch", need_gb=gib(self.budget_bytes), override=self.override,
                                  quiet=self.quiet)
         self.root.mkdir(parents=True, exist_ok=True)
+        import resource_ledger  # the budget is claimed in the shared ledger so concurrent jobs cannot all pass the gate
+        try:
+            self.claim = resource_ledger.reserve('job', self.name, self.budget_bytes, str(self.root))
+        except ValueError as exc:
+            if not self.override:
+                raise storage.StorageRefused(str(exc))
+            self.claim = None
         stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-        self.path = Path(tempfile.mkdtemp(prefix=f"{self.name}-{stamp}-", dir=self.root))
+        try:
+            self.path = Path(tempfile.mkdtemp(prefix=f"{self.name}-{stamp}-", dir=self.root))
+        except OSError:
+            if self.claim:
+                resource_ledger.release(self.claim)
+            raise
         (self.path / MARKER).write_text(json.dumps({
             "name": self.name, "pid": os.getpid(), "created": dt.datetime.now().astimezone().isoformat(),
             "budget_gib": round(gib(self.budget_bytes), 3), "keep": self.keep}))
@@ -145,6 +158,10 @@ class JobDir:
         if self.path is None:
             return
         self.size()
+        if self.claim:
+            import resource_ledger
+            resource_ledger.release(self.claim)
+            self.claim = None
         kept = self.keep and self.path.exists()
         if not kept:
             shutil.rmtree(self.path, ignore_errors=True)

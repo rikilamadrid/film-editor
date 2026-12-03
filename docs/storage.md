@@ -20,9 +20,38 @@ Adobe's own caches were small here (about 1.7 GB), so the cache was not the main
 - Volumes for production files, scratch and media cache are read from `$SPLICE87_HOME/storage.json` or `SPLICE87_PRODUCTION`, `SPLICE87_SCRATCH`, `SPLICE87_MEDIA_CACHE`. That file is personal and never belongs in the repository.
 - `spec_key`, `reuse` and `clone` give a render a content address (spec bytes plus kit version), find an existing render with that address, and copy it as an APFS clone that costs no extra space.
 
+## One system per concern
+
+Three storage tools had grown in parallel. They are now divided by job, and none duplicates another:
+
+| Concern | Tool |
+|---|---|
+| Volume tiers, gates, production roots, estimates, inventory, duplicates, stale-scratch hygiene, verified relocation | `scripts/storage.py` and `scripts/production_migrate.py` (`references/storage.md`) |
+| Budgeted, self-deleting job scratch folders | `scripts/scratch.py` |
+| Adobe workload estimates and the workload-sized gate, reversible hold and restore, content-addressed reuse | `scripts/storage_plan.py` |
+| Shared space reservations, graphics-version retention plan | `scripts/resource_ledger.py` |
+
+Root cause of the large temporary files: every session wrote wherever was convenient, with no budget and no record of what had been promised, so nothing stopped two jobs claiming the same free space and nobody could say whose files were disposable.
+
+- `scratch.job_dir` claims its budget in the shared reservation ledger before it creates anything and releases it on exit. A claim that would leave less than the 20 GiB headroom after every other live claim is refused. Claims of dead processes expire.
+- `resource_ledger.py graphics PRODUCTION` plans older versions of the same graphic (`name_v01`, `name_v02`) beyond the newest, minus every version an editable project references (Premiere by exact path, After Effects and Photoshop files by name). It is a plan; nothing moves. On the On the Road production it found 63 older versions all referenced by editable projects and only 0.99 GiB releasable, so retiring versions does not fix that production's 13 GB of graphics. The saving there has to come from rendering less.
+- Stale scratch from other sessions is handled only by `storage.py hygiene`, which acts on age and open files, never on a running session's folder.
+
+## Measured: a cheaper codec is not a free saving
+
+A 4 s sample of an opaque-looking full-frame plate (ProRes 4444, 12-bit 4:4:4 with alpha) was re-encoded as ProRes 422 HQ: 173 MB became 116 MB (33 % smaller), but the result differs from the original by only 36.9 dB PSNR, and 4:2:2 subsampling softens coloured type edges. That is not a no-loss change, so SPLICE 87 keeps 4444 for graphics and does not switch codec automatically. Real savings have to come from rendering fewer and shorter intermediates, reusing renders by content address, and holding superseded versions.
+
+## Measured: lightweight Adobe jobs on a 43 GiB-free system volume
+
+| Job | Old rule | New requirement |
+|---|---|---|
+| Photoshop cover or After Effects project build | refused (60 GiB) | allowed (needs 21.9 GiB) |
+| 16 s After Effects alpha card | refused (60 GiB) | allowed (needs 21.0 GiB) |
+
 ## Not done
 
 - Nothing yet chooses a cheaper codec automatically: opaque cards could be ProRes 422 HQ and still images need no movie. The rates for those codecs are in the table but only the 4444 figure was measured here.
-- Render callers do not yet pass a declared workload or use the content-address cache; only the gate and the tools exist.
+- Lightweight script jobs (After Effects project builds, Photoshop covers) and the After Effects render declare their workload, so they need about 22 GiB free instead of 60. Other callers and the content-addressed cache are not wired yet.
+- Agents are not forced to use `scratch.job_dir`: only jobs that call it are budgeted and reserved. Scratch written some other way stays invisible until `storage.py hygiene` or `scratch.py report` sees it.
 - No external SSD was available to test, so the configured-volume path is unit-tested only.
 - Proxy workflows for Premiere are not implemented.
