@@ -176,6 +176,23 @@ class Migration(unittest.TestCase):
         rep = self.M.verify(self.src, self.new_root, allow_external=[str(self.shared)])
         self.assertTrue(any("content differs" in f for f in rep["failures"]), rep["failures"])
 
+    def test_recopy_after_rewrite_rewrites_the_new_project_not_the_old_backup(self):
+        self.quiet(self.M.copy, self.src, self.new_root)
+        self.quiet(self.M.rewrite, self.src, self.new_root)
+        proj = self.src / "My Film.prproj"                     # the director keeps editing at SRC, then copies again
+        xml = gzip.decompress(proj.read_bytes()).decode().replace("</PremiereData>", "<Edit>v2</Edit></PremiereData>")
+        proj.write_bytes(gzip.compress(xml.encode()))
+        self.quiet(self.M.copy, self.src, self.new_root)
+        rep = self.M.verify(self.src, self.new_root, allow_external=[str(self.shared)])
+        self.assertFalse(rep["ok"])
+        self.assertTrue(any("rewrite has not run" in f for f in rep["failures"]), rep["failures"])
+        self.quiet(self.M.rewrite, self.src, self.new_root)
+        rep = self.M.verify(self.src, self.new_root, allow_external=[str(self.shared)])
+        self.assertTrue(rep["ok"], rep["failures"])
+        got = gzip.decompress((self.dest / "My Film.prproj").read_bytes()).decode()
+        self.assertIn("<Edit>v2</Edit>", got)                  # the later edit survives the second rewrite
+        self.assertNotIn(str(self.src) + "/", got)
+
     def test_copy_resumes_and_skips_verified_files(self):
         man = self.quiet(self.M.copy, self.src, self.new_root)
         n = len(man["files"])

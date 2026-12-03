@@ -444,6 +444,9 @@ def copy(src, dest_root, name=None, checkpointed=False, log=print):
             continue
         d.parent.mkdir(parents=True, exist_ok=True)
         a, _ = _copy_one(s, d)
+        stale_backup = d.with_name(d.name + BACKUP_SUFFIX)    # a backup of an earlier copy is not this file's original:
+        if stale_backup.is_file() and not stale_backup.is_symlink():  # rewrite must start again from the new copy
+            stale_backup.unlink()
         st2 = os.stat(s)
         if (st2.st_size, st2.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
             man["files"].pop(rel, None)
@@ -650,8 +653,8 @@ def verify(src, dest_root, name=None, allow_external=(), quick=False):
     failures, warnings = [], []
     if man.get("status") == "copying":
         failures.append("the copy did not finish; run copy again")
-    if not rw.get("at"):
-        failures.append("rewrite has not run; absolute paths in the copy still point into SRC")
+    if not rw.get("at") or man.get("status") == "copied":
+        failures.append("rewrite has not run since the last copy; absolute paths in the copy still point into SRC")
     # 1. every copied file present and hashing as recorded (or as rewritten)
     checked = 0
     for rel, rec in man["files"].items():
