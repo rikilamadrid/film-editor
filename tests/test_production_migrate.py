@@ -182,7 +182,7 @@ class Migration(unittest.TestCase):
         proj = self.src / "My Film.prproj"                     # the director keeps editing at SRC, then copies again
         xml = gzip.decompress(proj.read_bytes()).decode().replace("</PremiereData>", "<Edit>v2</Edit></PremiereData>")
         proj.write_bytes(gzip.compress(xml.encode()))
-        self.quiet(self.M.copy, self.src, self.new_root)
+        self.quiet(self.M.copy, self.src, self.new_root, recopy=True)
         rep = self.M.verify(self.src, self.new_root, allow_external=[str(self.shared)])
         self.assertFalse(rep["ok"])
         self.assertTrue(any("rewrite has not run" in f for f in rep["failures"]), rep["failures"])
@@ -273,3 +273,56 @@ class Migration(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class ReviewFixes(Migration):
+    """Independent-review regressions: destination work, vanishing drive, reserved names, quick verify."""
+
+    def copy_and_rewrite(self):
+        self.quiet(self.M.copy, self.src, self.new_root)
+        self.quiet(self.M.rewrite, self.src, self.new_root)
+
+    def test_recopy_after_rewrite_is_refused_and_keeps_destination_edits(self):
+        self.copy_and_rewrite()
+        note = self.dest / "CLAUDE.md"
+        note.write_text("edited at the destination")
+        with self.assertRaises(self.M.Refused):
+            self.quiet(self.M.copy, self.src, self.new_root)
+        self.assertEqual(note.read_text(), "edited at the destination")
+
+    def test_destination_lease_is_never_cleared(self):
+        self.quiet(self.M.copy, self.src, self.new_root)
+        lease = self.dest / ".film-editor" / "lease.json"
+        lease.write_text("{}")
+        with self.assertRaises(self.M.Refused):
+            self.quiet(self.M.rewrite, self.src, self.new_root)
+        self.assertTrue(lease.exists())
+
+    def test_reserved_backup_suffix_in_source_blocks_the_plan(self):
+        (self.src / "editing" / "x.pre-migrate").write_text("mine")
+        p = self.M.plan(self.src, self.new_root)
+        self.assertFalse(p["ready"])
+        self.assertTrue(any("pre-migrate" in b for b in p["blockers"]))
+
+    def test_destination_root_vanishing_mid_copy_stops_without_recreating_it(self):
+        real = self.M._copy_one
+
+        def vanish(s, d):
+            out = real(s, d)
+            shutil.rmtree(self.new_root)      # the drive is pulled after the first file
+            return out
+
+        self.M._copy_one = vanish
+        try:
+            with self.assertRaises(self.M.Refused):
+                self.quiet(self.M.copy, self.src, self.new_root)
+        finally:
+            self.M._copy_one = real
+        self.assertFalse(self.new_root.exists())
+
+    def test_quick_verify_is_labelled_quick(self):
+        self.copy_and_rewrite()
+        rep = self.quiet(self.M.verify, self.src, self.new_root, quick=True)
+        man = json.loads((self.dest / self.M.MIGRATION_DIR / "manifest.json").read_text())
+        self.assertEqual(man["status"], "verified-quick" if rep["ok"] else "failed-verification")

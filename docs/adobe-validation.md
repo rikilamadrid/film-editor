@@ -32,7 +32,7 @@ Specialist agents never run these steps. One application operation at a time; ne
 2. After Effects 27 and Photoshop 28 already running, startup dialogs dismissed, macOS Automation permission
    granted, AE "Allow Scripts to Write Files and Access Network" on. AE has an **empty, unsaved** project.
 3. Storage: `adobe_common.storage_check` must pass on the work folder and on `/` (60 GiB free after the estimate,
-   or `SPLICE87_ADOBE_FLOOR_GIB` if the director has set it; never below its documented 30 GiB minimum).
+   for a job that declares no workload; scripted AE/PS jobs and AE renders declare theirs and need about 22 GiB, see `docs/storage.md`).
    The synthetic fixture is about 60 MB; each 1920x1080 6 s Animation render is about 1-2 GB.
 4. Work folder outside every production and outside the repository, e.g.
    `WORK=~/.splice87/adobe-work/compositing-$(date +%Y%m%d)`; it must not exist yet.

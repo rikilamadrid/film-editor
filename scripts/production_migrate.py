@@ -352,6 +352,11 @@ def plan(src, dest_root, name=None):
     already = sum(f.get("size", 0) for f in (done.get("files") or {}).values())
     need = max(0, logical - already) / GIB
     blockers = list(problems)
+    clash = sorted(rel_of(Path(d) / x, src) for d, _ds, fs in os.walk(src, followlinks=False) for x in fs
+                   if x.endswith(BACKUP_SUFFIX))
+    if clash:
+        blockers.append(f"the source holds {len(clash)} file(s) named *{BACKUP_SUFFIX} (e.g. {clash[0]}); that suffix is "
+                        "reserved for this tool's backups and such files would be skipped silently. Rename them first")
     if dest.exists() and not mig_dir(dest).is_dir():
         blockers.append(f"{dest} exists and is not a migration of this tool; choose another --as name")
     if done and done.get("source") and done["source"] != str(src):
@@ -408,7 +413,38 @@ def _copy_one(s, d):
             part.unlink()
 
 
-def copy(src, dest_root, name=None, checkpointed=False, log=print):
+def _no_destination_lease(dest):
+    """A lease at DEST means a session is using it: neither copy nor rewrite may touch it."""
+    lease = Path(dest) / ".film-editor" / "lease.json"
+    if lease.exists() or lease.is_symlink():
+        raise Refused(f"{lease} exists: a session holds or held the destination. Release it through its owner first; "
+                      "this tool never clears a lease")
+
+
+def _mounted_dev(dest_root):
+    """st_dev of the destination root. A path under /Volumes must itself sit on a mounted volume."""
+    root = Path(dest_root)
+    if not root.is_dir():
+        raise Refused(f"destination root {root} does not exist; it is never created")
+    parts = root.resolve().parts
+    if len(parts) > 2 and parts[1] == "Volumes" and not os.path.ismount(os.path.join("/", *parts[1:3])):
+        raise Refused(f"/Volumes/{parts[2]} is not a mounted volume (a stand-in folder on the internal disk?)")
+    return os.stat(root).st_dev
+
+
+def _same_mount(dest_root, dev0):
+    try:
+        ok = Path(dest_root).is_dir() and os.stat(dest_root).st_dev == dev0
+    except OSError:
+        ok = False
+    parts = Path(dest_root).resolve().parts if ok else ()
+    if ok and len(parts) > 2 and parts[1] == "Volumes" and not os.path.ismount(os.path.join("/", *parts[1:3])):
+        ok = False
+    if not ok:
+        raise Refused(f"destination root {dest_root} changed or disappeared mid-copy. Reconnect it and copy again (it resumes)")
+
+
+def copy(src, dest_root, name=None, checkpointed=False, log=print, recopy=False):
     p = plan(src, dest_root, name)
     if p["blockers"]:
         raise Refused("; ".join(p["blockers"]))
@@ -417,8 +453,14 @@ def copy(src, dest_root, name=None, checkpointed=False, log=print):
                       "director confirms the project is saved and checkpointed (the copy is then of that state)")
     src, dest_root, dest = Path(p["source"]), Path(p["dest_root"]), Path(p["dest"])
     md = mig_dir(dest)
-    md.mkdir(parents=True, exist_ok=True)
     mpath = md / "manifest.json"
+    earlier = read_json(mpath)
+    if earlier and earlier.get("status") in ("rewritten", "verified", "verified-quick", "failed-verification") and not recopy:
+        raise Refused(f"this migration is already {earlier['status']}; copying again would overwrite any work done at "
+                      "the destination since. Pass --recopy only if the destination has not been opened")
+    _no_destination_lease(dest)
+    dev0 = _mounted_dev(dest_root)
+    md.mkdir(parents=True, exist_ok=True)
     man = read_json(mpath) or {"schema": 1, "kind": "splice87/production-migration", "source": str(src),
                                "dest": str(dest), "started_at": now(), "files": {}, "links": {}, "dirs": []}
     man.update(status="copying", checkpointed=bool(checkpointed) or man.get("checkpointed", False),
@@ -429,6 +471,7 @@ def copy(src, dest_root, name=None, checkpointed=False, log=print):
     man["dirs"] = dirs
     copied = skipped = 0
     for i, rel in enumerate(files):
+        _same_mount(dest_root, dev0)            # every file: an unplugged drive must never become a folder on the internal disk
         if i % CHECK_EVERY == 0:
             problems, _ = dest_root_check(dest_root)
             if problems:
@@ -442,6 +485,8 @@ def copy(src, dest_root, name=None, checkpointed=False, log=print):
                 and rec.get("src_mtime_ns") == st.st_mtime_ns:
             skipped += 1
             continue
+        if not dest.is_dir():
+            raise Refused(f"{dest} disappeared mid-copy; nothing was recreated. Reconnect the drive and copy again")
         d.parent.mkdir(parents=True, exist_ok=True)
         a, _ = _copy_one(s, d)
         stale_backup = d.with_name(d.name + BACKUP_SUFFIX)    # a backup of an earlier copy is not this file's original:
@@ -515,8 +560,9 @@ def rewrite_prproj(path, src, dest, rx, table):
     import vault as V
     backup = path.with_name(path.name + BACKUP_SUFFIX)
     if not backup.exists():
-        os.replace(path, backup)                       # the copied project becomes the backup
-        shutil.copy2(backup, path)
+        tmp_backup = backup.with_name(backup.name + ".part")
+        shutil.copy2(path, tmp_backup)                 # copy first: a crash never leaves the project missing
+        os.replace(tmp_backup, backup)
     src_in = path.with_name("." + path.stem + ".migrate-in.prproj")
     out = path.with_name("." + path.stem + ".migrate-out.prproj")
     for x in (src_in, out):
@@ -550,7 +596,6 @@ def reissue_lease(src, dest):
     gen = max(gen, int(lease.get("generation") or 0))
     fe = dest / ".film-editor"
     fe.mkdir(parents=True, exist_ok=True)
-    (fe / "lease.json").unlink(missing_ok=True)
     (fe / "lease.json.generation").write_text(str(gen))
     with (fe / "handoffs.jsonl").open("a") as f:
         f.write(json.dumps({"at": now(), "event": "migrated", "lease": "lease.json",       # the source path is in
@@ -564,8 +609,9 @@ def rewrite(src, dest_root, name=None, log=print):
     src, dest_root, dest = places(src, dest_root, name)
     mpath = mig_dir(dest) / "manifest.json"
     man = read_json(mpath)
-    if not man or man.get("status") not in ("copied", "rewritten", "verified", "failed-verification"):
+    if not man or man.get("status") not in ("copied", "rewritten", "verified", "verified-quick", "failed-verification"):
         raise Refused("the copy is not complete; run copy first")
+    _no_destination_lease(dest)
     rx, table = pattern(src, dest)
     done = read_json(mig_dir(dest) / "rewrite.json") or {"files": {}, "links": {}}
     files, _, links = walk(dest)
@@ -751,7 +797,7 @@ def verify(src, dest_root, name=None, allow_external=(), quick=False):
            "source_removal": "never done by this tool: after the Premiere test, the director decides, through "
                              "cleanup.py's plan / approval / apply flow (references/cleanup.md)"}
     write_json(mig_dir(dest) / "verify.json", rep)
-    man["status"] = "verified" if ok else "failed-verification"
+    man["status"] = ("verified-quick" if quick else "verified") if ok else "failed-verification"
     write_json(mig_dir(dest) / "manifest.json", man)
     (mig_dir(dest) / "report.md").write_text(report_text(rep, man, rw))
     _journal(dest, {"event": "verify", "ok": ok, "failures": len(failures), "warnings": len(warnings)})
@@ -819,6 +865,10 @@ def main(argv=None):
             s.add_argument("--checkpointed", action="store_true",
                            help="copy although a live session holds a lease: the director confirms the project is "
                                 "saved and checkpointed")
+        if c == "copy":
+            s.add_argument("--recopy", action="store_true",
+                           help="copy again over a migration that was already rewritten or verified (only if the "
+                                "destination has not been opened)")
         if c == "verify":
             s.add_argument("--allow-external", action="append", default=[], metavar="PREFIX")
             s.add_argument("--quick", action="store_true", help="sizes instead of SHA-256 for unchanged files")
@@ -829,7 +879,7 @@ def main(argv=None):
             print(json.dumps(p, indent=1, ensure_ascii=False)) if a.json else _print_plan(p)
             return 0 if p["ready"] else 2
         if a.cmd == "copy":
-            copy(a.src, a.dest_root, a.name, a.checkpointed)
+            copy(a.src, a.dest_root, a.name, a.checkpointed, recopy=a.recopy)
             return 0
         if a.cmd == "rewrite":
             rewrite(a.src, a.dest_root, a.name)

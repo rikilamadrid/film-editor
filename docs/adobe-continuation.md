@@ -75,7 +75,7 @@ Built from a production's generalised notes (no private media), offline only; no
   mask, ffmpeg test pattern) and every package.
 - Registry: eight `experimental` entries. Next: the root operator runs the runbook in `adobe-validation.md`
   (AE and PS leases, storage floor), then promotes only the recipes that pass every row.
-- Storage: on a 460 GB disk at about 50 GiB free, the 60 GiB floor refuses every Adobe operation (and four AME QA
-  unit tests). Proposal (separate commit, the director decides): `SPLICE87_ADOBE_FLOOR_GIB` sets the floor, default
-  60, documented minimum 30 GiB; malformed or lower values refuse Adobe work instead of falling back. Revert that one
-  commit to keep the fixed floor.
+- Storage: a flat 60 GiB floor refused every Adobe operation on a nearly full internal disk. It is replaced by a
+  requirement sized to the declared workload (about 22 GiB for scripted AE/PS jobs and a 16 s alpha render; see
+  `docs/storage.md`). Jobs that declare no workload keep 60 GiB. An environment override was proposed and dropped:
+  a raw variable is a weak place for a safety floor and contradicted the 20 GiB headroom.
