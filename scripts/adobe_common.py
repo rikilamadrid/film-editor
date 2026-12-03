@@ -128,26 +128,44 @@ def try_seal(out, app, script_sha256, names):
         return False
 
 
-def attested(out, app, script_sha256):
+def diagnose(out, app, script_sha256, required=()):
+    """Why this package is not attested, or None when it is. `required` names files that must be in the sealed set."""
+    try:
+        t = _transport(out)
+    except (OSError, ValueError):
+        return 'no transport record: the package was not produced by a leased run here'
+    try:
+        if not _dispatched(t, app, script_sha256):
+            return 'the transport record is unsigned, for another application or for another script'
+        artifacts = t.get('artifacts')
+        if not artifacts:
+            return 'the run was signed but its outputs were never sealed (the seal is made only inside the leased run)'
+        if not hmac.compare_digest(t.get('seal', ''), _sign({'payload': t['attestation']['payload'], 'artifacts': artifacts})):
+            return 'the seal signature is invalid'
+        missing = [n for n in required if n not in artifacts]
+        if missing:
+            return 'not sealed: ' + ', '.join(missing)
+        if _file_hashes(out, artifacts) != artifacts:
+            return 'a sealed file changed after the run'
+    except (OSError, ValueError, KeyError, TypeError, AdobeError) as exc:
+        return 'cannot check the seal: %s' % exc
+    return None
+
+
+def attested(out, app, script_sha256, required=()):
     """True only for a package whose run was signed and whose sealed output files are unchanged.
 
     native-verified needs this: a hand-written report, a swapped output, a copied folder or a record for another script
     has no valid signature or seal. It proves provenance, not correctness (the application's readback must still match),
-    and it does not stop someone who reads the installation key.
+    and it does not stop someone who reads the installation key. Files are sealed when the verifier observes them inside
+    the leased run, so a swap in the moments between Adobe finishing and that observation is not detected.
     """
-    try:
-        t = _transport(out)
-        artifacts = t['artifacts']
-        return bool(artifacts) and _dispatched(t, app, script_sha256) and hmac.compare_digest(
-            t['seal'], _sign({'payload': t['attestation']['payload'], 'artifacts': artifacts})) \
-            and _file_hashes(out, artifacts) == artifacts
-    except (OSError, ValueError, KeyError, TypeError, AdobeError):
-        return False
+    return diagnose(out, app, script_sha256, required) is None
 
 
-def native_status(out, app, script_sha256):
+def native_status(out, app, script_sha256, required=()):
     """'native-verified' only for an attested, sealed run; otherwise the observation is only 'native-inspected'."""
-    return 'native-verified' if attested(out, app, script_sha256) else 'native-inspected'
+    return 'native-verified' if attested(out, app, script_sha256, required) else 'native-inspected'
 
 
 def atomic_json(path, value):

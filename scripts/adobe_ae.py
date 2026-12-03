@@ -30,6 +30,9 @@ def string(value, name, limit=200):
     return value
 
 
+AE_SEALED = ('composition.aep', 'ae-evidence.json', 'poster.png')   # files a leased run seals; native-verified needs them
+
+
 def validate(recipe, content=None, style=None):
     if recipe not in RECIPES:
         raise ValueError('unknown recipe')
@@ -401,16 +404,17 @@ def run_package(package):
     verified = {}
 
     def readback():
-        from adobe_common import atomic_json, native_status, try_seal
+        from adobe_common import atomic_json, diagnose, native_status, try_seal
         wait_for_native_files(out)
         verified.update(verify_native(out, config))
-        try_seal(out, 'after-effects', hashlib.sha256(expected).hexdigest(), ['composition.aep', 'ae-evidence.json', 'poster.png'])
+        try_seal(out, 'after-effects', hashlib.sha256(expected).hexdigest(), list(AE_SEALED))
         atomic_json(out / 'native-verification.json', {
             'schema': 1, 'app': 'after-effects',
-            'status': native_status(out, 'after-effects', hashlib.sha256(expected).hexdigest()),
+            'status': native_status(out, 'after-effects', hashlib.sha256(expected).hexdigest(), AE_SEALED),
             'project_sha256': hashlib.sha256((out / 'composition.aep').read_bytes()).hexdigest(),
             'script_sha256': hashlib.sha256(expected).hexdigest(),
-            'config': config, 'evidence': verified})
+            'config': config, 'evidence': verified,
+            'seal_problem': diagnose(out, 'after-effects', hashlib.sha256(expected).hexdigest(), AE_SEALED)})
 
     def pre_dispatch():
         if (out / 'build.jsx').is_symlink() or (out / 'build.jsx').read_bytes() != expected:
@@ -506,10 +510,11 @@ def verify_package(package):
         if manifest.get('schema') != 'splice87/adobe-package/1' or manifest.get('app') != 'after-effects' or manifest.get('script_sha256') != digest:
             raise ValueError('package manifest mismatch')
         evidence = verify_native(out, config)
-        from adobe_common import native_status
-        record = {'schema': 1, 'app': 'after-effects', 'status': native_status(out, 'after-effects', digest),
+        from adobe_common import diagnose, native_status
+        record = {'schema': 1, 'app': 'after-effects', 'status': native_status(out, 'after-effects', digest, AE_SEALED),
                   'project_sha256': hashlib.sha256((out / 'composition.aep').read_bytes()).hexdigest(),
                   'script_sha256': digest, 'config': config, 'evidence': evidence,
+                  'seal_problem': diagnose(out, 'after-effects', digest, AE_SEALED),
                   'scope': 'saved native outputs and exact current-project observation; no render or reopen claim'}
         target = out / 'native-verification.json'
         if target.is_symlink():

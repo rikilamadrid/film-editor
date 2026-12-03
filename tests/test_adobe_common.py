@@ -192,6 +192,13 @@ class Attestation(unittest.TestCase):
         (self.out / 'subject-report.json').write_text('{"status": "hand written"}')
         self.assertEqual(A.native_status(self.out, 'photoshop', 'a' * 64), 'native-inspected')
 
+    def test_required_files_must_be_in_the_sealed_set(self):
+        (self.out / 'subject.psd').write_bytes(b'PSD')
+        self.sign(self.out, 'photoshop', 'a' * 64)
+        self.assertIsNone(A.diagnose(self.out, 'photoshop', 'a' * 64, ('subject.psd',)))
+        self.assertIn('not sealed: subject.png', A.diagnose(self.out, 'photoshop', 'a' * 64, ('subject.psd', 'subject.png')))
+        self.assertEqual(A.native_status(self.out, 'photoshop', 'a' * 64, ('subject.png',)), 'native-inspected')
+
     def test_a_signed_run_without_sealed_outputs_is_not_enough(self):
         self.sign(self.out, 'photoshop', 'a' * 64)          # no output files existed when it was signed
         self.assertEqual(A.native_status(self.out, 'photoshop', 'a' * 64), 'native-inspected')
@@ -203,6 +210,7 @@ class Attestation(unittest.TestCase):
         (home / 'leases').mkdir(parents=True)
         with patch.object(A, 'data_home', return_value=home):
             self.assertFalse(A.try_seal(self.out, 'photoshop', 'a' * 64, ['subject.psd']))          # no lease: afterwards, outside a run
+            self.assertIn('never sealed', A.diagnose(self.out, 'photoshop', 'a' * 64))               # and it says why
             (home / 'leases' / 'photoshop.json').write_text(json.dumps({'state': 'running', 'generation': 'other-run'}))
             self.assertFalse(A.try_seal(self.out, 'photoshop', 'a' * 64, ['subject.psd']))          # someone else's lease
             (home / 'leases' / 'photoshop.json').write_text(json.dumps({'state': 'running', 'generation': 'test-generation'}))

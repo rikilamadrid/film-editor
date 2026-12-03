@@ -197,8 +197,11 @@ def load(out, project):
     return p
 
 
+SEALED = ('cover.psd', 'cover.png', 'editorial-report.json')   # files a leased run seals; native-verified needs them
+
+
 def verify(out, project):
-    from adobe_common import native_status, try_seal
+    from adobe_common import diagnose, native_status, try_seal
     out, project = Path(out).resolve(), Path(project).resolve()
     p = load(out, project)
     report = json.loads((out / 'editorial-report.json').read_text())
@@ -219,7 +222,7 @@ def verify(out, project):
         raise ValueError('PSD signature/dimensions mismatch')
     if image_dimensions(out / 'cover.png')[:2] != (w, h):
         raise ValueError('PNG dimensions mismatch')
-    try_seal(out, 'photoshop', p['script_sha256'], ['cover.psd', 'cover.png', 'editorial-report.json'])   # only inside the leased run
+    try_seal(out, 'photoshop', p['script_sha256'], list(SEALED))   # only inside the leased run
     sidecar = {'kind': 'splice87/derived-asset', 'version': p['content']['version'], 'app': 'photoshop',
                'editable_sources': [cover.relative(out / name, project) for name in ('cover.psd', 'build.jsx', 'package.json')],
                'inputs': [p['input'], cover.relative(out / p['copy'], project)],
@@ -229,8 +232,9 @@ def verify(out, project):
         if (out / name).is_symlink():
             raise ValueError(name + ' must not be a symlink')
     (out / 'cover.png.splice87.json').write_text(json.dumps(sidecar, indent=2) + '\n')
-    (out / 'native-verification.json').write_text(json.dumps({'schema': 1, 'app': 'photoshop', 'status': native_status(out, 'photoshop', p['script_sha256']),
-        'psd_sha256': digest(out / 'cover.psd'), 'script_sha256': p['script_sha256'], 'report': report}, indent=2) + '\n')
+    (out / 'native-verification.json').write_text(json.dumps({'schema': 1, 'app': 'photoshop', 'status': native_status(out, 'photoshop', p['script_sha256'], SEALED),
+        'psd_sha256': digest(out / 'cover.psd'), 'script_sha256': p['script_sha256'], 'report': report,
+        'seal_problem': diagnose(out, 'photoshop', p['script_sha256'], SEALED)}, indent=2) + '\n')
     return sidecar
 
 

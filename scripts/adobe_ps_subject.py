@@ -248,8 +248,11 @@ def alpha_profile(png, width=192):
     return sum(1 for a in alpha if a <= 8) / n, sum(1 for a in alpha if a > 8) / n
 
 
+SEALED = ('subject.psd', 'subject.png', 'subject-report.json')   # files a leased run seals; native-verified needs them
+
+
 def verify(out, project):
-    from adobe_common import native_status, try_seal
+    from adobe_common import diagnose, native_status, try_seal
     out, project = Path(out).resolve(), Path(project).resolve()
     p = load(out, project)
     report = json.loads((out / 'subject-report.json').read_text())
@@ -283,7 +286,7 @@ def verify(out, project):
         if (out / name).is_symlink():
             raise ValueError(name + ' must not be a symlink')
     coverage = (sb[2] - sb[0]) * (sb[3] - sb[1]) / (w * h)
-    try_seal(out, 'photoshop', p['script_sha256'], ['subject.psd', 'subject.png', 'subject-report.json'])   # only inside the leased run
+    try_seal(out, 'photoshop', p['script_sha256'], list(SEALED))   # only inside the leased run
     sidecar = {'kind': 'splice87/derived-asset', 'version': spec['version'], 'app': 'photoshop',
                'editable_sources': [cover.relative(out / n, project) for n in ('subject.psd', 'build.jsx', 'package.json')],
                'inputs': [e['source'] for e in p['inputs'].values()] + [cover.relative(out / e['copy'], project) for e in p['inputs'].values()],
@@ -292,9 +295,10 @@ def verify(out, project):
                                'cutout quality needs a person'}
     (out / 'subject.png.splice87.json').write_text(json.dumps(sidecar, indent=2) + '\n')
     (out / 'native-verification.json').write_text(json.dumps({
-        'schema': 1, 'app': 'photoshop', 'status': native_status(out, 'photoshop', p['script_sha256']), 'recipe': 'subject_isolate', 'mode': spec['mode'],
+        'schema': 1, 'app': 'photoshop', 'status': native_status(out, 'photoshop', p['script_sha256'], SEALED), 'recipe': 'subject_isolate', 'mode': spec['mode'],
         'psd_sha256': digest(out / 'subject.psd'), 'png_sha256': digest(out / 'subject.png'),
-        'script_sha256': p['script_sha256'], 'subject_bbox_fraction': round(coverage, 4), 'report': report}, indent=2) + '\n')
+        'script_sha256': p['script_sha256'], 'subject_bbox_fraction': round(coverage, 4), 'report': report,
+        'seal_problem': diagnose(out, 'photoshop', p['script_sha256'], SEALED)}, indent=2) + '\n')
     return sidecar
 
 
