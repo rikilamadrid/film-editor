@@ -1,0 +1,20 @@
+{
+  "id": "ae-mask-reveal",
+  "section": "motion",
+  "app": "after-effects",
+  "status": "experimental",
+  "title": "Animated mask reveal on a photo or footage",
+  "summary": "**Achieves:** a rectangular, rounded or elliptical mask that opens up, down, left, right or as an iris, feathered, on a cover-fitted photograph or video. **Use when:** a reveal needs a rounded or feathered edge or an iris. **Not when:** a hard-edged wipe is enough: Premiere Crop keyframes over a cover-fit give it natively. **Customise:** direction, shape, roundness, feather, timing, iris origin, video in-point.",
+  "requires": [
+    "After Effects 2027",
+    "macOS Automation permission",
+    "Media under the production root",
+    "ffmpeg / ffprobe"
+  ],
+  "command": "python3 scripts/adobe_ae.py build mask_reveal --project ROOT --out ROOT/graphics/reveal_v01 --content content.json",
+  "evidence": "Offline only: typed request, generated script, media binding, tamper refusal and evidence checks are unit-tested on synthetic fixtures. Not yet run in After Effects; native validation is the root operator's runbook in docs/adobe-validation.md.",
+  "preview": {
+    "kind": "none"
+  },
+  "editable_source": ".aep"
+}

@@ -58,7 +58,8 @@ establish subject cutout quality or performance on personal photographs.
 
 ## Limits and expansion
 
-The cover recipe implements synthetic graphic layout and editable typography. It does not claim masks,
+The cover recipe implements synthetic graphic layout and editable typography. Subject cutouts and smart-object
+layouts are separate experimental recipes (`references/adobe-photoshop-subject.md`). This one does not claim masks,
 subject cutouts, smart objects, photograph compositing, texture treatments, PSD import readback in
 Premiere, or advanced Photoshop workflows. The cutout-looking collage panel is separate rectangular
 raster layers, not a subject segmentation mask. Add those operations as typed recipes with synthetic

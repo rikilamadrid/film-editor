@@ -1,0 +1,20 @@
+{
+  "id": "ae-track-matte",
+  "section": "motion",
+  "app": "after-effects",
+  "status": "experimental",
+  "title": "Footage inside type or a shape (track matte)",
+  "summary": "**Achieves:** footage or a photograph seen only through editable type or a rounded shape, alpha or luma matte, with a slow matte push. **Use when:** a title is made of the film itself. **Not when:** a plain title over picture does the job. **Customise:** word, size, font, matte type, shape rectangle and roundness, push.",
+  "requires": [
+    "After Effects 2027",
+    "macOS Automation permission",
+    "Media under the production root",
+    "ffmpeg / ffprobe"
+  ],
+  "command": "python3 scripts/adobe_ae.py build track_matte --project ROOT --out ROOT/graphics/matte_v01 --content content.json",
+  "evidence": "Offline only: typed request, generated script, media binding, tamper refusal and evidence checks are unit-tested on synthetic fixtures. Not yet run in After Effects; native validation is the root operator's runbook in docs/adobe-validation.md.",
+  "preview": {
+    "kind": "none"
+  },
+  "editable_source": ".aep"
+}

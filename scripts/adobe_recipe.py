@@ -10,6 +10,11 @@ import adobe_ps
 def prepare(app, recipe, style, content, out, project):
     palette = style['palette']
     font = style['type']['display']['font']
+    if app == 'after-effects' and recipe in adobe_ae.composite.COMPOSITE:
+        mapped = {'ink': palette['ink'], 'accent': palette['accent'], 'font': font}
+        if palette.get('ground'):
+            mapped['paper'] = palette['ground']
+        return str(adobe_ae.build(recipe, out, content=content, style=mapped, project=project))
     if app == 'after-effects':
         mapped = {'foreground': palette['ink'], 'accent': palette['accent'], 'font': font}
         return str(adobe_ae.build(recipe, out, content=content, style=mapped, project=project))

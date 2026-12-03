@@ -14,7 +14,7 @@ python3 scripts/adobe_ae.py run --package /tmp/s87-fixture/graphics/type_v01
 Building writes a fixed generated `build.jsx`, validated `request.json`, hash-bearing
 `package.json` and C2 dependency sidecar. It launches nothing and produces no `.aep`.
 Running regenerates the source from the typed request and compares it before using the
-shared application lease/60 GiB guard. It requires an **empty, unsaved AE project** and refuses
+shared application lease/60 GiB guard (`SPLICE87_ADOBE_FLOOR_GIB` can set another floor, at least 30 GiB). It requires an **empty, unsaved AE project** and refuses
 an existing project or any output collision. It never closes or replaces an open project.
 Do not reset an existing project to satisfy this condition without coordinating its owner.
 Automation permission and AE script file-write permission may require manual authorization;
@@ -51,8 +51,9 @@ Use the production's art direction to populate those fields; missing font substi
 reviewed in the native project. This first adapter intentionally does not interpret the entire
 motion-kit style schema. Preserve its editable source and generated request with the output.
 
-These demonstrate native animation building blocks. Automated footage tracking, rotoscoping,
-external asset compositing, geographic projection and MOGRT packaging are not implemented.
+These demonstrate native animation building blocks. Photo and footage compositing (collage, registered
+photo/cutout pairs, mask reveals, track mattes, footage windows) is in `references/adobe-ae-compositing.md`
+(experimental). Automated footage tracking, rotoscoping, geographic projection and MOGRT packaging are not implemented.
 Keep their capability metadata planned. Do not promise Dynamic Link without compatible majors
 and a live round trip. A verified rendered alpha overlay is the initial Premiere interchange.
 For sound, use existing cue/SFX tooling and only add accents where movement has an editorial job.

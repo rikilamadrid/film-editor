@@ -1,0 +1,19 @@
+{
+  "id": "ps-subject-isolate",
+  "section": "editorial",
+  "app": "photoshop",
+  "status": "experimental",
+  "title": "Subject isolation on an editable layer mask",
+  "summary": "**Achieves:** the subject of a photograph on a layer mask (Photoshop Select Subject, or an external Apple Vision mask pasted into the mask so refinement stays non-destructive), with mask feather, saved as PSD plus an RGBA PNG cutout at the photograph's exact size, ready as the cutout of `registered_pair`. **Use when:** a cutout needs hand refinement or a PSD for a designer. **Not when:** the Vision cutout is already clean: use it directly. **Customise:** mode, feather, contract.",
+  "requires": [
+    "Photoshop 2027",
+    "macOS Automation permission",
+    "Project-local PNG/JPEG"
+  ],
+  "command": "python3 scripts/adobe_ps_subject.py build --project ROOT --input ROOT/photos/a.jpg --out ROOT/graphics/subject_v01",
+  "evidence": "Offline only: typed request, generated script, media binding, tamper refusal and evidence checks are unit-tested on synthetic fixtures. Not yet run in Photoshop; native validation is the root operator's runbook in docs/adobe-validation.md.",
+  "preview": {
+    "kind": "none"
+  },
+  "editable_source": ".psd"
+}

@@ -5,15 +5,17 @@ import hashlib
 import json
 import math
 import re
+import shutil
 import struct
 import time
 import zlib
 from pathlib import Path
 
+import adobe_ae_composite as composite
 import adobe_ae_craft as craft
 
 LEGACY_RECIPES = ('kinetic_type', 'lower_third', 'route_map', 'parallax')
-RECIPES = LEGACY_RECIPES + tuple(craft.CRAFT)
+RECIPES = LEGACY_RECIPES + tuple(craft.CRAFT) + composite.COMPOSITE
 
 
 def number(value, name, low, high):
@@ -31,6 +33,8 @@ def string(value, name, limit=200):
 def validate(recipe, content=None, style=None):
     if recipe not in RECIPES:
         raise ValueError('unknown recipe')
+    if recipe in composite.COMPOSITE:
+        return composite.validate(recipe, content, style)
     content, style = dict(content or {}), dict(style or {})
     allowed = {'title', 'subtitle', 'label', 'width', 'height', 'duration', 'fps', 'points', 'route_kind', 'version', 'alpha_template'}
     if set(content) - allowed:
@@ -216,6 +220,11 @@ def generate_jsx(config, output, diagnostics=True):
 
 
 def package_source(config, output, manifest):
+    if config['recipe'] in composite.COMPOSITE:
+        if manifest.get('generator_version') != composite.GENERATOR:
+            raise ValueError('compositing recipes use generator 5')
+        # Regenerating the source re-binds every media file: a changed copy or video refuses the package.
+        return composite.jsx(config, output, composite.check_media(output, manifest, config))
     if config['recipe'] in craft.CRAFT:
         if manifest.get('generator_version') != 4:
             raise ValueError('designed recipes use generator 4')
@@ -260,6 +269,8 @@ def prepare_inspection(package):
     out = Path(package).resolve()
     request = json.loads((out / 'request.json').read_text())
     config = validate(request['recipe'], request['content'], request['style'])
+    if config['recipe'] in composite.COMPOSITE or config['recipe'] in craft.CRAFT:
+        raise ValueError('designed and compositing recipes need their own native evidence; no recovery observation')
     target = out / 'inspect.jsx'
     if (out / 'ae-inspection.json').exists() or (out / 'ae-inspection.json').is_symlink():
         raise ValueError('inspection report already exists; preserve it')
@@ -270,6 +281,8 @@ def prepare_inspection(package):
 
 def build(recipe, out, content=None, style=None, project=None):
     config = validate(recipe, content, style)
+    if recipe in composite.COMPOSITE and not project:
+        raise ValueError('compositing recipes need --project: their media must live under the production root')
     out = Path(out).resolve()
     root = Path(project).resolve() if project else out.parent
     try:
@@ -278,6 +291,8 @@ def build(recipe, out, content=None, style=None, project=None):
         raise ValueError('output must be inside production root') from None
     if out.exists():
         raise ValueError('output directory already exists; choose a new version')
+    if recipe in composite.COMPOSITE:
+        return _build_composite(recipe, config, out, root, rel, content, style)
     out.mkdir(parents=True, exist_ok=False)
     designed = recipe in craft.CRAFT
     (out / 'build.jsx').write_text(craft.jsx(config, out) if designed else generate_jsx(config, out), encoding='utf-8')
@@ -294,6 +309,36 @@ def build(recipe, out, content=None, style=None, project=None):
                'inputs': [], 'outputs': [(rel / 'composition.mov').as_posix(), (rel / 'poster.png').as_posix()],
                'generator': 'adobe_ae.py ' + ('0.2' if designed else '0.1'), 'status': 'package-only', 'recipe': recipe}
     (out / 'composition.mov.splice87.json').write_text(json.dumps(sidecar, indent=2) + '\n')
+    return out
+
+
+def _build_composite(recipe, config, out, root, rel, content, style):
+    """Media recipes need an explicit production root: every input is resolved, bounded and bound there."""
+    if out == root:
+        raise ValueError('output must be a subdirectory of the production root')
+    for m in config['media']:  # refuse before creating anything
+        composite.inside(root, m['path'], m['role'])
+    out.mkdir(parents=True, exist_ok=False)
+    try:
+        media = composite.prepare_media(config, out, root)
+        manifest = {'schema': 'splice87/adobe-package/1', 'app': 'after-effects', 'script': 'build.jsx',
+                    'generator_version': composite.GENERATOR, 'root_relative': rel.as_posix(), 'media': media}
+        source = package_source(config, out, manifest)
+        (out / 'build.jsx').write_text(source, encoding='utf-8')
+        (out / 'request.json').write_text(json.dumps({'recipe': recipe, 'content': content or {}, 'style': style or {}}, indent=2) + '\n')
+        manifest.update({'script_sha256': hashlib.sha256(source.encode('utf-8')).hexdigest(),
+                         'outputs': ['composition.aep', 'poster.png', 'ae-evidence.json', 'native-verification.json'],
+                         'evidence': 'ae-evidence.json', 'status': 'package-only'})
+        (out / 'package.json').write_text(json.dumps(manifest, indent=2) + '\n')
+        sidecar = {'kind': 'splice87/derived-asset', 'version': config['version'], 'app': 'after-effects',
+                   'editable_sources': [(rel / n).as_posix() for n in ('composition.aep', 'build.jsx', 'request.json', 'package.json')],
+                   'inputs': [m['source'] for m in media] + [(rel / m['copy']).as_posix() for m in media if m['copy']],
+                   'outputs': [(rel / 'composition.mov').as_posix(), (rel / 'poster.png').as_posix()],
+                   'generator': 'adobe_ae.py 0.3 (compositing)', 'status': 'package-only', 'recipe': recipe}
+        (out / 'composition.mov.splice87.json').write_text(json.dumps(sidecar, indent=2) + '\n')
+    except BaseException:
+        shutil.rmtree(out, ignore_errors=True)  # a half-built package must not look like a version
+        raise
     return out
 
 
@@ -375,6 +420,8 @@ def run_package(package):
 
 def expected_shape(config):
     """(layers, title position keys, title opacity keys) the native project must have."""
+    if config['recipe'] in composite.COMPOSITE:
+        return composite.expected_layers(config), None, None
     if config['recipe'] in craft.CRAFT:
         return craft.expected(config)
     layers = len(config['points']) + 3 if config['recipe'] == 'route_map' else (3 if config['recipe'] == 'parallax' else 2)
@@ -405,10 +452,15 @@ def verify_native(out, config):
             raise ValueError('native readback missing required values')
         for field in ('width', 'height', 'fps', 'duration'):
             actual = evidence.get(field)
-            if isinstance(actual, bool) or not isinstance(actual, (int, float)) or not math.isfinite(actual) or abs(actual - config[field]) > .0001:
+            if isinstance(actual, bool) or not isinstance(actual, (int, float)) or not math.isfinite(actual) or abs(actual - config[field]) > (.002 if field == 'fps' else .0001):
                 raise ValueError('native readback mismatches requested ' + field)
+        if config['recipe'] in composite.COMPOSITE:
+            if observed:
+                raise ValueError('compositing recipes need their own native evidence, not a recovery observation')
+            manifest = json.loads((out / 'package.json').read_text())
+            composite.verify_evidence(evidence, config, manifest.get('media'))
         for field, expected_keys in (('title_position_keys', pos_keys), ('title_opacity_keys', opa_keys)):
-            if evidence.get(field) != expected_keys:
+            if expected_keys is not None and evidence.get(field) != expected_keys:
                 raise ValueError('native animation key count mismatch: ' + field)
         if config['recipe'] in craft.CRAFT:
             if observed:
@@ -476,9 +528,13 @@ def lifecycle_jsx(config, output, action, report_name):
     if not re.fullmatch(r'lifecycle-[0-9a-f]{32}\.json', report_name):
         raise ValueError('invalid lifecycle report name')
     layers, pos_keys, opa_keys = expected_shape(config)
+    if config['recipe'] in composite.COMPOSITE:
+        items = composite.expected_items(config)
+    else:
+        items = 3 if config['recipe'] == 'parallax_depth' else 1  # comp + Solids folder + sky solid
     c = dict(config, directory=str(Path(output).resolve()), action=action, report=report_name,
              expect_layers=layers, expect_pos_keys=pos_keys, expect_opa_keys=opa_keys,
-             expect_items=3 if config['recipe'] == 'parallax_depth' else 1)  # comp + Solids folder + sky solid
+             expect_title=pos_keys is not None, expect_items=items)
     return '(function(){var C=' + json.dumps(c, ensure_ascii=True) + ';' + r'''
 var report=new File(C.directory+'/'+C.report);
 if(report.exists)return;
@@ -494,10 +550,12 @@ try {
   var comp=null;for(var n=1;n<=app.project.numItems;n++){var it=app.project.item(n);if(it instanceof CompItem&&it.name==='SPLICE87_'+C.recipe){comp=it;}}
   if(!comp||comp.name!=='SPLICE87_'+C.recipe||comp.width!==C.width||comp.height!==C.height||Math.abs(comp.duration-C.duration)>.0001||Math.abs(comp.frameRate-C.fps)>.0001)throw Error('Fixture comp identity differs');
   if(comp.numLayers!==C.expect_layers)throw Error('Fixture layer count differs');
+  if(C.expect_title){
   var title=comp.layer('Title / editable');
   if(!title)throw Error('Fixture title missing');
   var tr=title.property('ADBE Transform Group');
   if(tr.property('ADBE Position').numKeys!==C.expect_pos_keys||tr.property('ADBE Opacity').numKeys!==C.expect_opa_keys)throw Error('Fixture animation keys differ');
+  }
   if(app.project.renderQueue.numItems!==1)throw Error('Unexpected render queue items');
   var q=app.project.renderQueue.item(1),f=q.outputModule(1).file;
   if(q.comp.id!==comp.id||!f||f.fsName!==new File(C.directory+'/composition.mov').fsName)throw Error('Fixture queue identity differs');

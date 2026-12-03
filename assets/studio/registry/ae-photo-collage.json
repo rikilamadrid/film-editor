@@ -1,0 +1,20 @@
+{
+  "id": "ae-photo-collage",
+  "section": "motion",
+  "app": "after-effects",
+  "status": "experimental",
+  "title": "Photo collage on a beat grid",
+  "summary": "**Achieves:** N photographs (PNG/JPEG) as editable layers, each landing on its beat with its own position, scale and rotation keys, optionally on a plain paper ground; `layout: strip` makes a contact strip. **Use when:** a run of prints should arrive in rhythm with the music and stay editable in AE. **Not when:** Premiere-native box items with position/scale keys (or print_card.swift cards) give the same result: then stay in Premiere. **Customise:** beat, entry length, per-photo placement and entry (rise, drop, slide, settle, fade), paper colour.",
+  "requires": [
+    "After Effects 2027",
+    "macOS Automation permission",
+    "Media under the production root",
+    "ffmpeg / ffprobe"
+  ],
+  "command": "python3 scripts/adobe_ae.py build photo_collage --project ROOT --out ROOT/graphics/collage_v01 --content content.json",
+  "evidence": "Offline only: typed request, generated script, media binding, tamper refusal and evidence checks are unit-tested on synthetic fixtures. Not yet run in After Effects; native validation is the root operator's runbook in docs/adobe-validation.md.",
+  "preview": {
+    "kind": "none"
+  },
+  "editable_source": ".aep"
+}

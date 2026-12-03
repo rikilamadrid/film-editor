@@ -27,6 +27,7 @@ class FrameQaHelperTests(unittest.TestCase):
 
     def test_refuses_recipes_without_a_check(self):
         self.assertEqual(set(qa.CHECKS), set(qa.adobe_ae.craft.CRAFT))
+        self.assertEqual(set(qa.COMPOSITE_CHECKS), set(qa.adobe_ae.composite.COMPOSITE))
 
 
 if __name__ == '__main__':

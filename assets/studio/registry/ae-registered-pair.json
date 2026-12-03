@@ -1,0 +1,20 @@
+{
+  "id": "ae-registered-pair",
+  "section": "motion",
+  "app": "after-effects",
+  "status": "experimental",
+  "title": "Registered photo and cutout: lift, parallax, type between",
+  "summary": "**Achieves:** a photograph and its alpha cutout registered pixel for pixel, scaling apart about a pinned pivot (a face) for 2.5D parallax; an optional word sits between the photograph and the cutout. **Use when:** a still needs depth or a title that the subject stands in front of. **Not when:** the cut is a straight Premiere push with identical keys on two tracks (equal result, no AE). **Customise:** pivot, start/end scales (2-5 % differential is the house range), word, size, colour and timing.",
+  "requires": [
+    "After Effects 2027",
+    "macOS Automation permission",
+    "Media under the production root",
+    "ffmpeg / ffprobe"
+  ],
+  "command": "python3 scripts/adobe_ae.py build registered_pair --project ROOT --out ROOT/graphics/pair_v01 --content content.json",
+  "evidence": "Offline only: typed request, generated script, media binding, tamper refusal and evidence checks are unit-tested on synthetic fixtures. Not yet run in After Effects; native validation is the root operator's runbook in docs/adobe-validation.md.",
+  "preview": {
+    "kind": "none"
+  },
+  "editable_source": ".aep"
+}
