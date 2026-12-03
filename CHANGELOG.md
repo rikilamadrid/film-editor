@@ -8,6 +8,10 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+### Added
+
+- `scripts/reference_gate.py`: a conformance gate that re-measures an export's fingerprint against a reference's (cut rate, shot-length distribution, pacing curve, black, cuts on the beat, loudness and quiet moments, on-screen text), or with `--self-check` against the pacing blueprint it was cut to. Each metric has a configurable tolerance, PASS/NEAR/MISS/N/A and a hint; the report keeps measured, to interpret and not available apart and makes no quality claim. Routing in `SKILL.md`, section 4b of `references/creative-reference.md`, a Studio registry entry and `tests/test_reference_gate.py` (synthetic fingerprints and ffmpeg colour-bar clips with known cuts). With `--intent` (JSON or Markdown: what is taken from the reference, what is deliberately different) a declared deviation is DECLARED-DIVERGENCE and an undeclared MISS is flagged for a decision. A derivation guard reports TOO-CLOSE when the export reproduces the reference's cut timing after normalising for length. The report adds the reference's grammar (principles interpreted from the measurements) and review questions the numbers cannot answer. The idea of turning a reference into numbers and gating the render on them comes from the MIT-licensed unclejobs-ai/motion-video-skill; no code was taken.
+
 ### Security
 - Studio registry previews run sandboxed (#25): `preview.generate_argv` (argv list) runs only repository scripts
   (`scripts/…`) and known tools (ffmpeg, ffprobe, python3, swift); a legacy `preview.generate` shell string is
