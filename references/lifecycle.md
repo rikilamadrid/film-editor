@@ -1,7 +1,7 @@
 # Production lifecycle
 
 Every production moves through one permanent lifecycle. The production root (for example the folder that holds
-every production, listed in the storage policy's `production_roots`) holds **working productions only**; the Film
+every production, listed in the storage policy's `production_roots` or as an active root in `storage-roots.json`, `references/storage.md`) holds **working productions only**; the Film
 Vault holds the **authoritative archival copies**. `scripts/lifecycle.py` records the state and refuses a step whose
 conditions are not met.
 

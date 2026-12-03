@@ -1,0 +1,528 @@
+#!/usr/bin/env python3
+"""SPLICE 87 production storage roots: where productions live, and whether each place is usable right now.
+
+Standard library only. Read-only except `perf`, which writes and removes a bounded hidden test folder inside the root
+it is asked to measure (never run implicitly). See references/storage.md, "Production storage roots".
+
+  production_roots.py list    [--json]                   every configured root: mounted? UUID? free space? writable?
+  production_roots.py resolve NAME [--json]              where production NAME lives (refuses ambiguous duplicates)
+  production_roots.py default [--json]                   the first available active root with enough free space
+  production_roots.py watch   PATH [--json]              is the root holding PATH still usable (long jobs, between steps)
+  production_roots.py perf    ROOT [--size-mib N] [--small-files N] [--json]   bounded write/read + small-file test
+
+Configuration: FILM_EDITOR_HOME/storage-roots.json (or the file named by SPLICE87_STORAGE_ROOTS); an example with
+placeholder paths is assets/templates/storage-roots.example.json. Roots in priority order, each:
+  name          a short label
+  path          absolute folder whose sub-folders are productions
+  kind          internal | external
+  volume_uuid   optional; the volume must carry this UUID (diskutil / findmnt), so a swapped drive is refused
+  min_free_gib  optional floor (default 0); below it the root is not chosen by `default` and long jobs are warned
+  role          active-productions | archive
+Without the file, the storage policy's `production_roots` are the roots (kind measured, role active-productions),
+so existing setups behave exactly as before. Every active-productions root is also a storage-policy production root
+(storage.load_policy merges them), so lifecycle, cleanup, relocation and preflight accept productions under any of
+them.
+
+A root on an external drive that is not mounted is never replaced by a folder of the same name on the internal disk:
+the root is `unavailable`, startup refuses Premiere work in it, and `watch` fails so a render or export stops
+between steps. A volume name with a twin mounted ("/Volumes/X" and "/Volumes/X 1", which macOS creates when a stale
+folder sits on the mount path) is ambiguous: resolve refuses it unless the configured UUID settles it.
+
+Exit codes: 0 ok, 2 refused or unavailable, 1 usage or configuration error.
+"""
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import time
+import unicodedata
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from splice_home import data_home  # noqa: E402
+
+GIB = 1024 ** 3
+MIB = 1024 ** 2
+KINDS = ("internal", "external")
+ROLES = ("active-productions", "archive")
+CONFIG_FILE = "storage-roots.json"
+PERF_FILE = "storage-roots-perf.json"
+PERF_MAX_MIB = 4096
+PERF_PREFIX = ".splice87-perf-"
+
+
+class RootsError(ValueError):
+    """The roots configuration is invalid (a usage error, exit 1)."""
+
+
+class Unavailable(Exception):
+    """A root, or a production in it, cannot be used now (exit 2)."""
+
+
+# ---------------------------------------------------------------- configuration
+
+def config_path():
+    env = os.environ.get("SPLICE87_STORAGE_ROOTS")
+    return Path(env).expanduser() if env else data_home() / CONFIG_FILE
+
+
+def validate(doc):
+    """A list of problems with a roots document (empty when valid)."""
+    errs = []
+    roots = doc.get("roots") if isinstance(doc, dict) else None
+    if not isinstance(roots, list):
+        return ["`roots` must be a list"]
+    names = set()
+    for i, r in enumerate(roots):
+        where = f"roots[{i}]"
+        if not isinstance(r, dict):
+            errs.append(f"{where} must be an object")
+            continue
+        path = r.get("path")
+        if not isinstance(path, str) or not os.path.isabs(os.path.expanduser(path)):
+            errs.append(f"{where}.path must be an absolute path")
+        if r.get("kind") not in KINDS:
+            errs.append(f"{where}.kind must be one of {', '.join(KINDS)}")
+        if r.get("role", "active-productions") not in ROLES:
+            errs.append(f"{where}.role must be one of {', '.join(ROLES)}")
+        mf = r.get("min_free_gib", 0)
+        if not isinstance(mf, (int, float)) or isinstance(mf, bool) or mf < 0:
+            errs.append(f"{where}.min_free_gib must be a number >= 0")
+        if r.get("volume_uuid") is not None and not isinstance(r.get("volume_uuid"), str):
+            errs.append(f"{where}.volume_uuid must be a string")
+        if r.get("volume_uuid") and r.get("kind") == "internal":
+            pass                                      # allowed: pins the internal volume too
+        name = r.get("name") or (Path(path).name if isinstance(path, str) else None)
+        if name in names:
+            errs.append(f"{where}.name {name!r} is used twice")
+        names.add(name)
+    return errs
+
+
+def normalise(r, source):
+    path = os.path.abspath(os.path.expanduser(r["path"]))
+    return {"name": r.get("name") or Path(path).name, "path": path, "kind": r["kind"],
+            "volume_uuid": (r.get("volume_uuid") or "").lower() or None,
+            "min_free_gib": float(r.get("min_free_gib", 0)), "role": r.get("role", "active-productions"),
+            "source": source}
+
+
+def configured(path=None):
+    """The roots of the configuration file, in priority order ([] when there is no file). Invalid: RootsError."""
+    f = Path(path) if path else config_path()
+    if not f.is_file():
+        return []
+    try:
+        doc = json.loads(f.read_text())
+    except (OSError, ValueError) as e:
+        raise RootsError(f"storage roots {f} is not readable JSON: {e}")
+    errs = validate(doc)
+    if errs:
+        raise RootsError(f"storage roots {f}: " + "; ".join(errs))
+    return [normalise(r, str(f)) for r in doc["roots"]]
+
+
+def active_paths(path=None):
+    """The configured active-productions root paths (what storage.load_policy adds to production_roots)."""
+    return [r["path"] for r in configured(path) if r["role"] == "active-productions"]
+
+
+def roots(pol=None, path=None, probe=None):
+    """Configured roots, else the storage policy's production_roots (kind measured, role active-productions)."""
+    rs = configured(path)
+    if rs:
+        return rs
+    if pol is None:
+        import storage as S
+        pol = S.load_policy()
+    probe = probe or Probe()
+    out = []
+    for p in pol.get("production_roots") or []:
+        ap = os.path.abspath(os.path.expanduser(p))
+        out.append({"name": Path(ap).name, "path": ap, "kind": "internal" if probe.is_internal(ap) else "external",
+                    "volume_uuid": None, "min_free_gib": 0.0, "role": "active-productions", "source": "storage-policy"})
+    return out
+
+
+# ---------------------------------------------------------------- the machine (injectable for tests)
+
+class Probe:
+    """What the operating system says. Tests replace it; nothing here writes."""
+
+    def identity(self, path):
+        """{'mount_point', 'volume_uuid'} of the volume holding an existing path (vault.py's check)."""
+        import vault as V
+        return V.volume_identity(path)
+
+    def is_internal(self, path):
+        p = Path(path)
+        while not p.exists() and p != p.parent:
+            p = p.parent
+        try:
+            return os.stat(p).st_dev == os.stat(Path.home()).st_dev
+        except OSError:
+            return False
+
+    def free_gib(self, path):
+        st = os.statvfs(path)
+        return st.f_bavail * st.f_frsize / GIB
+
+    def writable(self, path):
+        return os.access(path, os.W_OK | os.X_OK)
+
+    def mount_point(self, path):
+        p = Path(os.path.abspath(path))
+        while not os.path.ismount(p) and p != p.parent:
+            p = p.parent
+        return p
+
+    def volumes(self):
+        try:
+            return sorted(os.listdir("/Volumes"))
+        except OSError:
+            return []
+
+
+def volume_name(path):
+    """('X', '/Volumes/X') for a path under /Volumes, else (None, None)."""
+    parts = Path(os.path.abspath(path)).parts
+    if len(parts) >= 3 and parts[1] == "Volumes":
+        return parts[2], f"/Volumes/{parts[2]}"
+    return None, None
+
+
+def twins(path, probe):
+    """Other mounted volumes that differ from this path's volume only by a ' N' suffix (Finder/diskarbitration
+    duplicates such as '/Volumes/X 1')."""
+    name, _ = volume_name(path)
+    if not name:
+        return []
+    base = re.sub(r" \d+$", "", name)
+    return [f"/Volumes/{v}" for v in probe.volumes() if v != name and re.fullmatch(re.escape(base) + r"( \d+)?", v)]
+
+
+# ---------------------------------------------------------------- availability
+
+def check(root, probe=None):
+    """Availability of one root: exists, mounted (external), UUID, writable, free space against its floor."""
+    probe = probe or Probe()
+    p = root["path"]
+    st = dict(root, exists=os.path.isdir(p), mounted=None, uuid_ok=None, writable=None, free_gib=None,
+              floor_ok=None, available=False, problems=[], warnings=[], mount_point=None, ambiguous=[])
+    if root["kind"] == "external":
+        name, mp = volume_name(p)
+        st["mount_point"] = mp
+        if mp and not os.path.ismount(mp):
+            st["mounted"] = False
+            st["problems"].append(f"the external volume {mp} is not mounted (drive disconnected?)"
+                                  + (" — a folder of that name exists on the internal disk; never use it" if os.path.isdir(mp) else ""))
+        elif st["exists"] and probe.is_internal(p):
+            st["mounted"] = False
+            st["problems"].append(f"{p} is on the internal volume although the root is external: the drive is not "
+                                  "mounted and this is a stray folder; never write there")
+        else:
+            st["mounted"] = st["exists"] or bool(mp and os.path.ismount(mp))
+        st["ambiguous"] = twins(p, probe)
+        if st["ambiguous"]:
+            msg = f"another volume with the same name is mounted ({', '.join(st['ambiguous'])})"
+            (st["warnings"] if root.get("volume_uuid") else st["problems"]).append(
+                msg + ("; the configured UUID decides which is the root" if root.get("volume_uuid")
+                       else "; ambiguous without a volume_uuid: eject the duplicate or record the UUID"))
+    if not st["exists"]:
+        if root["kind"] == "external" and st["mounted"]:
+            st["problems"].append(f"{p} does not exist on the mounted volume (never created by this tool)")
+        elif not st["problems"]:
+            st["problems"].append(f"{p} does not exist" + (" (the drive is not mounted?)" if root["kind"] == "external" else ""))
+        return st
+    if root.get("volume_uuid") and not st["problems"]:
+        try:
+            ident = probe.identity(p)
+            st["uuid_ok"] = (ident.get("volume_uuid") or "").lower() == root["volume_uuid"]
+            if not st["uuid_ok"]:
+                st["problems"].append(f"volume UUID {ident.get('volume_uuid')} is not the configured "
+                                      f"{root['volume_uuid']} (another drive with the same name?)")
+        except Exception as e:                      # noqa: BLE001 - no identity, no access
+            st["uuid_ok"] = False
+            st["problems"].append(f"cannot establish the volume UUID ({e}); refusing")
+    st["writable"] = probe.writable(p)
+    if not st["writable"]:
+        st["problems"].append(f"{p} is not writable")
+    try:
+        st["free_gib"] = round(probe.free_gib(p), 1)
+        st["floor_ok"] = st["free_gib"] >= root["min_free_gib"]
+        if not st["floor_ok"]:
+            st["warnings"].append(f"{st['free_gib']:.1f} GiB free, below the floor of {root['min_free_gib']:g} GiB")
+    except OSError as e:
+        st["problems"].append(f"free space unreadable: {e}")
+    st["available"] = not st["problems"]
+    return st
+
+
+def check_all(rs=None, probe=None):
+    probe = probe or Probe()
+    return [check(r, probe) for r in (rs if rs is not None else roots(probe=probe))]
+
+
+def _key(p):
+    return unicodedata.normalize("NFC", os.path.abspath(os.path.expanduser(str(p)))).casefold()
+
+
+def root_of(path, rs=None):
+    """The configured root holding a path (the longest matching root path; as given and resolved), or None."""
+    rs = rs if rs is not None else roots()
+    cands = {_key(path)}
+    try:
+        cands.add(_key(Path(path).expanduser().resolve()))
+    except (OSError, RuntimeError):
+        pass
+    best = None
+    for r in rs:
+        rk = _key(r["path"])
+        if any(c == rk or c.startswith(rk.rstrip("/") + "/") for c in cands):
+            if best is None or len(r["path"]) > len(best["path"]):
+                best = r
+    return best
+
+
+def resolve(name, rs=None, probe=None):
+    """Where production NAME lives: {'path', 'root'}. Refuses (Unavailable) when it is found in more than one
+    place, when its root is ambiguous, or when it is not found while a root that could hold it is unavailable."""
+    probe = probe or Probe()
+    sts = check_all(rs, probe)
+    want = unicodedata.normalize("NFC", name).casefold()
+    found, offline = [], []
+    for st in sts:
+        if not st["available"]:
+            offline.append(st)
+            continue
+        for d in sorted(os.listdir(st["path"])):
+            if d.startswith("."):
+                continue
+            base = re.sub(r" \d+$", "", unicodedata.normalize("NFC", d)).casefold()
+            if (unicodedata.normalize("NFC", d).casefold() == want or base == want) and os.path.isdir(os.path.join(st["path"], d)):
+                found.append({"path": os.path.join(st["path"], d), "root": st["name"],
+                              "exact": unicodedata.normalize("NFC", d).casefold() == want})
+    if len(found) > 1:
+        raise Unavailable(f"{name!r} is ambiguous: " + ", ".join(f["path"] for f in found)
+                          + " — duplicates (a copy, or a 'NAME 1' folder) must be resolved by the director first")
+    if not found:
+        why = ("; unavailable roots that might hold it: " + ", ".join(f"{o['name']} ({o['problems'][0]})" for o in offline)
+               if offline else "")
+        raise Unavailable(f"{name!r} was not found in any available production root{why}")
+    hit = found[0]
+    if not hit["exact"]:
+        raise Unavailable(f"only {hit['path']} matches {name!r} (a numbered duplicate); refusing to guess")
+    return {"path": hit["path"], "root": hit["root"]}
+
+
+def default(rs=None, probe=None):
+    """The first available active-productions root with free space at or above its floor; Unavailable if none."""
+    sts = check_all(rs, probe)
+    for st in sts:
+        if st["role"] == "active-productions" and st["available"] and st["floor_ok"]:
+            return st
+    reasons = "; ".join(f"{s['name']}: {(s['problems'] or s['warnings'] or ['archive role'])[0]}" for s in sts)
+    raise Unavailable("no active production root is available with enough free space" + (f" ({reasons})" if reasons else ""))
+
+
+def watch(path, rs=None, probe=None):
+    """For long jobs between steps (and startup): is the root holding PATH still usable? {'ok', 'root', 'problems',
+    'warnings'}; ok with root None when PATH is under no configured root (nothing to watch beyond the path itself)."""
+    probe = probe or Probe()
+    rs = rs if rs is not None else roots(probe=probe)
+    r = root_of(path, rs)
+    if r is None:
+        exists = os.path.exists(os.path.expanduser(str(path)))
+        return {"ok": exists, "root": None, "problems": [] if exists else [f"{path} does not exist"], "warnings": []}
+    st = check(r, probe)
+    problems = list(st["problems"])
+    if st["available"] and not os.path.exists(os.path.expanduser(str(path))):
+        problems.append(f"{path} does not exist")
+    return {"ok": not problems, "root": st, "problems": problems, "warnings": st["warnings"]}
+
+
+def guard(path, probe=None):
+    """Problems that stop Premiere work on a production at PATH because its configured root is unusable (a drive
+    disconnected, swapped or ambiguous). [] when fine or when PATH is under no configured root."""
+    try:
+        rs = configured()
+    except RootsError as e:
+        return [str(e)]
+    if not rs:
+        return []
+    w = watch(path, rs, probe)
+    return [] if w["root"] is None else w["problems"]
+
+
+# ---------------------------------------------------------------- performance (explicit only)
+
+def perf_cache():
+    return data_home() / PERF_FILE
+
+
+def perf(target, size_mib=256, small_files=200, probe=None):
+    """Bounded sequential write/read and small-file test in a hidden temporary folder inside the root, removed
+    afterwards (also on failure). Results are cached in FILM_EDITOR_HOME/storage-roots-perf.json."""
+    probe = probe or Probe()
+    size_mib = int(size_mib)
+    if not 1 <= size_mib <= PERF_MAX_MIB:
+        raise RootsError(f"--size-mib must be 1..{PERF_MAX_MIB}")
+    if not 0 <= int(small_files) <= 5000:
+        raise RootsError("--small-files must be 0..5000")
+    rs = roots(probe=probe)
+    r = next((x for x in rs if x["name"] == target), None) or root_of(target, rs) or \
+        {"name": Path(target).name, "path": os.path.abspath(target), "kind": "internal" if probe.is_internal(target) else "external",
+         "volume_uuid": None, "min_free_gib": 0.0, "role": "active-productions", "source": "argument"}
+    st = check(r, probe)
+    if not st["available"]:
+        raise Unavailable(f"{r['path']}: " + "; ".join(st["problems"]))
+    need = size_mib / 1024 * 1.1 + 0.1
+    if st["free_gib"] - need < max(r["min_free_gib"], 1.0):
+        raise Unavailable(f"{r['path']}: {st['free_gib']:.1f} GiB free; a {size_mib} MiB test would go below the floor")
+    work = Path(tempfile.mkdtemp(prefix=PERF_PREFIX, dir=r["path"]))
+    res = {"root": r["name"], "path": r["path"], "size_mib": size_mib, "small_files": int(small_files),
+           "at": dt.datetime.now(dt.timezone.utc).isoformat()}
+    try:
+        f = work / "seq.bin"
+        block = os.urandom(MIB)
+        t0 = time.perf_counter()
+        with open(f, "wb") as out:
+            for _ in range(size_mib):
+                out.write(block)
+            out.flush()
+            os.fsync(out.fileno())
+        res["write_mib_s"] = round(size_mib / max(time.perf_counter() - t0, 1e-6), 1)
+        t0 = time.perf_counter()
+        with open(f, "rb") as inp:
+            try:
+                import fcntl
+                fcntl.fcntl(inp.fileno(), getattr(fcntl, "F_NOCACHE", 48), 1)   # macOS: read past the page cache
+            except (ImportError, OSError, AttributeError):
+                res["read_cached"] = True                                       # elsewhere the cache may serve it
+            while inp.read(8 * MIB):
+                pass
+        res["read_mib_s"] = round(size_mib / max(time.perf_counter() - t0, 1e-6), 1)
+        f.unlink()
+        if small_files:
+            small = work / "small"
+            small.mkdir()
+            payload = os.urandom(4096)
+            t0 = time.perf_counter()
+            for i in range(int(small_files)):
+                with open(small / f"{i:05d}.bin", "wb") as out:
+                    out.write(payload)
+                    out.flush()
+                    os.fsync(out.fileno())
+            res["small_files_per_s"] = round(int(small_files) / max(time.perf_counter() - t0, 1e-6), 1)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    res["cleaned"] = not work.exists()
+    try:
+        cache = json.loads(perf_cache().read_text()) if perf_cache().is_file() else {}
+    except (OSError, ValueError):
+        cache = {}
+    cache[r["path"]] = res
+    try:
+        perf_cache().parent.mkdir(parents=True, exist_ok=True)
+        perf_cache().write_text(json.dumps(cache, indent=1))
+    except OSError:
+        pass
+    return res
+
+
+def cached_perf(path):
+    try:
+        return json.loads(perf_cache().read_text()).get(os.path.abspath(path))
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+# ---------------------------------------------------------------- CLI
+
+def _row(st):
+    state = "available" if st["available"] else "UNAVAILABLE"
+    free = f"{st['free_gib']:.1f} GiB free" if st.get("free_gib") is not None else "free unknown"
+    floor = f" (floor {st['min_free_gib']:g})" if st["min_free_gib"] else ""
+    uuid = "" if not st.get("volume_uuid") else (" · UUID ok" if st.get("uuid_ok") else " · UUID not verified")
+    pf = cached_perf(st["path"])
+    perf_s = f" · perf {pf['write_mib_s']:.0f}/{pf['read_mib_s']:.0f} MiB/s w/r ({pf['at'][:10]})" if pf else ""
+    return f"{st['name']:<18} {st['role']:<19} {st['kind']:<8} {state:<11} {free}{floor}{uuid}{perf_s} — {st['path']}"
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("list")
+    s.add_argument("--json", action="store_true")
+    s = sub.add_parser("resolve")
+    s.add_argument("name")
+    s.add_argument("--json", action="store_true")
+    s = sub.add_parser("default")
+    s.add_argument("--json", action="store_true")
+    s = sub.add_parser("watch")
+    s.add_argument("path")
+    s.add_argument("--json", action="store_true")
+    s = sub.add_parser("perf")
+    s.add_argument("root", help="a root name or path")
+    s.add_argument("--size-mib", type=int, default=256)
+    s.add_argument("--small-files", type=int, default=200)
+    s.add_argument("--json", action="store_true")
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd == "list":
+            sts = check_all()
+            if a.json:
+                print(json.dumps(sts, indent=1))
+            else:
+                if not sts:
+                    print("no production roots configured (storage-roots.json) or in the storage policy")
+                for st in sts:
+                    print(_row(st))
+                    for p in st["problems"]:
+                        print(f"  PROBLEM: {p}")
+                    for w in st["warnings"]:
+                        print(f"  WARN: {w}")
+            return 0 if all(s["available"] for s in sts) else 2
+        if a.cmd == "resolve":
+            r = resolve(a.name)
+            print(json.dumps(r) if a.json else r["path"])
+            return 0
+        if a.cmd == "default":
+            st = default()
+            print(json.dumps(st, indent=1) if a.json else st["path"])
+            return 0
+        if a.cmd == "watch":
+            w = watch(a.path)
+            if a.json:
+                print(json.dumps(w, indent=1))
+            else:
+                for p in w["problems"]:
+                    print(f"STOP: {p}")
+                for x in w["warnings"]:
+                    print(f"WARN: {x}")
+                print("watch       : " + ("ok" if w["ok"] else "STOP — the production's storage is not usable; "
+                                          "pause the job, reconnect the drive, then resume"))
+            return 0 if w["ok"] else 2
+        if a.cmd == "perf":
+            r = perf(a.root, a.size_mib, a.small_files)
+            print(json.dumps(r, indent=1) if a.json else
+                  f"{r['path']}: write {r['write_mib_s']} MiB/s, read {r['read_mib_s']} MiB/s"
+                  + (" (may be cached)" if r.get("read_cached") else "")
+                  + (f", {r['small_files_per_s']} small files/s" if "small_files_per_s" in r else "")
+                  + f"; test folder removed: {r['cleaned']}")
+            return 0
+    except RootsError as e:
+        print(f"production_roots: {e}", file=sys.stderr)
+        return 1
+    except Unavailable as e:
+        print(f"REFUSED: {e}")
+        return 2
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
