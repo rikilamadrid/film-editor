@@ -239,3 +239,46 @@ def tearDownModule():
 if __name__ == "__main__":
     ENV.apply()
     unittest.main(verbosity=1)
+
+
+class RunProcessHandling(unittest.TestCase):
+    """Review regressions: the whole process tree stops, signals still clean up, exit codes stay distinguishable."""
+
+    def run_scratch(self, root, *args, signal_after=None):
+        import subprocess as sp, signal as sg, time as tm
+        cmd = [sys.executable, str(Path(__file__).resolve().parents[1] / 'scripts' / 'scratch.py'), 'run', '--root', str(root),
+               '--poll', '0.2'] + list(args)
+        env = dict(os.environ, SPLICE87_STORAGE_POLICY='', FILM_EDITOR_STORAGE_POLICY='')
+        p = sp.Popen(cmd, env=env, stdout=sp.PIPE, stderr=sp.PIPE, text=True)
+        if signal_after:
+            tm.sleep(signal_after)
+            p.send_signal(sg.SIGTERM)
+        out, err = p.communicate(timeout=60)
+        return p.returncode, err
+
+    def test_budget_overflow_stops_grandchildren(self):
+        import tempfile, subprocess as sp, time as tm
+        with tempfile.TemporaryDirectory() as d:
+            marker = 'sleep 313'
+            rc, _ = self.run_scratch(d, '--name', 't', '--budget-gib', '0.0001', '--storage-override', '--',
+                                     'sh', '-c', 'sleep 313 & head -c 400000 /dev/zero > "$SPLICE87_JOB_DIR/f"; sleep 20')
+            self.assertEqual(rc, 3)
+            tm.sleep(0.5)
+            alive = sp.run(['pgrep', '-f', marker], capture_output=True, text=True).stdout.strip()
+            self.assertEqual(alive, '', 'a grandchild outlived the budget stop')
+            self.assertEqual(list(Path(d).iterdir()), [])
+
+    def test_sigterm_removes_the_folder_and_stops_the_command(self):
+        import tempfile, subprocess as sp
+        with tempfile.TemporaryDirectory() as d:
+            rc, err = self.run_scratch(d, '--name', 't', '--storage-override', '--', 'sh', '-c',
+                                       'echo x > "$SPLICE87_JOB_DIR/f"; sleep 314', signal_after=1.5)
+            self.assertEqual(rc, 128 + 15)
+            self.assertEqual(list(Path(d).iterdir()), [])
+            self.assertEqual(sp.run(['pgrep', '-f', 'sleep 314'], capture_output=True, text=True).stdout.strip(), '')
+
+    def test_child_exit_code_passes_through_and_signal_death_is_128_plus_n(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(self.run_scratch(d, '--name', 't', '--storage-override', '--', 'sh', '-c', 'exit 7')[0], 7)
+            self.assertEqual(self.run_scratch(d, '--name', 't', '--storage-override', '--', 'sh', '-c', 'kill -9 $$')[0], 128 + 9)

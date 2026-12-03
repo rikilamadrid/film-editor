@@ -42,7 +42,7 @@ import storage  # noqa: E402
 
 GIB = 1024 ** 3
 DEFAULT_BUDGET_GIB = 2.0
-HARNESS_SCRATCH_GLOB = "/private/tmp/claude-*/**/scratchpad"
+HARNESS_SCRATCH_GLOB = "/private/tmp/claude-*/*/scratchpad"      # the one depth the harness uses; never recursive
 MARKER = ".splice87-job.json"
 
 
@@ -98,7 +98,7 @@ class JobDir:
     def __init__(self, name, budget_gib=DEFAULT_BUDGET_GIB, root=None, keep=False, override=False, quiet=False):
         if budget_gib is None or budget_gib <= 0:
             raise ValueError("budget_gib must be positive")
-        self.name = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-") or "job"
+        self.name = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.") or "job"
         self.budget_bytes = int(budget_gib * GIB)
         self.root = Path(root) if root else scratch_root()
         self.keep, self.override, self.quiet = keep, override, quiet
@@ -253,31 +253,63 @@ def cmd_report(a):
     return 0
 
 
+class _Terminated(BaseException):
+    """SIGTERM or SIGHUP to scratch.py itself: unwind through the cleanup instead of dying with the folder in place."""
+
+
+def _stop_group(proc):
+    """Stop the command and everything it started (ffmpeg under a wrapper script, background jobs)."""
+    try:
+        pgid = os.getpgid(proc.pid)
+    except OSError:
+        return
+    for sig, wait in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
+        try:
+            os.killpg(pgid, sig)
+        except OSError:
+            return
+        try:
+            proc.wait(timeout=wait)
+            break
+        except subprocess.TimeoutExpired:
+            continue
+    try:
+        os.killpg(pgid, signal.SIGKILL)       # stragglers that outlived the leader
+    except OSError:
+        pass
+
+
 def cmd_run(a):
     cmd = a.command[1:] if a.command[:1] == ["--"] else a.command
     if not cmd:
         print("scratch.py run: give a command after --", file=sys.stderr)
         return 1
+
+    def on_signal(signum, _frame):
+        raise _Terminated(signum)
+
+    old = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
         with job_dir(a.name, a.budget_gib, a.root, a.keep, a.storage_override) as d:
             env = dict(os.environ, SPLICE87_JOB_DIR=str(d.path))
-            proc = subprocess.Popen(cmd, env=env)
+            proc = subprocess.Popen(cmd, env=env, start_new_session=True)
             try:
                 while True:
                     try:
                         rc = proc.wait(timeout=a.poll)
                         d.check()        # the last write counts too
-                        return rc
+                        # the command's own status passes through; a signal death follows the shell's 128+n
+                        return 128 - rc if rc < 0 else rc
                     except subprocess.TimeoutExpired:
                         d.check()
-            except BudgetExceeded:
+            except BaseException:
                 if proc.poll() is None:
-                    proc.send_signal(signal.SIGTERM)
+                    _stop_group(proc)
+                else:                      # the leader is gone: stop anything it left running
                     try:
-                        proc.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait()
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
                 raise
     except BudgetExceeded as e:
         print(str(e), file=sys.stderr)
@@ -285,6 +317,14 @@ def cmd_run(a):
     except storage.StorageRefused as e:
         print(str(e), file=sys.stderr)
         return 2
+    except _Terminated as t:
+        print("scratch: stopped by signal %s; the job folder was removed" % t.args[0], file=sys.stderr)
+        return 128 + int(t.args[0])
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        for sig, h in old.items():
+            signal.signal(sig, h)
 
 
 def main(argv=None):

@@ -24,6 +24,7 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ### Added
 
+- `scratch.py run` hardening (review fixes): the whole process group is stopped on a budget overflow, SIGTERM/SIGHUP clean the job folder, signal deaths exit 128+n. Known limits: the budget is polled (about one second of writes can overshoot), sparse and unlinked files are not counted, and a mix measurement of silence or under 0.4 s reports the meter floor (-70 LUFS), not a measurement.
 - Migration safety (review fixes): `copy` refuses a migration already rewritten or verified unless `--recopy`; copy and rewrite refuse a destination holding a lease and never clear one; the destination root is re-checked (device and mount) before every file and nothing is recreated if a drive vanishes; sources holding `*.pre-migrate` files are blocked; `verify --quick` records `verified-quick`. The environment override of the Adobe floor was dropped in favour of workload-sized requirements.
 - Shared space reservations and a graphics-version retention plan (`scripts/resource_ledger.py`); `scratch.job_dir` reserves its budget there. One system per storage concern: see `docs/storage.md`.
 - Storage planning (`scripts/storage_plan.py`, `docs/storage.md`): workload-sized free-space requirement for declared Adobe jobs, per-category storage report, reversible hold and restore for superseded exports, configurable volumes, content-addressed render reuse. Jobs that declare no workload keep the 60 GiB floor.
