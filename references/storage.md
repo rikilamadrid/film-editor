@@ -122,7 +122,8 @@ and merged over the defaults:
   "relocate": {"min_mb": 20, "recent_minutes": 15, "select": ["exports/", "editing/experiments/", "..."], "never": ["..."]},
   "paths": {"media_cache": "/Volumes/Vault/Cache", "scratch": "/Volumes/Vault/Scratch", "staging": "/Volumes/Vault/Staging"},
   "intermediate_max_age_days": 14,
-  "hygiene_age_days": 1
+  "hygiene_age_days": 1,
+  "job_scratch_root": "/Volumes/Vault/Jobs"
 }
 ```
 
@@ -140,7 +141,8 @@ Disk-intensive jobs call the gate before writing anything: exports (`native_fini
 (`remaster.py preview|build|mezzanine`), imports (`native_build.py` with packages or stills, `yt_acquire.py import`),
 downloads (`yt_acquire.py fetch`) and archive extraction (`takeout_import.py import`, `takeout_batch.py import
 --project`). A graphics-package generator, or any other script, calls
-`storage.py gate --job package|render|export|import|extract|download --target <where it writes> [--need-gb N]`.
+`storage.py gate --job package|render|export|import|extract|download|scratch --target <where it writes> [--need-gb N]`
+(`scratch` is what `scratch.py` job folders run, with their budget as the need).
 On the internal volume the job is refused at `refuse_at` tiers, or when `--need-gb` would leave less than critical;
 on an external volume, when it would leave less than `external_min_free_gb`. The refusal says how to recover. Every
 entry point accepts `--storage-override`, used only when the director explicitly says to run anyway; the run then
@@ -194,6 +196,24 @@ only while the vault is mounted.
 - `storage.py archive-dirs --dest <vault folder> DIR ... --yes`: archives agent scratch folders worth keeping to the
   vault, copying every file with a per-file SHA-256 check and removing the local folder only when all verified; it
   refuses a folder with an open file or a write in the last 12 hours.
+
+## Job scratch (intermediates)
+
+Intermediates (simulation renders, test stems, frame dumps, filter scripts) go into a budgeted job folder that is
+removed when the job ends, never loose into a session scratchpad. A mix simulation once left 230 full-length 48 kHz
+32-bit float stems (14 GB) in a scratchpad and blocked renders; measuring needs no stored stems at all
+(`audio_qa.py mix`, `sound-mixing.md` §8).
+
+- Python: `with scratch.job_dir("sim", budget_gib=2) as d:` runs the storage gate (job `scratch`, needing the
+  budget) before creating the folder, `d.check()` between steps raises `BudgetExceeded` past the budget (pass the
+  bytes about to be written to check before writing), and the folder is removed on exit, also on an exception,
+  unless `keep=True`. `d.peak_bytes` is the largest size it reached; the exit prints it.
+- Shell: `scratch.py run --name sim --budget-gib 2 -- COMMAND ...` gives the command `$SPLICE87_JOB_DIR`, polls its
+  size every second, stops the command past the budget (exit 3) and removes the folder afterwards (`--keep` keeps it).
+- `scratch.py report [--json]`: the largest job folders (marking orphans whose process is gone) and the largest
+  harness scratch folders (`/private/tmp/claude-*/**/scratchpad`). Report only: another session's scratch is never
+  touched; stale folders go through `storage.py hygiene`. `session.py status` prints the one-line summary.
+- Root: `$SPLICE87_SCRATCH_ROOT`, else the policy's `job_scratch_root`, else `$TMPDIR/splice87-jobs`.
 
 ## When to check
 

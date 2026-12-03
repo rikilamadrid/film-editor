@@ -6,7 +6,7 @@ it runs only when called, as part of normal SPLICE 87 steps (session start, befo
 imports and renders, after export + QA, at handoff). See references/storage.md.
 
   storage.py preflight --project ROOT [--production ROOT ...] [--minutes M] [--json]   mandatory at production start
-  storage.py gate     --job export|render|package|import|extract|download --target PATH [--need-gb N] [--override]
+  storage.py gate     --job export|render|package|import|extract|download|scratch --target PATH [--need-gb N] [--override]
   storage.py watch    --project ROOT [--need-gb N]   between steps of a long job: the production's root still usable
   storage.py inventory --project ROOT [--project ROOT ...] [--min-mb N] [--json]
   storage.py duplicates --project ROOT [--project ROOT ...] [--vault] [--min-mb N] [--json]
@@ -77,8 +77,9 @@ DEFAULT_POLICY = {
     "paths": {"media_cache": None, "scratch": None, "staging": None},   # where policy wants them (prefixes)
     "intermediate_max_age_days": 14,
     "hygiene_age_days": 1,
+    "job_scratch_root": None,                         # scratch.py job folders; None: $TMPDIR/splice87-jobs
 }
-DISK_JOBS = {"export", "render", "package", "import", "extract", "download"}
+DISK_JOBS = {"export", "render", "package", "import", "extract", "download", "scratch"}   # scratch: scratch.py job dirs
 IN_USE_SECONDS = 3600
 QA_CACHE_BUDGET_GB = 0.2  # keep at most ~200 MB of frames/sheets per project
 SUPERSEDED_KEEP = 2       # keep at most this many superseded exports per film (newest)

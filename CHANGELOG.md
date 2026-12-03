@@ -9,6 +9,20 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 ## Unreleased
 
 ### Added
+- Resource management. `scripts/scratch.py`: budgeted job scratch folders (`with job_dir("sim", budget_gib=2)`,
+  or `scratch.py run -- CMD`) that pass the storage gate (new job `scratch`) before creating, refuse writes past the
+  budget, are removed on exit (also on errors) and report their peak size; `scratch.py report` lists the largest
+  job folders and harness scratch folders (report only), and `session.py status` prints its summary line. Policy
+  key `job_scratch_root` (or `SPLICE87_SCRATCH_ROOT`; default `$TMPDIR/splice87-jobs`).
+- `audio_qa.py mix` / `audio_qa.measure_mix`: integrated LUFS, LRA and true peak of a mix of several sources with
+  per-source gain, offset, trim and limiter, in one streaming ffmpeg pass that writes no stems; `--keep-stems`
+  opts in to 16-bit FLAC. A production simulation had left 14 GB of float WAV stems in a scratchpad.
+- Orchestration rule: worker intermediates go in a `scratch.py` job folder, deleted before reporting, with the
+  peak size in the report.
+
+## 1.16.0 — 2026-12-03
+
+### Added
 
 - Storage planning (`scripts/storage_plan.py`, `docs/storage.md`): workload-sized free-space requirement for declared Adobe jobs, per-category storage report, reversible hold and restore for superseded exports, configurable volumes, content-addressed render reuse. Jobs that declare no workload keep the 60 GiB floor.
 - `scripts/reference_gate.py`: a conformance gate that re-measures an export's fingerprint against a reference's (cut rate, shot-length distribution, pacing curve, black, cuts on the beat, loudness and quiet moments, on-screen text), or with `--self-check` against the pacing blueprint it was cut to. Each metric has a configurable tolerance, PASS/NEAR/MISS/N/A and a hint; the report keeps measured, to interpret and not available apart and makes no quality claim. Routing in `SKILL.md`, section 4b of `references/creative-reference.md`, a Studio registry entry and `tests/test_reference_gate.py` (synthetic fingerprints and ffmpeg colour-bar clips with known cuts). With `--intent` (JSON or Markdown: what is taken from the reference, what is deliberately different) a declared deviation is DECLARED-DIVERGENCE and an undeclared MISS is flagged for a decision. A derivation guard reports TOO-CLOSE when the export reproduces the reference's cut timing after normalising for length. The report adds the reference's grammar (principles interpreted from the measurements) and review questions the numbers cannot answer. The idea of turning a reference into numbers and gating the render on them comes from the MIT-licensed unclejobs-ai/motion-video-skill; no code was taken.

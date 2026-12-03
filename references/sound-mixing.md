@@ -110,6 +110,14 @@ Before a film is called finished (see `workflow.md`, stage 10 and 12; the full c
 
 1. `audio_qa.py` on the reference mix (with `--stems` when stems exist) and on the export. Correct technical findings automatically at the source. Fix each judgement finding, or mark it `designed` with its reason.
 2. A matched-loudness A/B against the previous version.
+
+**Simulating a mix never renders stems.** To try gains, offsets, trims or limiter settings, measure the mix in one
+streaming pass: `audio_qa.py mix --source DIA.wav --gain -2 --source MUS.wav --gain -9 --offset 1.5 --limit -6
+--master-limit -2`, or `--spec variants.json` for many variants (`{"variants": [{"name", "sources": [{"path",
+"gain_db", "offset_s", "start_s", "duration_s", "limit_db", "label", "mono_dup"}], "master": {"gain_db",
+"limit_db"}}]}`). It reports integrated LUFS, LRA and true peak and writes nothing (`audio_qa.measure_mix` from
+Python). Mono sources take ffmpeg's −3 dB upmix unless `mono_dup`. Only `--keep-stems DIR` writes files, as 16-bit
+FLAC stems and mix, in a `scratch.py` job folder unless they are deliverables (`storage.md`, "Job scratch").
 3. An independent audio reviewer (sound-design §1), who challenges creative decisions as well as compliance and states that it cannot listen.
 4. The director listens. Until they have, the mix is "measured, not heard".
 

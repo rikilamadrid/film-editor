@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""SPLICE 87 job scratch: budgeted, self-deleting temp folders for intermediates. Standard library only.
+
+Any job that writes intermediates (a mix simulation, test renders, frame dumps, filter scripts) writes them into
+a job folder that has a size budget and is removed when the job ends, also when it fails:
+
+    from scratch import job_dir
+    with job_dir("sim", budget_gib=2) as d:     # storage gate first; refuses at a refused tier
+        work(d / "variant-01.flac")
+        d.check()                               # between steps: raises BudgetExceeded past the budget
+    # d.path is gone here (keep=True keeps it); d.peak_bytes is the largest size it reached
+
+  scratch.py run --name sim [--budget-gib 2] [--keep] -- COMMAND ...   the same for a shell command: the folder is
+                 in $SPLICE87_JOB_DIR, its size is polled every second, the command is stopped past the budget
+                 (exit 3), and the folder is removed afterwards; prints the peak size
+  scratch.py report [--top 10] [--json]   the largest job folders under the scratch root and the largest harness
+                 scratch folders (/private/tmp/claude-*/**/scratchpad). Report only: it never deletes anything,
+                 least of all another session's scratch (`storage.py hygiene` handles stale folders)
+  scratch.py root                          print the scratch root
+
+Scratch root: $SPLICE87_SCRATCH_ROOT, else the storage policy's `job_scratch_root`, else $TMPDIR/splice87-jobs.
+Exit codes: 0 ok, 2 refused by the storage gate, 3 budget exceeded, 1 usage or internal error. See
+references/storage.md ("Job scratch") and references/orchestration.md.
+"""
+import argparse
+import contextlib
+import datetime as dt
+import glob
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import storage  # noqa: E402
+
+GIB = 1024 ** 3
+DEFAULT_BUDGET_GIB = 2.0
+HARNESS_SCRATCH_GLOB = "/private/tmp/claude-*/**/scratchpad"
+MARKER = ".splice87-job.json"
+
+
+class BudgetExceeded(Exception):
+    pass
+
+
+def scratch_root(policy=None):
+    env = os.environ.get("SPLICE87_SCRATCH_ROOT")
+    if env:
+        return Path(env).expanduser()
+    if policy is None:
+        try:
+            policy = storage.load_policy()
+        except SystemExit:
+            policy = {}
+    configured = (policy or {}).get("job_scratch_root")
+    if configured:
+        return Path(configured).expanduser()
+    return Path(tempfile.gettempdir()) / "splice87-jobs"
+
+
+def tree_bytes(path):
+    """Apparent bytes of every regular file under `path` (symlinks are not followed or counted)."""
+    total = 0
+    stack = [str(path)]
+    while stack:
+        try:
+            it = os.scandir(stack.pop())
+        except OSError:
+            continue
+        with it:
+            for e in it:
+                try:
+                    if e.is_symlink():
+                        continue
+                    if e.is_dir():
+                        stack.append(e.path)
+                    elif e.is_file():
+                        total += e.stat().st_size
+                except OSError:
+                    pass
+    return total
+
+
+def gib(n):
+    return n / GIB
+
+
+class JobDir:
+    """A budgeted temp folder. Use through job_dir(); `d / "name"` and os.fspath(d) give paths inside it."""
+
+    def __init__(self, name, budget_gib=DEFAULT_BUDGET_GIB, root=None, keep=False, override=False, quiet=False):
+        if budget_gib is None or budget_gib <= 0:
+            raise ValueError("budget_gib must be positive")
+        self.name = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-") or "job"
+        self.budget_bytes = int(budget_gib * GIB)
+        self.root = Path(root) if root else scratch_root()
+        self.keep, self.override, self.quiet = keep, override, quiet
+        self.path = None
+        self.peak_bytes = 0
+        self.gate = None
+
+    def __fspath__(self):
+        return str(self.path)
+
+    def __truediv__(self, other):
+        return self.path / other
+
+    def __str__(self):
+        return str(self.path)
+
+    def size(self):
+        n = tree_bytes(self.path) if self.path and self.path.exists() else 0
+        self.peak_bytes = max(self.peak_bytes, n)
+        return n
+
+    def check(self, next_bytes=0):
+        """Between steps: the folder's size (plus `next_bytes` about to be written) must stay within the budget."""
+        n = self.size()
+        if n + next_bytes > self.budget_bytes:
+            raise BudgetExceeded(f"scratch: job {self.name} would hold {gib(n + next_bytes):.2f} GiB, over its "
+                                 f"{gib(self.budget_bytes):.2f} GiB budget ({self.path}). Stream instead of storing "
+                                 "intermediates, or ask for a larger budget.")
+        return n
+
+    def open(self):
+        # the storage gate first: refused at a refused tier, or when the budget would leave the volume below critical
+        self.gate = storage.gate(self.root, "scratch", need_gb=gib(self.budget_bytes), override=self.override,
+                                 quiet=self.quiet)
+        self.root.mkdir(parents=True, exist_ok=True)
+        stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        self.path = Path(tempfile.mkdtemp(prefix=f"{self.name}-{stamp}-", dir=self.root))
+        (self.path / MARKER).write_text(json.dumps({
+            "name": self.name, "pid": os.getpid(), "created": dt.datetime.now().astimezone().isoformat(),
+            "budget_gib": round(gib(self.budget_bytes), 3), "keep": self.keep}))
+        return self
+
+    def close(self):
+        if self.path is None:
+            return
+        self.size()
+        kept = self.keep and self.path.exists()
+        if not kept:
+            shutil.rmtree(self.path, ignore_errors=True)
+        if not self.quiet:
+            print(f"scratch: job {self.name} peak {gib(self.peak_bytes):.3f} GiB of {gib(self.budget_bytes):.2f} GiB; "
+                  + (f"kept at {self.path}" if kept else "removed"), file=sys.stderr)
+
+
+@contextlib.contextmanager
+def job_dir(name, budget_gib=DEFAULT_BUDGET_GIB, root=None, keep=False, override=False, quiet=False):
+    """with job_dir("sim", budget_gib=2) as d: ... — gated, budgeted, removed on exit (also on exceptions)."""
+    job = JobDir(name, budget_gib, root, keep, override, quiet).open()
+    try:
+        yield job
+    finally:
+        job.close()
+
+
+# ------------------------------------------------------------------ report
+def pid_alive(pid):
+    try:
+        os.kill(int(pid), 0)
+    except (OSError, ValueError, TypeError):
+        return False
+    return True
+
+
+def job_dirs(root=None):
+    root = Path(root) if root else scratch_root()
+    out = []
+    if not root.is_dir():
+        return out
+    for p in sorted(root.iterdir()):
+        if not p.is_dir() or p.is_symlink():
+            continue
+        try:
+            meta = json.loads((p / MARKER).read_text())
+        except (OSError, ValueError):
+            meta = {}
+        out.append({"path": str(p), "bytes": tree_bytes(p), "name": meta.get("name"), "keep": meta.get("keep"),
+                    "orphan": bool(meta.get("pid")) and not meta.get("keep") and not pid_alive(meta.get("pid"))})
+    return sorted(out, key=lambda r: -r["bytes"])
+
+
+def harness_scratch(pattern=HARNESS_SCRATCH_GLOB):
+    """Harness scratch folders and their sizes, largest first. Read only."""
+    out = []
+    for d in sorted(set(glob.glob(pattern, recursive=True))):
+        p = Path(d)
+        if p.is_dir() and not p.is_symlink():
+            out.append({"path": str(p), "bytes": tree_bytes(p)})
+    return sorted(out, key=lambda r: -r["bytes"])
+
+
+def report(root=None, pattern=HARNESS_SCRATCH_GLOB):
+    jobs, harness = job_dirs(root), harness_scratch(pattern)
+    return {"root": str(Path(root) if root else scratch_root()), "jobs": jobs, "harness": harness,
+            "jobs_bytes": sum(j["bytes"] for j in jobs), "harness_bytes": sum(h["bytes"] for h in harness)}
+
+
+def summary_line(root=None, pattern=HARNESS_SCRATCH_GLOB):
+    """One informational line for session status: the largest harness scratch folder and the totals."""
+    r = report(root, pattern)
+    if r["harness"]:
+        top = r["harness"][0]
+        head = (f"largest harness scratch {gib(top['bytes']):.2f} GiB ({top['path']}); "
+                f"{gib(r['harness_bytes']):.2f} GiB in {len(r['harness'])} folders")
+    else:
+        head = "no harness scratch folders"
+    orphans = sum(1 for j in r["jobs"] if j["orphan"])
+    return (f"{head}; job dirs {gib(r['jobs_bytes']):.2f} GiB in {len(r['jobs'])}"
+            + (f" ({orphans} orphaned: `scratch.py report`)" if orphans else ""))
+
+
+def cmd_report(a):
+    r = report(a.root, a.glob)
+    if a.json:
+        print(json.dumps(r, indent=2))
+        return 0
+    print(f"job scratch root: {r['root']} — {gib(r['jobs_bytes']):.2f} GiB in {len(r['jobs'])} job folders")
+    for j in r["jobs"][:a.top]:
+        tag = " [orphaned: its process is gone]" if j["orphan"] else " [kept]" if j["keep"] else ""
+        print(f"  {gib(j['bytes']):8.3f} GiB  {j['path']}{tag}")
+    print(f"harness scratch ({a.glob}): {gib(r['harness_bytes']):.2f} GiB in {len(r['harness'])} folders")
+    for h in r["harness"][:a.top]:
+        print(f"  {gib(h['bytes']):8.3f} GiB  {h['path']}")
+    print("report only: nothing was removed. Your own finished job folders: delete them; another session's scratch "
+          "is its own (stale ones: `storage.py hygiene`).")
+    return 0
+
+
+def cmd_run(a):
+    cmd = a.command[1:] if a.command[:1] == ["--"] else a.command
+    if not cmd:
+        print("scratch.py run: give a command after --", file=sys.stderr)
+        return 1
+    try:
+        with job_dir(a.name, a.budget_gib, a.root, a.keep, a.storage_override) as d:
+            env = dict(os.environ, SPLICE87_JOB_DIR=str(d.path))
+            proc = subprocess.Popen(cmd, env=env)
+            try:
+                while True:
+                    try:
+                        rc = proc.wait(timeout=a.poll)
+                        d.check()        # the last write counts too
+                        return rc
+                    except subprocess.TimeoutExpired:
+                        d.check()
+            except BudgetExceeded:
+                if proc.poll() is None:
+                    proc.send_signal(signal.SIGTERM)
+                    try:
+                        proc.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+                raise
+    except BudgetExceeded as e:
+        print(str(e), file=sys.stderr)
+        return 3
+    except storage.StorageRefused as e:
+        print(str(e), file=sys.stderr)
+        return 2
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("report", help="largest job folders and harness scratch folders (read only)")
+    s.add_argument("--root"); s.add_argument("--top", type=int, default=10); s.add_argument("--json", action="store_true")
+    s.add_argument("--glob", default=HARNESS_SCRATCH_GLOB)
+    s = sub.add_parser("run", help="run a command with a budgeted job folder in $SPLICE87_JOB_DIR")
+    s.add_argument("--name", required=True); s.add_argument("--budget-gib", type=float, default=DEFAULT_BUDGET_GIB)
+    s.add_argument("--root"); s.add_argument("--keep", action="store_true"); s.add_argument("--poll", type=float, default=1.0)
+    storage.add_override(s)
+    s.add_argument("command", nargs=argparse.REMAINDER)
+    sub.add_parser("root", help="print the scratch root")
+    a = p.parse_args(argv)
+    if a.cmd == "root":
+        print(scratch_root())
+        return 0
+    return {"report": cmd_report, "run": cmd_run}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
