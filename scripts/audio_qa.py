@@ -37,6 +37,13 @@ Audio-aware editing additions (2026-11-27, references/audio-aware-editing.md):
 
   audio_qa.py FILE --start 61 --end 66 [--context 8] [--stems DIR] [--out DIR]
   audio_qa.py feedback FILE --start 61 --end 66 --note "their words" [--context 8] [--log PATH]
+
+Streamed mix measurement (2026-12-03, references/sound-mixing.md): a loudness / true-peak simulation of a mix never
+renders stems. One ffmpeg pass (volume, alimiter, adelay per source -> amix -> master gain/limiter ->
+ebur128=peak=true -> null) measures it and writes nothing; --keep-stems DIR opts in to 16-bit FLAC.
+
+  audio_qa.py mix --source DIA.wav --gain -2 --source MUS.wav --gain -9 --offset 1.5 --limit -6 [--master-limit -2]
+  audio_qa.py mix --spec variants.json [--json] [--keep-stems DIR]
 """
 import argparse, datetime, json, math, os, re, shutil, statistics, subprocess, sys, tempfile
 from pathlib import Path
@@ -616,7 +623,7 @@ def passage_relation(m, start, end, ctx):
 
 def stems_masking(stem_dir, ss=None, t=None, step=0.5):
     """Voice-band (300-3400 Hz) energy of DIA/LOC stems against the sum of the other stems, per 0.5 s."""
-    stems = sorted(Path(stem_dir).glob("*.wav"))
+    stems = sorted([*Path(stem_dir).glob("*.wav"), *Path(stem_dir).glob("*.flac")])
     fg = [p for p in stems if re.search(r"DIA|LOC", p.stem.upper())]
     bg = [p for p in stems if p not in fg]
     if not fg or not bg:
@@ -711,6 +718,179 @@ def feedback(argv):
     print(f"  {len(rec['flags_in_passage'])} flags in the passage. Write the interpretation into the record's "
           "'interpretation' field or sonic-profile.md only once a pattern repeats (references/audio-aware-editing.md).")
     return rec
+
+
+# ---------------------------------------------------------------- streamed mix measurement
+def db_to_lin(db):
+    """A limiter ceiling in dBFS as alimiter's linear limit (its range is 0.0625..1, about -24..0 dBFS)."""
+    return min(1.0, max(0.0625, 10 ** (float(db) / 20)))
+
+
+def mix_filtergraph(sources, master=None, keep=False):
+    """One filtergraph: per source aresample/stereo, volume, optional sample-peak limiter, adelay; amix with no
+    normalisation (placing every source at 0 dB sums them as a console would); master gain and limiter; ebur128
+    with true peak. With keep, each processed source and the mix are split off for 16-bit FLAC outputs.
+    Returns (graph, [output labels to keep])."""
+    master = master or {}
+    parts, mixin, kept = [], [], []
+    for i, s in enumerate(sources):
+        # a mono source is upmixed with ffmpeg's -3 dB centre law; mono_dup puts it at full level in both channels
+        upmix = "pan=stereo|c0=c0|c1=c0" if s.get("mono_dup") else "aformat=channel_layouts=stereo"
+        chain = [f"aresample={SR}", upmix, "aformat=sample_fmts=fltp:channel_layouts=stereo",
+                 f"volume={float(s.get('gain_db', 0.0)):.3f}dB"]
+        if s.get("limit_db") is not None:
+            chain.append(f"alimiter=limit={db_to_lin(s['limit_db']):.5f}:level=disabled")
+        off = float(s.get("offset_s", 0.0))
+        if off < 0:
+            raise ValueError(f"source {i}: offset_s must be >= 0 (trim the source with start_s instead)")
+        if off > 0:
+            chain.append(f"adelay=delays={round(off * 1000)}:all=1")
+        if keep:
+            parts.append(f"[{i}:a:0]{','.join(chain)},asplit=2[s{i}][k{i}]")
+            kept.append(f"k{i}")
+        else:
+            parts.append(f"[{i}:a:0]{','.join(chain)}[s{i}]")
+        mixin.append(f"[s{i}]")
+    n = len(sources)
+    mix = f"amix=inputs={n}:normalize=0:duration=longest:dropout_transition=0" if n > 1 else "anull"
+    tail = [mix]
+    if master.get("gain_db"):
+        tail.append(f"volume={float(master['gain_db']):.3f}dB")
+    if master.get("limit_db") is not None:
+        tail.append(f"alimiter=limit={db_to_lin(master['limit_db']):.5f}:level=disabled")
+    if keep:
+        parts.append(f"{''.join(mixin)}{','.join(tail)},asplit=2[m][kmix]")
+        kept.append("kmix")
+        parts.append("[m]ebur128=peak=true[out]")
+    else:
+        parts.append(f"{''.join(mixin)}{','.join(tail)},ebur128=peak=true[out]")
+    return ";".join(parts), kept
+
+
+def parse_ebur128_summary(err):
+    summary = err[err.rfind("Summary:"):]
+    try:
+        i = re.search(r"I:\s+(-?[\d.]+|-inf) LUFS", summary).group(1)
+        lra = re.search(r"LRA:\s+(-?[\d.]+) LU", summary).group(1)
+        tp = re.search(r"Peak:\s+(-?[\d.]+|-inf) dBFS", summary).group(1)
+    except AttributeError:
+        return None
+    return {"I": num(i), "LRA": num(lra), "TP": num(tp)}
+
+
+def measure_mix(sources, master=None, duration=None, keep_stems=None):
+    """Integrated loudness (LUFS), loudness range (LU) and true peak (dBTP) of a MIX of several sources, in one
+    streaming ffmpeg pass that writes nothing (... amix ... ebur128=peak=true -f null -). No stems, no intermediate
+    WAVs.
+
+    sources: [{"path", "gain_db": 0, "offset_s": 0 (position on the mix timeline), "start_s": 0 (trim into the
+    source), "duration_s": None, "limit_db": None (per-source sample-peak limiter ceiling, dBFS), "label",
+    "mono_dup": False (a mono source at full level in both channels instead of ffmpeg's -3 dB upmix)}].
+    master: {"gain_db": 0, "limit_db": None}. duration: cut the mix at this many seconds.
+    keep_stems: a folder; then the same pass also writes each processed source and the mix as 16-bit FLAC
+    (stem-NN-<label>.flac, mix.flac): opt-in, for listening or audio_qa.py --stems."""
+    if not sources:
+        raise ValueError("measure_mix needs at least one source")
+    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-nostats"]
+    for i, s in enumerate(sources):
+        if not Path(s["path"]).is_file():
+            raise FileNotFoundError(f"source {i}: no such file: {s['path']}")
+        if s.get("start_s"):
+            cmd += ["-ss", f"{float(s['start_s']):.3f}"]
+        if s.get("duration_s"):
+            cmd += ["-t", f"{float(s['duration_s']):.3f}"]
+        cmd += ["-i", str(s["path"])]
+    graph, kept = mix_filtergraph(sources, master, keep=bool(keep_stems))
+    cmd += ["-filter_complex", graph]
+    limit = ["-t", f"{float(duration):.3f}"] if duration else []
+    stems = []
+    if keep_stems:
+        out = Path(keep_stems)
+        out.mkdir(parents=True, exist_ok=True)
+        for lab in kept:
+            if lab == "kmix":
+                path = out / "mix.flac"
+            else:
+                i = int(lab[1:])
+                name = re.sub(r"[^A-Za-z0-9._-]+", "-", str(sources[i].get("label") or Path(sources[i]["path"]).stem))
+                path = out / f"stem-{i + 1:02d}-{name}.flac"
+            cmd += ["-map", f"[{lab}]", *limit, "-c:a", "flac", "-sample_fmt", "s16", "-y", str(path)]
+            stems.append(str(path))
+    cmd += ["-map", "[out]", *limit, "-f", "null", "-"]
+    rc, _, err = sh(cmd)
+    res = parse_ebur128_summary(err)
+    if rc != 0 or res is None:
+        raise RuntimeError(f"mix measurement failed (ffmpeg exit {rc}): {err.strip()[-400:]}")
+    res.update(sources=len(sources), stems=stems)
+    return res
+
+
+class _SourceArg(argparse.Action):
+    """--source PATH starts a source; --gain/--offset/--start/--dur/--limit/--label after it set that source's."""
+    KEY = {"--gain": "gain_db", "--offset": "offset_s", "--start": "start_s", "--dur": "duration_s",
+           "--limit": "limit_db", "--label": "label"}
+
+    def __call__(self, parser, ns, value, option):
+        srcs = getattr(ns, "sources", None) or []
+        if option == "--source":
+            srcs.append({"path": value})
+        elif not srcs:
+            parser.error(f"{option} must follow a --source")
+        else:
+            try:
+                srcs[-1][self.KEY[option]] = value if option == "--label" else float(value)
+            except ValueError:
+                parser.error(f"{option} needs a number, not {value!r}")
+        ns.sources = srcs
+
+
+def mix_cli(argv):
+    ap = argparse.ArgumentParser(prog="audio_qa.py mix", description="Measure integrated LUFS, LRA and true peak of a "
+                                 "mix of several sources in one streaming pass, without writing stems or intermediates.")
+    for opt in ("--source", "--gain", "--offset", "--start", "--dur", "--limit", "--label"):
+        ap.add_argument(opt, action=_SourceArg, dest="sources", metavar="PATH" if opt == "--source" else "V")
+    ap.add_argument("--spec", help='JSON: {"sources": [...], "master": {...}} or {"variants": [{"name", "sources", '
+                    '"master"}, ...]}; source keys path, gain_db, offset_s, start_s, duration_s, limit_db, label, mono_dup')
+    ap.add_argument("--master-gain", type=float)
+    ap.add_argument("--master-limit", type=float, help="master limiter ceiling, dBFS")
+    ap.add_argument("--duration", type=float)
+    ap.add_argument("--keep-stems", metavar="DIR", help="also write 16-bit FLAC stems and the mix (opt-in; one "
+                    "subfolder per variant). Put DIR in a scratch.py job folder unless the stems are deliverables")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args(argv)
+    master = {k: v for k, v in (("gain_db", a.master_gain), ("limit_db", a.master_limit)) if v is not None}
+    if a.spec:
+        spec = json.loads(Path(a.spec).read_text())
+        base = Path(a.spec).resolve().parent
+        variants = spec.get("variants") or [{"name": spec.get("name", "mix"), "sources": spec.get("sources"),
+                                             "master": spec.get("master")}]
+        for v in variants:
+            for s in v.get("sources") or []:
+                s["path"] = str(base / Path(s["path"]).expanduser())
+    elif getattr(a, "sources", None):
+        variants = [{"name": "mix", "sources": a.sources}]
+    else:
+        ap.error("give --source PATH ... or --spec FILE")
+    if a.keep_stems:
+        import storage
+        storage.gate_or_exit(a.keep_stems, "render")
+    results = []
+    for k, v in enumerate(variants):
+        name = str(v.get("name") or f"variant-{k + 1}")
+        keep = None
+        if a.keep_stems:
+            keep = Path(a.keep_stems) / re.sub(r"[^A-Za-z0-9._-]+", "-", name) if len(variants) > 1 else Path(a.keep_stems)
+        try:
+            r = measure_mix(v["sources"], dict(v.get("master") or {}, **master), a.duration, keep)
+        except (ValueError, FileNotFoundError, RuntimeError) as e:
+            sys.exit(f"{name}: {e}")
+        results.append(dict(r, name=name))
+        if not a.json:
+            print(f"{name}: I {r['I']} LUFS, LRA {r['LRA']} LU, TP {r['TP']} dBTP ({r['sources']} sources; "
+                  + (f"{len(r['stems'])} FLAC files in {keep})" if r["stems"] else "nothing written)"))
+    if a.json:
+        print(json.dumps(results, indent=2))
+    return results
 
 
 # ---------------------------------------------------------------- compare
@@ -948,9 +1128,11 @@ def main():
     ap.add_argument("--end", type=float, help="passage end (s)")
     ap.add_argument("--context", type=float, default=8.0, help="seconds of context each side of --start/--end (default 8; "
                     "local short-term checks need 9 s before a moment, momentary 4.4 s)")
-    ap.add_argument("--stems", metavar="DIR", help="stem-*.wav folder: voice-band masking of DIA/LOC by the others")
+    ap.add_argument("--stems", metavar="DIR", help="stem-*.wav/.flac folder: voice-band masking of DIA/LOC by the others")
     if len(sys.argv) > 1 and sys.argv[1] == "feedback":
         feedback(sys.argv[2:]); sys.exit(0)
+    if len(sys.argv) > 1 and sys.argv[1] == "mix":
+        mix_cli(sys.argv[2:]); sys.exit(0)
     a = ap.parse_args()
     if a.self_test:
         sys.exit(0 if self_test() else 1)

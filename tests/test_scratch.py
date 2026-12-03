@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""Budgeted job scratch folders (scripts/scratch.py) and the streamed mix measurement (audio_qa.measure_mix).
+Synthetic files and signals only; nothing outside temporary folders.
+
+    python3 tests/test_scratch.py
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+SKILL = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SKILL / "scripts"))
+sys.path.insert(0, str(SKILL / "tests"))
+from fe_testkit import ModuleEnv  # noqa: E402
+
+TMP = Path(tempfile.mkdtemp(prefix="s87-scratch-test-"))
+HOME = TMP / "home"
+HOME.mkdir()
+ROOT = TMP / "jobs"
+ENV = ModuleEnv(FILM_EDITOR_HOME=HOME, FILM_EDITOR_STORAGE_POLICY=None, SPLICE87_SCRATCH_ROOT=ROOT)
+ENV.install(globals())
+import scratch as SC  # noqa: E402
+import storage as S  # noqa: E402
+import audio_qa as Q  # noqa: E402
+
+MB = 1024 * 1024
+
+
+def healthy(path):
+    return {"total_gb": 460.0, "free_gb": 200.0, "used_gb": 260.0, "device": 1}
+
+
+def tight(path):
+    return {"total_gb": 460.0, "free_gb": 30.0, "used_gb": 430.0, "device": 1}
+
+
+def write(path, n):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_bytes(b"\0" * n)
+
+
+class JobDirs(unittest.TestCase):
+    def setUp(self):
+        p = mock.patch.object(S, "disk", healthy)
+        p.start()
+        self.addCleanup(p.stop)
+        shutil.rmtree(ROOT, ignore_errors=True)
+
+    def test_root_from_env_policy_and_default(self):
+        self.assertEqual(SC.scratch_root(), ROOT)
+        with mock.patch.dict(os.environ, {"SPLICE87_SCRATCH_ROOT": ""}):
+            self.assertEqual(SC.scratch_root({"job_scratch_root": str(TMP / "pol")}), TMP / "pol")
+            self.assertEqual(SC.scratch_root({}), Path(tempfile.gettempdir()) / "splice87-jobs")
+            (HOME / "storage-policy.json").write_text(json.dumps({"job_scratch_root": str(TMP / "cfg")}))
+            try:
+                self.assertEqual(SC.scratch_root(), TMP / "cfg")
+            finally:
+                (HOME / "storage-policy.json").unlink()
+
+    def test_removed_on_exit_and_peak_reported(self):
+        with SC.job_dir("sim", budget_gib=0.01, quiet=True) as d:
+            self.assertTrue(Path(d.path).is_dir())
+            self.assertEqual(Path(d.path).parent, ROOT)
+            write(d / "a.bin", 3 * MB)
+            d.check()
+            os.remove(d / "a.bin")
+            write(d / "b.bin", 1 * MB)
+        self.assertFalse(Path(d.path).exists())
+        self.assertGreaterEqual(d.peak_bytes, 3 * MB)
+
+    def test_removed_on_exception(self):
+        with self.assertRaises(RuntimeError):
+            with SC.job_dir("boom", quiet=True) as d:
+                write(d / "x.bin", 1000)
+                raise RuntimeError("step failed")
+        self.assertFalse(Path(d.path).exists())
+
+    def test_budget_refuses_past_the_limit(self):
+        with self.assertRaises(SC.BudgetExceeded):
+            with SC.job_dir("sim", budget_gib=2 * MB / SC.GIB, quiet=True) as d:
+                write(d / "a.bin", 1 * MB)
+                d.check()
+                self.assertRaises(SC.BudgetExceeded, d.check, 2 * MB)      # the next write would not fit
+                write(d / "b.bin", 2 * MB)
+                d.check()
+        self.assertFalse(Path(d.path).exists())
+
+    def test_keep(self):
+        with SC.job_dir("kept", keep=True, quiet=True) as d:
+            write(d / "a.bin", 10)
+        self.assertTrue((Path(d.path) / "a.bin").exists())
+        shutil.rmtree(d.path)
+
+    def test_storage_gate_runs_first(self):
+        with mock.patch.object(S, "disk", tight):
+            with self.assertRaises(S.StorageRefused):
+                with SC.job_dir("sim", quiet=True):
+                    self.fail("must not run")
+            self.assertFalse(ROOT.exists() and any(ROOT.iterdir()))
+            with SC.job_dir("sim", override=True, quiet=True) as d:     # the director's explicit word
+                self.assertTrue(Path(d.path).is_dir())
+
+    def test_report_is_read_only(self):
+        harness = TMP / "harness"
+        write(harness / "claude-501" / "proj" / "sess1" / "scratchpad" / "big.wav", 3 * MB)
+        write(harness / "claude-501" / "proj" / "sess2" / "scratchpad" / "small.wav", 1 * MB)
+        pattern = str(harness / "claude-*" / "**" / "scratchpad")
+        with SC.job_dir("live", quiet=True, keep=True) as d:
+            write(d / "a.bin", 2 * MB)
+        orphan = ROOT / "dead-1"
+        write(orphan / "x.bin", 1 * MB)
+        (orphan / SC.MARKER).write_text(json.dumps({"name": "dead", "pid": 999999999, "keep": False}))
+        r = SC.report(pattern=pattern)
+        self.assertEqual([Path(h["path"]).parent.name for h in r["harness"]], ["sess1", "sess2"])
+        self.assertEqual(r["harness_bytes"], 4 * MB)
+        self.assertEqual({j["orphan"] for j in r["jobs"] if j["name"] == "dead"}, {True})
+        self.assertEqual({j["orphan"] for j in r["jobs"] if j["name"] == "live"}, {False})
+        line = SC.summary_line(pattern=pattern)
+        self.assertIn("largest harness scratch 0.00 GiB", line)
+        self.assertIn("sess1", line)
+        self.assertIn("1 orphaned", line)
+        self.assertTrue((harness / "claude-501" / "proj" / "sess1" / "scratchpad" / "big.wav").exists())
+        self.assertTrue(orphan.exists())
+        self.assertIn("no harness scratch folders", SC.summary_line(pattern=str(TMP / "none" / "*")))
+
+    def test_run_cli(self):
+        env = dict(os.environ, SPLICE87_SCRATCH_ROOT=str(ROOT))
+        py = "import os; open(os.path.join(os.environ['SPLICE87_JOB_DIR'], 'f'), 'wb').write(b'0' * %d)"
+        ok = subprocess.run([sys.executable, str(SKILL / "scripts" / "scratch.py"), "run", "--name", "ok",
+                             "--budget-gib", "0.01", "--storage-override", "--", sys.executable, "-c", py % 1000],
+                            capture_output=True, text=True, env=env)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertIn("peak", ok.stderr)
+        over = subprocess.run([sys.executable, str(SKILL / "scripts" / "scratch.py"), "run", "--name", "over",
+                               "--budget-gib", str(1 * MB / SC.GIB), "--poll", "0.2", "--storage-override", "--",
+                               sys.executable, "-c", py % (3 * MB)], capture_output=True, text=True, env=env)
+        self.assertEqual(over.returncode, 3, over.stderr)
+        self.assertIn("over its", over.stderr)
+        self.assertEqual([p for p in ROOT.iterdir()] if ROOT.exists() else [], [])
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
+class StreamedMix(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.d = Path(tempfile.mkdtemp(prefix="s87-mix-", dir=TMP))
+        def gen(name, src, dur):
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", src, "-t", str(dur),
+                            "-c:a", "pcm_s16le", str(cls.d / name)], check=True)
+            return str(cls.d / name)
+        cls.voice = gen("voice.wav", "anoisesrc=c=pink:a=0.2:r=48000:s=5,pan=stereo|c0=c0|c1=c0", 8)
+        cls.music = gen("music.wav", "sine=f=220:r=48000,volume=0.5,pan=stereo|c0=c0|c1=c0", 6)
+
+    def listing(self):
+        return sorted(p.name for p in self.d.rglob("*"))
+
+    def test_matches_a_rendered_mix_and_writes_nothing(self):
+        src = [{"path": self.voice, "gain_db": -3}, {"path": self.music, "gain_db": -10, "offset_s": 1.5}]
+        before = self.listing()
+        r = Q.measure_mix(src)
+        self.assertEqual(self.listing(), before)
+        self.assertEqual(r["stems"], [])
+        # reference: render the same graph to a file, then measure it the usual way
+        graph = Q.mix_filtergraph(src)[0].replace(",ebur128=peak=true[out]", "[out]")
+        ref = self.d / "ref.wav"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", self.voice, "-i", self.music,
+                        "-filter_complex", graph, "-map", "[out]", "-c:a", "pcm_f32le", str(ref)], check=True)
+        e = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-i", str(ref), "-af", "ebur128=peak=true",
+                            "-f", "null", "-"], capture_output=True, text=True).stderr
+        want = Q.parse_ebur128_summary(e)
+        ref.unlink()
+        self.assertAlmostEqual(r["I"], want["I"], delta=0.11)
+        self.assertAlmostEqual(r["TP"], want["TP"], delta=0.11)
+        self.assertAlmostEqual(r["LRA"], want["LRA"], delta=0.11)
+
+    def test_gain_offset_and_limiter(self):
+        base = Q.measure_mix([{"path": self.voice}])
+        up = Q.measure_mix([{"path": self.voice, "gain_db": 6}])
+        self.assertAlmostEqual(up["I"] - base["I"], 6.0, delta=0.15)
+        lim = Q.measure_mix([{"path": self.voice, "gain_db": 6}], master={"limit_db": -18})
+        self.assertLess(lim["TP"], up["TP"] - 1.0)
+        # the voice and the delayed music: offset changes the overlap, so the loudness changes
+        a = Q.measure_mix([{"path": self.voice}, {"path": self.music, "offset_s": 0}])
+        b = Q.measure_mix([{"path": self.voice}, {"path": self.music, "offset_s": 4}])
+        self.assertNotAlmostEqual(a["I"], b["I"], delta=0.05)
+        self.assertRaises(ValueError, Q.measure_mix, [{"path": self.voice, "offset_s": -1}])
+        self.assertRaises(FileNotFoundError, Q.measure_mix, [{"path": str(self.d / "missing.wav")}])
+
+    def test_keep_stems_writes_16_bit_flac(self):
+        out = self.d / "kept"
+        r = Q.measure_mix([{"path": self.voice, "label": "DIA"}, {"path": self.music, "label": "MUS"}], keep_stems=out)
+        self.assertEqual(sorted(Path(p).name for p in r["stems"]), ["mix.flac", "stem-01-DIA.flac", "stem-02-MUS.flac"])
+        for p in r["stems"]:
+            info = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name,sample_fmt,channels",
+                                   "-of", "csv=p=0", p], capture_output=True, text=True).stdout.strip()
+            self.assertEqual(info, "flac,s16,2")
+        plain = Q.measure_mix([{"path": self.voice}, {"path": self.music}])
+        self.assertAlmostEqual(r["I"], plain["I"], delta=0.05)
+        shutil.rmtree(out)
+
+    def test_cli_variants(self):
+        spec = self.d / "variants.json"
+        spec.write_text(json.dumps({"variants": [
+            {"name": "quiet", "sources": [{"path": "voice.wav", "gain_db": -6}]},
+            {"name": "loud", "sources": [{"path": "voice.wav"}, {"path": "music.wav", "offset_s": 1}],
+             "master": {"limit_db": -2}}]}))
+        before = self.listing()
+        p = subprocess.run([sys.executable, str(SKILL / "scripts" / "audio_qa.py"), "mix", "--spec", str(spec), "--json"],
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        res = json.loads(p.stdout)
+        self.assertEqual([r["name"] for r in res], ["quiet", "loud"])
+        self.assertLess(res[0]["I"], res[1]["I"])
+        self.assertEqual(self.listing(), before)
+        p = subprocess.run([sys.executable, str(SKILL / "scripts" / "audio_qa.py"), "mix", "--source", self.voice,
+                            "--gain", "-3", "--source", self.music, "--offset", "2", "--limit", "-12"],
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertRegex(p.stdout, r"mix: I -?[\d.]+ LUFS, LRA [\d.]+ LU, TP -?[\d.]+ dBTP \(2 sources; nothing written\)")
+        p = subprocess.run([sys.executable, str(SKILL / "scripts" / "audio_qa.py"), "mix", "--gain", "-3"],
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("must follow a --source", p.stderr)
+
+
+def tearDownModule():
+    ENV.restore()
+    shutil.rmtree(TMP, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    ENV.apply()
+    unittest.main(verbosity=1)

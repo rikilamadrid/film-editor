@@ -806,6 +806,11 @@ def cmd_status(a):
                          "`storage.py relocate-plan --project <root>` (references/storage.md)")
     except Exception as _e:
         print(f"storage     : unavailable ({_e.__class__.__name__})")
+    try:  # scratch sizes (informational; references/storage.md "Job scratch"): runaway intermediates show early
+        import scratch as _sc
+        print(f"scratch     : {_sc.summary_line()}")
+    except Exception as _e:
+        print(f"scratch     : unavailable ({_e.__class__.__name__})")
     for n in notes:
         print(f"NOTE: {n}")
     for b in blockers:
