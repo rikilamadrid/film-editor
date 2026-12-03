@@ -20,9 +20,19 @@ Adobe's own caches were small here (about 1.7 GB), so the cache was not the main
 - Volumes for production files, scratch and media cache are read from `$SPLICE87_HOME/storage.json` or `SPLICE87_PRODUCTION`, `SPLICE87_SCRATCH`, `SPLICE87_MEDIA_CACHE`. That file is personal and never belongs in the repository.
 - `spec_key`, `reuse` and `clone` give a render a content address (spec bytes plus kit version), find an existing render with that address, and copy it as an APFS clone that costs no extra space.
 
+## Per-agent accounting and safe cleanup (`scripts/resource_ledger.py`)
+
+Root cause of the large temporary files: every session wrote wherever was convenient, with no owner, no budget and no record, so nobody could say whose files were disposable and nothing stopped two jobs claiming the same free space.
+
+- `scratch_for(agent, production)` gives each agent its own scratch folder with an owner marker. `account` reports bytes by production and agent with the owner state.
+- `reserve` / `release` keep one shared, locked ledger of claimed space per volume. A claim that would leave less than the headroom after all other live claims is refused; claims from dead processes expire.
+- `sweep` plans disposable bytes only from roots whose owner process is gone and whose marker is stale (6 h). A running owner, a recently touched marker, or a folder with no marker is never swept. Files named in an editable project (`.prproj`, `.aep`, `.psd`, `.jsx`) are protected. `--hold-to` moves files into a holding folder that `restore` reverses; nothing is deleted.
+- `graphics` plans older versions of the same graphic (`name_v01`, `name_v02`) beyond the newest one, minus any version a project references. On the On the Road production it found 63 older versions all referenced by editable projects and only 0.99 GiB releasable, so retiring versions alone does not fix that production's 13 GB of graphics. The saving there has to come from rendering less (cheaper codec for opaque cards, stills for static cards).
+
 ## Not done
 
 - Nothing yet chooses a cheaper codec automatically: opaque cards could be ProRes 422 HQ and still images need no movie. The rates for those codecs are in the table but only the 4444 figure was measured here.
-- Render callers do not yet pass a declared workload or use the content-address cache; only the gate and the tools exist.
+- Lightweight script jobs (After Effects project builds, Photoshop covers) and the After Effects render declare their workload, so they need about 22 GiB free instead of 60. Other callers and the content-addressed cache are not wired yet.
+- Agents are not yet required to use `scratch_for`; the ledger works for those that do, and sweeps never touch folders without a marker.
 - No external SSD was available to test, so the configured-volume path is unit-tested only.
 - Proxy workflows for Premiere are not implemented.
