@@ -55,6 +55,26 @@ class Transport(unittest.TestCase):
         self.assertFalse((self.root / 'home/leases/photoshop.json').exists())
         self.disk.start()
 
+    def test_configurable_floor_has_a_minimum(self):
+        with patch.dict(os.environ, {'SPLICE87_ADOBE_FLOOR_GIB': ''}):
+            self.assertEqual(A.floor(), 60 * 1024**3)
+        with patch.dict(os.environ, {'SPLICE87_ADOBE_FLOOR_GIB': '40'}):
+            self.assertEqual(A.floor(), 40 * 1024**3)
+            self.disk.stop()
+            try:
+                with patch.object(A.shutil, 'disk_usage') as disk:
+                    disk.return_value.free = 45 * 1024**3
+                    A.storage_check(self.root)  # 45 GiB free passes a 40 GiB floor
+                    disk.return_value.free = 40 * 1024**3
+                    with self.assertRaises(A.AdobeError):
+                        A.storage_check(self.root)  # the 512 MiB reserve still applies
+            finally:
+                self.disk.start()
+        for bad in ('29', '10', 'nan', 'inf', 'sixty', '-5'):
+            with patch.dict(os.environ, {'SPLICE87_ADOBE_FLOOR_GIB': bad}):
+                with self.assertRaises(A.AdobeError, msg=bad):
+                    A.floor()
+
     def test_unregistered_operator_does_not_claim(self):
         self.auth_mock.return_value = False
         with self.assertRaises(A.AdobeError):

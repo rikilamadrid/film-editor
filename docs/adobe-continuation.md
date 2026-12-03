@@ -76,4 +76,6 @@ Built from a production's generalised notes (no private media), offline only; no
 - Registry: eight `experimental` entries. Next: the root operator runs the runbook in `adobe-validation.md`
   (AE and PS leases, storage floor), then promotes only the recipes that pass every row.
 - Storage: on a 460 GB disk at about 50 GiB free, the 60 GiB floor refuses every Adobe operation (and four AME QA
-  unit tests). A configurable floor with a documented minimum is proposed separately; the default stays 60 GiB.
+  unit tests). Proposal (separate commit, the director decides): `SPLICE87_ADOBE_FLOOR_GIB` sets the floor, default
+  60, documented minimum 30 GiB; malformed or lower values refuse Adobe work instead of falling back. Revert that one
+  commit to keep the fixed floor.
