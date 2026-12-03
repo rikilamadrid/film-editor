@@ -5,10 +5,10 @@ The old rule was one number (retain 60 GiB) for every job. That is safe but blin
 still as hard as a 700 MB alpha render, and says nothing about where the space goes. This module
 replaces it with an evidence-based requirement per workload:
 
-    required free = max(OS_HEADROOM, 1.25 x estimated bytes written) + OS_HEADROOM_FOR_SCRATCH
+    required free = OS_HEADROOM + 1.25 x (estimated output bytes + estimated scratch bytes)
 
-Estimates come from measured bitrates (the table below was measured on 1080p30 renders of this
-skill's own graphics). The 60 GiB floor still applies to any job that does not declare a workload.
+Only the ProRes 4444 rate was measured (ffprobe on this skill's own 1080p30 renders). The other rates are
+published or assumed figures and the overhead multipliers are allowances, not measurements; each is labelled. The 60 GiB floor still applies to any job that does not declare a workload.
 Where the big files go is configurable and personal, so volumes are read from a private file
 (`$SPLICE87_HOME/storage.json`, never part of the repository) or environment variables.
 
@@ -22,6 +22,7 @@ import os
 import shutil
 import sys
 import time
+import uuid
 from pathlib import Path
 
 GiB = 1024 ** 3
@@ -33,12 +34,12 @@ MARGIN = 1.25                # estimate error allowance
 # Measured bytes per second at 1920x1080, 30 fps (ffprobe on rendered files). Scaled by pixels x fps.
 BASE_PIXELS_FPS = 1920 * 1080 * 30
 RATES = {
-    'prores4444_alpha': 43.0 * MiB,   # stack_v01.mov: 688 MB / 15.9 s
-    'prores422hq': 22.0 * MiB,        # Apple's published ~ 147 Mb/s for 1080p30 ~ 18 MiB/s, rounded up
-    'prores422proxy': 5.5 * MiB,
-    'h264_delivery': 1.2 * MiB,       # ~ 10 Mb/s
+    'prores4444_alpha': 43.0 * MiB,   # MEASURED: a 688 MB, 15.9 s render is 43.3 MB/s (41.3 MiB/s); rounded up
+    'prores422hq': 22.0 * MiB,        # ASSUMED from Apple's published ~147 Mb/s (18 MiB/s), with margin; unmeasured here
+    'prores422proxy': 5.5 * MiB,      # ASSUMED, unmeasured
+    'h264_delivery': 1.2 * MiB,       # ASSUMED ~10 Mb/s delivery rate, unmeasured
 }
-# What a workload writes besides the rendered file (cache, scratch), as a multiple of the output.
+# ALLOWANCES (unmeasured): what a workload writes besides the rendered file (cache, scratch), as a multiple of the output.
 OVERHEAD = {'prores4444_alpha': 0.25, 'prores422hq': 0.25, 'prores422proxy': 0.1, 'h264_delivery': 0.5}
 
 
@@ -60,7 +61,19 @@ def volumes():
     return found
 
 
-def estimate(workload, seconds, width=1920, height=1080, fps=30):
+# Jobs with no meaningful duration: an AE/Photoshop script that builds a project or a still. Output is a
+# project/PSD; scratch is Photoshop's or After Effects' working space (bounded by the application's own
+# preference, which the director sets). Values are deliberately generous for a single card or cover.
+FIXED = {'script_light': (512 * MiB, 1 * GiB)}
+
+
+def estimate(workload, seconds=0, width=1920, height=1080, fps=30):
+    if workload in FIXED:
+        out, scratch = FIXED[workload]
+        return {'workload': workload, 'output_bytes': out, 'scratch_bytes': scratch, 'seconds': 0,
+                'basis': 'fixed allowance for a script job that renders no movie'}
+    if not (seconds > 0 and width > 0 and height > 0 and fps > 0):
+        raise ValueError('seconds, size and fps must be positive')
     if workload not in RATES:
         raise ValueError('Unknown workload %r; choose from %s' % (workload, ', '.join(sorted(RATES))))
     scale = (width * height * fps) / BASE_PIXELS_FPS
@@ -71,7 +84,10 @@ def estimate(workload, seconds, width=1920, height=1080, fps=30):
 
 def required_free(est):
     """Bytes that must stay free on the volume that receives the work."""
-    return int(max(HEADROOM, 0) + (est['output_bytes'] + est['scratch_bytes']) * MARGIN)
+    out, scratch = est['output_bytes'], est['scratch_bytes']
+    if not all(isinstance(v, (int, float)) and v == v and 0 <= v < 1 << 50 for v in (out, scratch)):
+        raise ValueError('Estimate must hold finite, non-negative output_bytes and scratch_bytes')
+    return int(HEADROOM + (out + scratch) * MARGIN)
 
 
 def check(path, est=None):
@@ -98,18 +114,32 @@ def spec_key(spec_path, kit_version=''):
 
 
 def reuse(key, library_roots):
-    """A finished render with this key in any given graphics folder, or None (never re-render what exists)."""
+    """A finished render with this key: the manifest must name the movie and its size and hash must match."""
     for root in library_roots:
         for manifest in Path(root).glob('*/manifest.json'):
             try:
                 data = json.loads(manifest.read_text())
-            except (OSError, ValueError):
+                movie = manifest.parent / data['movie']
+                if data.get('spec_key') != key or movie.parent != manifest.parent or movie.is_symlink() or not movie.is_file():
+                    continue
+                if movie.stat().st_size == data['movie_bytes'] and digest_file(movie) == data['movie_sha256']:
+                    return movie
+            except (OSError, ValueError, KeyError, TypeError):
                 continue
-            if data.get('spec_key') == key:
-                movies = sorted(manifest.parent.glob('*.mov'))
-                if movies:
-                    return movies[0]
     return None
+
+
+def record_render(movie, key):
+    """Write the manifest that makes a finished render reusable; call only after the render is complete and decoded."""
+    movie = Path(movie)
+    data = {'spec_key': key, 'movie': movie.name, 'movie_bytes': movie.stat().st_size, 'movie_sha256': digest_file(movie)}
+    path = movie.parent / 'manifest.json'
+    old = json.loads(path.read_text()) if path.exists() else {}
+    old.update(data)
+    tmp = path.with_name('manifest.json.part')
+    tmp.write_text(json.dumps(old, indent=2) + '\n')
+    os.replace(tmp, path)
+    return data
 
 
 def clone(src, dst):
@@ -117,8 +147,12 @@ def clone(src, dst):
     import subprocess
     dst = Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
-    if subprocess.run(['cp', '-c', str(src), str(dst)], capture_output=True).returncode:
-        shutil.copy2(src, dst)
+    if dst.exists() or dst.is_symlink():
+        raise ValueError('Clone target exists: %s' % dst)
+    tmp = dst.with_name('.' + dst.name + '.part')
+    if subprocess.run(['cp', '-c', '--', str(src), str(tmp)], capture_output=True).returncode:
+        shutil.copy2(src, tmp)
+    os.rename(tmp, dst)
     return dst
 
 
@@ -151,7 +185,7 @@ def report(production):
     for name, parts in CATEGORIES:
         for part in parts:
             sub = prod / part
-            if sub.is_dir() and sub not in seen:
+            if sub.is_dir() and not sub.is_symlink() and sub not in seen:
                 if any(str(sub).startswith(str(s) + os.sep) for s in seen):
                     continue
                 rows[name] = rows.get(name, 0) + size_of(sub)
@@ -174,38 +208,63 @@ def retention_plan(production, keep=2):
     return [{'path': str(p), 'bytes': p.stat().st_size} for p in files[keep:]]
 
 
+def _write_manifest(manifest, entries):
+    tmp = manifest.with_name('manifest.json.part')
+    tmp.write_text(json.dumps(entries, indent=2) + '\n')
+    os.replace(tmp, manifest)
+
+
 def hold(paths, holding):
-    """Move files into a manifest-backed holding folder on the same volume. Fully reversible."""
-    holding = Path(holding)
+    """Move files into a manifest-backed holding folder on the same volume. Fully reversible.
+
+    Every path is validated before anything moves; the manifest is rewritten after each move, so a failure
+    part-way leaves every moved file recorded. A held name is unique, so nothing already held is overwritten.
+    """
+    holding = Path(holding).resolve()
     holding.mkdir(parents=True, exist_ok=True)
     manifest = holding / 'manifest.json'
     entries = json.loads(manifest.read_text()) if manifest.exists() else []
-    for p in map(Path, paths):
-        if not p.is_file() or p.is_symlink():
+    todo, seen = [], set()
+    for raw in paths:
+        p = Path(os.path.abspath(raw))
+        if p in seen:
+            raise ValueError('Path listed twice: %s' % p)
+        seen.add(p)
+        if p.is_symlink() or not p.is_file():
             raise ValueError('Only regular files can be held: %s' % p)
         if os.stat(p).st_dev != os.stat(holding).st_dev:
             raise ValueError('Holding folder must be on the same volume as %s' % p)
-        target = holding / (hashlib.sha256(str(p).encode()).hexdigest()[:12] + '-' + p.name)
+        if holding in p.parents:
+            raise ValueError('File is already inside the holding folder: %s' % p)
+        todo.append(p)
+    for p in todo:
+        target = holding / ('%s-%s-%s' % (hashlib.sha256(str(p).encode()).hexdigest()[:8], uuid.uuid4().hex[:8], p.name))
         os.rename(p, target)
-        entries.append({'original': str(p), 'held': str(target), 'bytes': target.stat().st_size, 'at': int(time.time())})
-    manifest.write_text(json.dumps(entries, indent=2) + '\n')
+        entries.append({'original': str(p), 'held': target.name, 'bytes': target.stat().st_size, 'at': int(time.time())})
+        _write_manifest(manifest, entries)
     return entries
 
 
 def restore(holding):
-    holding = Path(holding)
+    """Put held files back. Never overwrites; each entry succeeds or stays listed, independently."""
+    holding = Path(holding).resolve()
     manifest = holding / 'manifest.json'
     entries = json.loads(manifest.read_text())
-    left = []
+    left, done = [], 0
     for e in entries:
-        src, dst = Path(e['held']), Path(e['original'])
-        if dst.exists():
-            left.append(e)  # never overwrite
+        src, dst = holding / Path(str(e['held'])).name, Path(e['original'])
+        if not dst.is_absolute() or os.path.lexists(dst) or src.is_symlink() or not src.is_file():
+            left.append(e)
             continue
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        os.rename(src, dst)
-    manifest.write_text(json.dumps(left, indent=2) + '\n')
-    return {'restored': len(entries) - len(left), 'blocked': len(left)}
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            os.rename(src, dst)
+            done += 1
+        except OSError:
+            left.append(e)
+        _write_manifest(manifest, left + entries[entries.index(e) + 1:])
+    _write_manifest(manifest, left)
+    return {'restored': done, 'blocked': len(left)}
 
 
 def main():

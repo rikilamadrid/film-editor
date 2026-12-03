@@ -34,9 +34,11 @@ def render(package, renderer=DEFAULT_RENDERER):
             or (evidence.get('status') == 'observed' and
                 (evidence.get('project_matches') is not True or evidence.get('queue_output_matches') is not True))):
         raise AdobeError('Native project has not passed application creation/readback')
-    # Conservative uncompressed float RGBA estimate, plus overhead, rather than codec optimism.
-    reserve = int(config['width'] * config['height'] * config['fps'] * config['duration'] * 16 * 1.2) + 128*1024**2
-    with application_operation('after-effects', out, reserve=reserve):
+    # aerender writes the ProRes file directly; its disk cache is bounded by the application, so allow 2 GiB for it.
+    import storage_plan  # a requirement sized to this render, not one number for every job
+    estimate = storage_plan.estimate('prores4444_alpha', config['duration'], config['width'], config['height'], config['fps'])
+    estimate['scratch_bytes'] += 2 * 1024**3
+    with application_operation('after-effects', out, reserve=0, estimate=estimate):
         if hashlib.sha256(project.read_bytes()).hexdigest() != native['project_sha256']:
             raise AdobeError('Native project changed before renderer dispatch')
         try:

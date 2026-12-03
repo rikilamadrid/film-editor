@@ -98,11 +98,101 @@ class Holding(unittest.TestCase):
         spec = self.p / 'graphics/a/spec.json'
         spec.write_text('{"t":1}')
         key = S.spec_key(spec, 'kit1')
-        (self.p / 'graphics/a/manifest.json').write_text(json.dumps({'spec_key': key}))
+        (self.p / 'graphics/a/partial.mov').write_bytes(b'')
+        S.record_render(self.p / 'graphics/a/a.mov', key)
         self.assertEqual(S.reuse(key, [self.p / 'graphics']).name, 'a.mov')
+        (self.p / 'graphics/a/a.mov').write_bytes(b'tampered!')  # size/hash no longer match: never reused
+        self.assertIsNone(S.reuse(key, [self.p / 'graphics']))
+        (self.p / 'graphics/a/a.mov').write_bytes(b'y' * 500)
+        S.record_render(self.p / 'graphics/a/a.mov', key)
         self.assertIsNone(S.reuse(S.spec_key(spec, 'kit2'), [self.p / 'graphics']))
         out = S.clone(self.p / 'graphics/a/a.mov', self.p / 'graphics/b/b.mov')
         self.assertEqual(out.read_bytes(), b'y' * 500)
+
+
+class ReviewRegressions(Holding):
+    def test_hold_same_name_twice_keeps_both(self):
+        hold, f = self.p / '.h', self.p / 'exports/superseded/v0.mp4'
+        S.hold([f], hold)
+        f.write_bytes(b'second')
+        S.hold([f], hold)
+        self.assertEqual(sorted(p.read_bytes() for p in hold.iterdir() if p.name != 'manifest.json'), [b'second', b'x' * 100])
+        self.assertEqual(len(json.loads((hold / 'manifest.json').read_text())), 2)
+
+    def test_hold_validates_everything_before_moving(self):
+        good = self.p / 'exports/superseded/v0.mp4'
+        with self.assertRaises(ValueError):
+            S.hold([good, self.p / 'missing.mov'], self.p / '.h')
+        self.assertTrue(good.exists())
+        with self.assertRaises(ValueError):
+            S.hold([good, good], self.p / '.h')
+        self.assertTrue(good.exists())
+
+    def test_relative_paths_are_stored_absolute(self):
+        cwd = os.getcwd()
+        os.chdir(self.p)
+        try:
+            S.hold(['exports/superseded/v0.mp4'], self.p / '.h')
+        finally:
+            os.chdir(cwd)
+        self.assertTrue(Path(json.loads((self.p / '.h/manifest.json').read_text())[0]['original']).is_absolute())
+
+    def test_restore_ignores_a_tampered_held_path_and_survives_missing_files(self):
+        hold = self.p / '.h'
+        S.hold([self.p / 'exports/superseded/v0.mp4', self.p / 'exports/superseded/v1.mp4'], hold)
+        entries = json.loads((hold / 'manifest.json').read_text())
+        outside = self.p / 'graphics/a/a.mov'
+        entries[0]['held'] = '../graphics/a/a.mov'  # tries to relocate a file outside the holding folder
+        (hold / 'manifest.json').write_text(json.dumps(entries))
+        r = S.restore(hold)
+        self.assertTrue(outside.exists())
+        self.assertEqual((r['restored'], r['blocked']), (1, 1))
+        self.assertEqual(len(json.loads((hold / 'manifest.json').read_text())), 1)
+
+    def test_bad_estimates_cannot_lower_the_gate(self):
+        for bad in (dict(workload='prores4444_alpha', seconds=-1000), dict(workload='prores4444_alpha', seconds=1, width=-1920)):
+            with self.assertRaises(ValueError):
+                S.estimate(**bad)
+        with self.assertRaises(ValueError):
+            S.required_free({'output_bytes': -10 * S.GiB, 'scratch_bytes': 0})
+        self.assertGreaterEqual(S.required_free(S.estimate('script_light')), S.HEADROOM)
+
+    def test_symlinked_category_is_not_followed(self):
+        outside = Path(self.tmp.name) / 'elsewhere'
+        outside.mkdir()
+        (outside / 'big.bin').write_bytes(b'q' * 4000)
+        (self.p / 'footage').symlink_to(outside)
+        self.assertNotIn(4000, S.report(self.p)['by_category'].values())
+
+
+class LightweightOperations(unittest.TestCase):
+    def test_script_jobs_declare_a_light_workload_and_pass_at_30_gib(self):
+        est = S.estimate('script_light')
+        with mock.patch('shutil.disk_usage') as du:
+            du.return_value.free = 30 * S.GiB
+            A.storage_check('/', 0, S.required_free(est))          # a Photoshop cover or AE project build
+            with self.assertRaises(A.AdobeError):
+                A.storage_check('/', 0)                              # the old universal rule would have refused
+            du.return_value.free = 21 * S.GiB
+            with self.assertRaises(A.AdobeError):                    # still guarded: headroom plus the job
+                A.storage_check('/', 0, S.required_free(est))
+
+    def test_run_script_uses_light_estimate_by_default(self):
+        import tempfile
+        seen = {}
+
+        class Stop(Exception):
+            pass
+
+        def fake(app, out, reserve=0, estimate=None):
+            seen['estimate'] = estimate
+            raise Stop
+
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / 'build.jsx').write_text('1')
+            with mock.patch.object(A, 'application_operation', fake), self.assertRaises(Stop):
+                A.run_script('photoshop', Path(d) / 'build.jsx', d)
+        self.assertEqual(seen['estimate']['workload'], 'script_light')
 
 
 if __name__ == '__main__':

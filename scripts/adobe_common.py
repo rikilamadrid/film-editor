@@ -58,7 +58,11 @@ def application_operation(app, output_dir, reserve=512 * 1024**2, estimate=None)
     else:  # a declared workload: the requirement follows the estimate, never below the OS headroom
         import storage_plan
         storage_check(output_dir, reserve, storage_plan.required_free(estimate))
-        storage_check('/', reserve, storage_plan.HEADROOM + (0 if storage_plan.volumes().get('scratch') else estimate['scratch_bytes']))
+        scratch = storage_plan.volumes().get('scratch')
+        # Configuring a scratch volume does not prove Adobe uses it, so the system volume keeps the scratch term.
+        storage_check('/', reserve, storage_plan.HEADROOM + int(estimate['scratch_bytes'] * storage_plan.MARGIN))
+        if scratch and Path(scratch).exists():
+            storage_check(scratch, reserve, storage_plan.HEADROOM // 2 + int(estimate['scratch_bytes'] * storage_plan.MARGIN))
     root = data_home() / 'leases'
     root.mkdir(parents=True, exist_ok=True)
     lease = root / (app + '.json')
@@ -142,7 +146,7 @@ def readiness_probe(app, output_dir):
     return report
 
 
-def run_script(app, script_path, output_dir, verify=None, pre_dispatch=None):
+def run_script(app, script_path, output_dir, verify=None, pre_dispatch=None, estimate=None):
     """Only called by typed recipe builders after regenerating/checking their package.
 
     AppleScript receives the script path as argv, never interpolated code. An OS
@@ -159,7 +163,10 @@ def run_script(app, script_path, output_dir, verify=None, pre_dispatch=None):
                else 'do javascript scriptText')
     source = ('on run argv\nset scriptPath to item 1 of argv\nset scriptText to read (POSIX file scriptPath) as «class utf8»\ntell application id "' + APPS[app] +
               '"\n' + command + '\nend tell\nend run')
-    with application_operation(app, out):
+    if estimate is None:  # a generated script builds a project or still; it renders no movie
+        import storage_plan
+        estimate = storage_plan.estimate('script_light')
+    with application_operation(app, out, estimate=estimate):
         readiness = readiness_probe(app, out)
         if pre_dispatch is not None:
             pre_dispatch()
