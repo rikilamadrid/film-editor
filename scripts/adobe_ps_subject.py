@@ -222,7 +222,29 @@ def load(out, project):
     return p
 
 
+MIN_CLEAR = .01       # a real cutout leaves at least 1 % of the frame transparent ...
+MIN_SOLID = .01       # ... and keeps at least 1 % of it opaque
+
+
+def alpha_profile(png, width=96):
+    """(fraction of fully transparent pixels, fraction of opaque pixels) of an RGBA PNG, sampled at reduced size."""
+    import shutil
+    import subprocess
+    if not shutil.which('ffmpeg'):
+        raise ValueError('ffmpeg is needed to sample the cutout alpha; the subject cannot be verified without it')
+    w, h = image_dimensions(png)[:2]
+    sh = max(1, round(h * width / w))
+    r = subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(png), '-vf', 'scale=%d:%d:flags=area' % (width, sh),
+                        '-f', 'rawvideo', '-pix_fmt', 'rgba', '-'], capture_output=True, timeout=60)
+    if r.returncode or len(r.stdout) != width * sh * 4:
+        raise ValueError('could not decode the subject PNG to sample its alpha')
+    alpha = r.stdout[3::4]
+    n = len(alpha)
+    return sum(1 for a in alpha if a <= 8) / n, sum(1 for a in alpha if a >= 247) / n
+
+
 def verify(out, project):
+    from adobe_common import native_status
     out, project = Path(out).resolve(), Path(project).resolve()
     p = load(out, project)
     report = json.loads((out / 'subject-report.json').read_text())
@@ -245,6 +267,12 @@ def verify(out, project):
     dims = image_dimensions(out / 'subject.png')
     if dims[:2] != (w, h) or dims[2] != 'png' or not png_has_alpha(out / 'subject.png'):
         raise ValueError('subject PNG must be RGBA at the photograph size')
+    if (sb[2] - sb[0]) * (sb[3] - sb[1]) >= .99 * w * h:
+        raise ValueError('the selection covers the whole canvas: nothing was isolated')
+    clear, solid = alpha_profile(out / 'subject.png')
+    if clear < MIN_CLEAR or solid < MIN_SOLID:
+        raise ValueError('subject PNG is not a cutout: %.1f%% transparent and %.1f%% opaque pixels (need at least %g%% of each)'
+                         % (clear * 100, solid * 100, MIN_CLEAR * 100))
     for name in ('subject.png.splice87.json', 'native-verification.json'):
         if (out / name).is_symlink():
             raise ValueError(name + ' must not be a symlink')
@@ -257,7 +285,7 @@ def verify(out, project):
                                'cutout quality needs a person'}
     (out / 'subject.png.splice87.json').write_text(json.dumps(sidecar, indent=2) + '\n')
     (out / 'native-verification.json').write_text(json.dumps({
-        'schema': 1, 'app': 'photoshop', 'status': 'native-verified', 'recipe': 'subject_isolate', 'mode': spec['mode'],
+        'schema': 1, 'app': 'photoshop', 'status': native_status(out, 'photoshop', p['script_sha256']), 'recipe': 'subject_isolate', 'mode': spec['mode'],
         'psd_sha256': digest(out / 'subject.psd'), 'png_sha256': digest(out / 'subject.png'),
         'script_sha256': p['script_sha256'], 'subject_bbox_fraction': round(coverage, 4), 'report': report}, indent=2) + '\n')
     return sidecar

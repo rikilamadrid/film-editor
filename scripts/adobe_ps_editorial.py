@@ -198,6 +198,7 @@ def load(out, project):
 
 
 def verify(out, project):
+    from adobe_common import native_status
     out, project = Path(out).resolve(), Path(project).resolve()
     p = load(out, project)
     report = json.loads((out / 'editorial-report.json').read_text())
@@ -227,7 +228,7 @@ def verify(out, project):
         if (out / name).is_symlink():
             raise ValueError(name + ' must not be a symlink')
     (out / 'cover.png.splice87.json').write_text(json.dumps(sidecar, indent=2) + '\n')
-    (out / 'native-verification.json').write_text(json.dumps({'schema': 1, 'app': 'photoshop', 'status': 'native-verified',
+    (out / 'native-verification.json').write_text(json.dumps({'schema': 1, 'app': 'photoshop', 'status': native_status(out, 'photoshop', p['script_sha256']),
         'psd_sha256': digest(out / 'cover.psd'), 'script_sha256': p['script_sha256'], 'report': report}, indent=2) + '\n')
     return sidecar
 

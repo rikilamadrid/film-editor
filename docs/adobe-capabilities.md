@@ -69,3 +69,19 @@ Use a rendered interchange asset for the initial Premiere path: a transparent mo
 Use AE when temporal typography, layered compositing or depth carries the story; keep simple titles in Premiere or the existing motion kit. Use PS when a reusable layered image, graphic treatment or manual mask is the required editable source. Use AME for controlled delivery derivatives and batches, while preserving direct Premiere export and FFmpeg QA/fallback. Illustrator becomes justified only when a specific vector-authoring task cannot be served adequately by existing SVG/geodata and AE shapes.
 
 Recipes should consume the existing art-direction palette/type/easing and technique-card IDs rather than establish another style library. Preserve sound cue timing as a separate output; animation does not imply a mandatory sound effect. Publish capability entries under `assets/studio/registry/` using the shared status/evidence fields; mark only demonstrated operations `working` or `verified`. Every derived asset needs its version, editable source, input dependencies and outputs in the shared `.splice87.json` format. Never include machine-specific paths, account details or private footage in public evidence.
+
+## What makes a capability "verified" (and what is still experimental)
+
+A status of `native-verified` is written only when the application transport signed the run: `adobe_common.run_script` records, in `transport.json`, an HMAC (keyed with a per-installation secret in the data home, mode 0600) over the application, the exact script hash and the lease generation. `adobe_common.native_status` returns `native-verified` only for a valid signature and otherwise `native-inspected`; the After Effects renderer refuses a package without one. A hand-written report, a copied folder or a report for a different script therefore cannot establish a capability as verified. This proves provenance, not correctness (the application's own readback must still match), and it does not stop someone who reads the installation key.
+
+Promotion in the registry from `experimental` to `verified` additionally needs the runbook rows in `docs/adobe-validation.md` to pass on the root operator's machine. Still experimental, and what each needs:
+
+| Capability | Needs before `verified` |
+|---|---|
+| AE `photo_collage`, `registered_pair`, `mask_reveal`, `track_matte`, `footage_window` | Runbook section 2 per recipe: build and run under the AE lease, readback of recipe facts including mask vertices and key values (the current readback checks counts and echoed config fields), aerender with alpha, `adobe_qa.py` frame QA, a person's visual approval |
+| Photoshop subject isolation | Runbook section 3 on a real photograph: Select Subject result judged by a person; the checks now reject a full-canvas selection and a PNG that is not a cutout, but cutout quality is a person's call |
+| Photoshop smart-object layouts | Runbook section 3: reopen with the Smart Object, mask, clipped adjustment and Smart Filter readback, then visual approval |
+| Premiere alpha hand-off | A free Premiere and its own startup lease: import the decoded AE render and confirm alpha and placement. Not done: no Premiere lease may be taken during a production |
+| Media Encoder (file job, delivery journal) | A real queued job observed to completion, with the output decoded independently |
+| Media Encoder UXP panel | **Blocked**: AME 27.0.0.72 never connects to UXP Developer Tools, so the panel was never loaded |
+| Premiere and AME delivery round trips | Not validated; do not promise them |

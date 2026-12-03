@@ -42,6 +42,23 @@ class Reservations(unittest.TestCase):
             path.write_text(json.dumps(rows))
             L.reserve('b', 'Film', 25 * S.GiB)
 
+    def test_claim_is_released_even_when_the_job_fails(self):
+        with mock.patch('shutil.disk_usage') as du:
+            du.return_value.free = 50 * S.GiB
+            with self.assertRaises(RuntimeError):
+                with L.claim('motion_kit', 'card', 10 * S.GiB):
+                    self.assertEqual(len(json.loads((S.home() / 'reservations.json').read_text())), 1)
+                    raise RuntimeError('renderer crashed')
+            self.assertEqual(json.loads((S.home() / 'reservations.json').read_text()), [])
+
+    def test_a_second_render_sees_the_first_ones_space_as_taken(self):
+        with mock.patch('shutil.disk_usage') as du:
+            du.return_value.free = 45 * S.GiB
+            with L.claim('motion_kit', 'a', 20 * S.GiB):
+                with self.assertRaises(ValueError):
+                    with L.claim('motion_kit', 'b', 10 * S.GiB):
+                        pass
+
     def test_nonsense_sizes_refused(self):
         for bad in (0, -5, float('nan'), 1 << 60):
             with self.assertRaises(ValueError):

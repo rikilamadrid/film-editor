@@ -165,5 +165,44 @@ class Transport(unittest.TestCase):
                 self.assertEqual(len(list((self.root/'home/leases').glob('*.json'))), 2)
 
 
+class Attestation(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = Path(self.tmp.name)
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import adobe_attest
+        self.sign = adobe_attest.sign_transport
+
+    def test_signed_transport_makes_native_verified(self):
+        self.sign(self.out, 'photoshop', 'a' * 64)
+        self.assertEqual(A.native_status(self.out, 'photoshop', 'a' * 64), 'native-verified')
+
+    def test_everything_else_is_only_inspected(self):
+        self.assertEqual(A.native_status(self.out, 'photoshop', 'a' * 64), 'native-inspected')       # no transport at all
+        rec = self.sign(self.out, 'photoshop', 'a' * 64)
+        self.assertEqual(A.native_status(self.out, 'after-effects', 'a' * 64), 'native-inspected')   # other application
+        self.assertEqual(A.native_status(self.out, 'photoshop', 'b' * 64), 'native-inspected')       # other script
+        rec['attestation']['sig'] = '0' * 64
+        (self.out / 'transport.json').write_text(json.dumps(rec))
+        self.assertEqual(A.native_status(self.out, 'photoshop', 'a' * 64), 'native-inspected')       # forged signature
+        rec = self.sign(self.out, 'photoshop', 'a' * 64)
+        rec['attestation']['payload']['generation'] = 'someone-else'
+        (self.out / 'transport.json').write_text(json.dumps(rec))
+        self.assertEqual(A.native_status(self.out, 'photoshop', 'a' * 64), 'native-inspected')       # edited payload
+        (self.out / 'transport.json').write_text('{"app": "photoshop", "state": "returned"}')
+        self.assertEqual(A.native_status(self.out, 'photoshop', 'a' * 64), 'native-inspected')       # hand-written
+
+    def test_real_key_is_created_private_and_stable(self):
+        import adobe_attest
+        home = Path(self.tmp.name) / 'home'
+        with patch.object(A, 'data_home', return_value=home), patch.object(A, '_attestation_key', adobe_attest.REAL_KEY_FUNCTION):
+            k1 = A._attestation_key()
+            self.assertEqual(len(k1), 32)
+            self.assertEqual((home / 'attest.key').stat().st_mode & 0o777, 0o600)
+            self.assertEqual(A._attestation_key(), k1)
+
+
 if __name__ == '__main__':
     unittest.main()

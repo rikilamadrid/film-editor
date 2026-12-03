@@ -14,6 +14,8 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import adobe_ae as ae
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from adobe_attest import sign_transport  # noqa: E402
 
 
 class DesignedRecipeTests(unittest.TestCase):
@@ -132,6 +134,7 @@ class AfterEffectsPackageTests(unittest.TestCase):
         (out / 'composition.aep').write_bytes(b'synthetic-not-real-aep')
         ihdr = b'IHDR' + struct.pack('>IIBBBBB', config['width'], config['height'], 8, 6, 0, 0, 0)
         (out / 'poster.png').write_bytes(b'\x89PNG\r\n\x1a\n' + struct.pack('>I', 13) + ihdr + struct.pack('>I', zlib.crc32(ihdr)))
+        sign_transport(out, 'after-effects')    # what a real leased run leaves behind
         return evidence
 
     def test_readback_runs_inside_transport_callback(self):

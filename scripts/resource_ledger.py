@@ -77,6 +77,16 @@ def reserve(agent, production, nbytes, volume='/'):
     return token
 
 
+@contextlib.contextmanager
+def claim(agent, production, nbytes, volume='/'):
+    """reserve() for the length of a with-block; released even when the job fails."""
+    token = reserve(agent, production, nbytes, volume)
+    try:
+        yield token
+    finally:
+        release(token)
+
+
 def release(token):
     with _ledger() as led:
         led['rows'] = [r for r in led['rows'] if r['token'] != token]

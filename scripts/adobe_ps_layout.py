@@ -285,6 +285,7 @@ def load(out, project):
 
 
 def verify(out, project):
+    from adobe_common import native_status
     out, project = Path(out).resolve(), Path(project).resolve()
     p = load(out, project)
     spec = p['content']
@@ -314,7 +315,7 @@ def verify(out, project):
                                'header checks; visual approval required'}
     (out / 'layout.png.splice87.json').write_text(json.dumps(sidecar, indent=2) + '\n')
     (out / 'native-verification.json').write_text(json.dumps({
-        'schema': 1, 'app': 'photoshop', 'status': 'native-verified', 'recipe': 'smart_object_layout',
+        'schema': 1, 'app': 'photoshop', 'status': native_status(out, 'photoshop', p['script_sha256']), 'recipe': 'smart_object_layout',
         'psd_sha256': digest(out / 'layout.psd'), 'script_sha256': p['script_sha256'], 'report': report}, indent=2) + '\n')
     return sidecar
 

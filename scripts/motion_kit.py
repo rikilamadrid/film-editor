@@ -19,6 +19,7 @@ import argparse
 import copy
 import hashlib
 import importlib
+import contextlib
 import json
 import math
 import os
@@ -35,7 +36,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import geodata  # noqa: E402
+import resource_ledger  # noqa: E402
 import storage  # noqa: E402
+import storage_plan  # noqa: E402
 
 def _local_style_hash(style):
     return hashlib.sha256(json.dumps({"palette": style["palette"], "type": style["type"], "map": style["map"]},
@@ -2840,14 +2843,23 @@ def render_component(component, style_path, content_path, out, size=(1920, 1080)
         mov = out / f"{name}.mov"
         if not spec_only:
             storage.gate(out, "package", need_gb=max(0.1, dur * 0.05))
-            if win:
-                with tempfile.TemporaryDirectory(prefix="fe-kit-win-") as td:
-                    a, b = Path(td) / "map.mov", Path(td) / "matte.mov"
-                    run_renderer(out / "spec.json", "--mov", a, size=size)
-                    run_renderer(out / "window.spec.json", "--mov", b, size=size)
-                    merge_window(a, b, mov)
-            else:
-                run_renderer(out / "spec.json", "--mov", mov, size=size)
+            # Claim the space for the length of the render, so a second render started now sees it as taken. A window
+            # renders two movies and merges a third, hence the factor.
+            est = storage_plan.estimate("prores4444_alpha", max(dur, 0.1), size[0], size[1], fps)
+            need = (est["output_bytes"] * (3 if win else 1)) + est["scratch_bytes"]
+            with contextlib.ExitStack() as stack:
+                try:
+                    stack.enter_context(resource_ledger.claim("motion_kit", name, need, str(out)))
+                except ValueError as e:
+                    raise KitError(f"not enough room to render {name} safely alongside other jobs: {e}")
+                if win:
+                    with tempfile.TemporaryDirectory(prefix="fe-kit-win-") as td:
+                        a, b = Path(td) / "map.mov", Path(td) / "matte.mov"
+                        run_renderer(out / "spec.json", "--mov", a, size=size)
+                        run_renderer(out / "window.spec.json", "--mov", b, size=size)
+                        merge_window(a, b, mov)
+                else:
+                    run_renderer(out / "spec.json", "--mov", mov, size=size)
         rm = json.loads(rman.read_text()) if rman.is_file() else {}
         rman.unlink(missing_ok=True)
         cues = json.loads(cue_path.read_text())

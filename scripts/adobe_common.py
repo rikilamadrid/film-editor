@@ -6,6 +6,7 @@ Adobe may still be executing the request after its client exits.
 import contextlib
 import fcntl
 import hashlib
+import hmac
 import json
 import os
 import shutil
@@ -37,6 +38,53 @@ def storage_check(path, reserve=512 * 1024**2, need=None):
     limit = FLOOR if need is None else need
     if shutil.disk_usage(p).free - reserve < limit:
         raise AdobeError('Adobe work refused: must retain %g GiB free after estimated output' % (limit / 1024**3))
+
+
+def _attestation_key():
+    """A per-installation secret (0600, in the data home, never printed). It signs what the transport really ran."""
+    path = data_home() / 'attest.key'
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, 'wb') as f:
+                f.write(os.urandom(32))
+        except FileExistsError:
+            pass
+    return path.read_bytes()
+
+
+def _sign(payload):
+    return hmac.new(_attestation_key(), json.dumps(payload, sort_keys=True).encode(), hashlib.sha256).hexdigest()
+
+
+def transport_attestation(app, script_sha256, generation):
+    """Signed record that this script was dispatched to this application under this lease generation."""
+    payload = {'app': app, 'script_sha256': script_sha256, 'generation': generation}
+    return {'payload': payload, 'sig': _sign(payload)}
+
+
+def attested(out, app, script_sha256):
+    """True only when out/transport.json carries a valid signature for this app and script.
+
+    A native-verified status needs this: a hand-written report, a copied folder or a file from another machine has
+    no valid signature. It proves provenance, not correctness, and it is not a defence against someone who reads the
+    installation key; Adobe's own readback fields still have to match.
+    """
+    try:
+        t = json.loads((Path(out) / 'transport.json').read_text())
+        a = t['attestation']
+        p = a['payload']
+        return (t.get('state') == 'returned' and t.get('app') == app and p == {'app': app, 'script_sha256': script_sha256,
+                'generation': p['generation']} and t.get('script_sha256') == script_sha256
+                and hmac.compare_digest(a['sig'], _sign(p)))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def native_status(out, app, script_sha256):
+    """'native-verified' only with a valid transport attestation; otherwise the observation is only 'native-inspected'."""
+    return 'native-verified' if attested(out, app, script_sha256) else 'native-inspected'
 
 
 def atomic_json(path, value):
@@ -170,7 +218,7 @@ def run_script(app, script_path, output_dir, verify=None, pre_dispatch=None, est
     if estimate is None:  # a generated script builds a project or still; it renders no movie
         import storage_plan
         estimate = storage_plan.estimate('script_light')
-    with application_operation(app, out, estimate=estimate):
+    with application_operation(app, out, estimate=estimate) as lease:
         readiness = readiness_probe(app, out)
         if pre_dispatch is not None:
             pre_dispatch()
@@ -181,9 +229,10 @@ def run_script(app, script_path, output_dir, verify=None, pre_dispatch=None, est
             raise AdobeError('Adobe timed out; result uncertain. Inspect app/report; do not retry.') from e
         if p.returncode:
             raise AdobeError('Adobe refused/failed. Check macOS Automation permission or app dialog; do not retry: ' + p.stderr.strip())
-        atomic_json(out / 'transport.json', {'app': app, 'state': 'returned',
-                    'script_sha256': hashlib.sha256(script.read_bytes()).hexdigest(),
-                    'stdout': p.stdout.strip(), 'readiness': readiness})
+        script_sha = hashlib.sha256(script.read_bytes()).hexdigest()
+        atomic_json(out / 'transport.json', {'app': app, 'state': 'returned', 'script_sha256': script_sha,
+                    'stdout': p.stdout.strip(), 'readiness': readiness,
+                    'attestation': transport_attestation(app, script_sha, lease['generation'])})
         if verify is not None:
             verify()
     return p.stdout.strip()

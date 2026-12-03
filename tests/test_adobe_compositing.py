@@ -17,6 +17,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from adobe_attest import sign_transport  # noqa: E402
 import adobe_ae as ae
 import adobe_ae_composite as comp
 import adobe_common
@@ -26,11 +28,15 @@ import adobe_ps_subject as subject
 import adobe_qa as qa
 
 
-def png(path, w=64, h=48, alpha=False, colour=(0x80, 0x40, 0x20)):
+def png(path, w=64, h=48, alpha=False, colour=(0x80, 0x40, 0x20), cutout=False):
     def chunk(kind, data):
         return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff)
     px = bytes(colour) + (b'\xff' if alpha else b'')
-    raw = b''.join(b'\x00' + px * w for _ in range(h))
+    if cutout:      # left third fully transparent, the rest opaque: what a real isolated subject looks like
+        clear = bytes(colour) + b'\x00'
+        raw = b''.join(b'\x00' + clear * (w // 3) + px * (w - w // 3) for _ in range(h))
+    else:
+        raw = b''.join(b'\x00' + px * w for _ in range(h))
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6 if alpha else 2, 0, 0, 0))
                      + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
@@ -280,6 +286,7 @@ class NativeReadback(Fixture):
         (out / 'composition.aep').write_bytes(b'SYNTHETIC AEP FIXTURE ONLY')
         ihdr = b'IHDR' + struct.pack('>IIBBBBB', config['width'], config['height'], 8, 6, 0, 0, 0)
         (out / 'poster.png').write_bytes(b'\x89PNG\r\n\x1a\n' + struct.pack('>I', 13) + ihdr + struct.pack('>I', zlib.crc32(ihdr) & 0xffffffff))
+        sign_transport(out, 'after-effects')
         return out
 
     def test_matching_evidence_verifies_offline(self):
@@ -436,7 +443,8 @@ class PhotoshopSubject(unittest.TestCase):
                   'has_mask': True, 'mask_feather': 2, 'subject_bounds': [10, 5, 40, 44]}
         (out / 'subject-report.json').write_text(json.dumps(report))
         psd_header(out / 'subject.psd', 64, 48)
-        png(out / 'subject.png', 64, 48, alpha=True)
+        png(out / 'subject.png', 64, 48, alpha=True, cutout=True)
+        sign_transport(out, 'photoshop')
         sidecar = subject.verify(out, self.root)
         self.assertIn('photo.png', sidecar['inputs'])
         self.assertEqual(json.loads((out / 'native-verification.json').read_text())['status'], 'native-verified')
@@ -525,6 +533,53 @@ class RecipeMapping(Fixture):
                                    self.root / 'graphics/mapped', self.root)
         request = json.loads((Path(out) / 'request.json').read_text())
         self.assertEqual(request['style'], {'ink': '#112233', 'accent': '#E0654A', 'paper': '#EDE6D6', 'font': 'Futura-Bold'})
+
+
+class VerificationCannotBeForged(Fixture):
+    """A hand-written or copied report must not establish native-verified."""
+
+    def test_subject_full_canvas_selection_and_opaque_png_do_not_pass(self):
+        import tempfile as tf
+        with tf.TemporaryDirectory() as d:
+            root = Path(d)
+            png(root / 'photo.png', 64, 48)
+            out = root / 'v'
+            subject.build(root / 'photo.png', out, root, {'feather': 2})
+            base = {'status': 'saved', 'reopened': True, 'mode': 'select_subject', 'layers': 2, 'width': 64, 'height': 48,
+                    'has_mask': True, 'mask_feather': 2}
+            psd_header(out / 'subject.psd', 64, 48)
+            sign_transport(out, 'photoshop')
+            png(out / 'subject.png', 64, 48, alpha=True, cutout=True)
+            (out / 'subject-report.json').write_text(json.dumps(dict(base, subject_bounds=[0, 0, 64, 48])))
+            with self.assertRaisesRegex(ValueError, 'whole canvas'):
+                subject.verify(out, root)                      # select-all
+            (out / 'subject-report.json').write_text(json.dumps(dict(base, subject_bounds=[10, 5, 40, 44])))
+            png(out / 'subject.png', 64, 48, alpha=True)       # RGBA but every pixel opaque
+            with self.assertRaisesRegex(ValueError, 'not a cutout'):
+                subject.verify(out, root)
+            png(out / 'subject.png', 64, 48, alpha=True, cutout=True)
+            self.assertEqual(subject.verify(out, root)['kind'], 'splice87/derived-asset')
+
+    def test_subject_report_is_only_inspected_without_a_signed_transport(self):
+        import tempfile as tf
+        with tf.TemporaryDirectory() as d:
+            root = Path(d)
+            png(root / 'photo.png', 64, 48)
+            out = root / 'v'
+            subject.build(root / 'photo.png', out, root, {'feather': 2})
+            psd_header(out / 'subject.psd', 64, 48)
+            png(out / 'subject.png', 64, 48, alpha=True, cutout=True)
+            (out / 'subject-report.json').write_text(json.dumps({
+                'status': 'saved', 'reopened': True, 'mode': 'select_subject', 'layers': 2, 'width': 64, 'height': 48,
+                'has_mask': True, 'mask_feather': 2, 'subject_bounds': [10, 5, 40, 44]}))
+            subject.verify(out, root)                          # a person typed this report: no transport.json at all
+            self.assertEqual(json.loads((out / 'native-verification.json').read_text())['status'], 'native-inspected')
+            (out / 'transport.json').write_text(json.dumps({'app': 'photoshop', 'state': 'returned'}))
+            subject.verify(out, root)
+            self.assertEqual(json.loads((out / 'native-verification.json').read_text())['status'], 'native-inspected')
+            other = sign_transport(out, 'photoshop', script_sha256='0' * 64)   # signed, but for a different script
+            subject.verify(out, root)
+            self.assertEqual(json.loads((out / 'native-verification.json').read_text())['status'], 'native-inspected')
 
 
 if __name__ == '__main__':

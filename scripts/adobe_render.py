@@ -24,6 +24,10 @@ def render(package, renderer=DEFAULT_RENDERER):
     if not project.is_file() or project.is_symlink() or movie.exists() or movie.is_symlink():
         raise AdobeError('Missing project or existing render; use a fresh package')
     native = json.loads((out/'native-verification.json').read_text())
+    from adobe_common import attested
+    if not attested(out, 'after-effects', hashlib.sha256((out/'build.jsx').read_bytes()).hexdigest()):
+        raise AdobeError('No signed transport record for this package: the project was not created by a real, leased '
+                         'After Effects run here; refuse render')
     if (native.get('schema') != 1 or native.get('status') != 'native-verified'
             or native.get('app') != 'after-effects' or native.get('config') != config
             or native.get('project_sha256') != hashlib.sha256(project.read_bytes()).hexdigest()

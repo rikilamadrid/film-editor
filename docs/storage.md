@@ -37,6 +37,18 @@ Root cause of the large temporary files: every session wrote wherever was conven
 - `resource_ledger.py graphics PRODUCTION` plans older versions of the same graphic (`name_v01`, `name_v02`) beyond the newest, minus every version an editable project references (Premiere by exact path, After Effects and Photoshop files by name). It is a plan; nothing moves. On the On the Road production it found 63 older versions all referenced by editable projects and only 0.99 GiB releasable, so retiring versions does not fix that production's 13 GB of graphics. The saving there has to come from rendering less.
 - Stale scratch from other sessions is handled only by `storage.py hygiene`, which acts on age and open files, never on a running session's folder.
 
+## Where these tools are actually invoked
+
+Checked by searching the scripts, not assumed:
+
+| Tool | Called by | Enforced? |
+|---|---|---|
+| `storage.py` gate and preflight | `native_build`, `native_finish`, `remaster`, `plan_preview`, `motion_kit`, `takeout_*`, `yt_acquire`, `geodata`, `session.py startup` | Yes: the script refuses at a restricted tier |
+| `storage_plan` workload requirement | every Adobe operation (`adobe_common.run_script` and `application_operation`) and the After Effects render | Yes |
+| `resource_ledger.claim` | `motion_kit` render (reserves the render's estimated space while it runs) and `scratch.job_dir` | Yes for those two |
+| `scratch.py` job folders | agents that follow `references/orchestration.md` and `references/sound-mixing.md` | **No**: a documented rule, not enforced by any script. `session.py status` shows what is large |
+| `native_finish`, `remaster`, `plan_preview` exports | gate only | They do not reserve space, so two exports at once can still both pass the gate |
+
 ## Measured: a cheaper codec is not a free saving
 
 A 4 s sample of an opaque-looking full-frame plate (ProRes 4444, 12-bit 4:4:4 with alpha) was re-encoded as ProRes 422 HQ: 173 MB became 116 MB (33 % smaller), but the result differs from the original by only 36.9 dB PSNR, and 4:2:2 subsampling softens coloured type edges. That is not a no-loss change, so SPLICE 87 keeps 4444 for graphics and does not switch codec automatically. Real savings have to come from rendering fewer and shorter intermediates, reusing renders by content address, and holding superseded versions.

@@ -20,6 +20,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -128,11 +129,12 @@ def publish(tag, pr, repo, title=None):
     print(f"ok  pushed {tag}")
     notes = Path(repo) / "docs" / "releases" / f"{version}.md"
     notes_text = file_at(repo, sha, f"docs/releases/{version}.md")
-    tmp = Path(repo) / ".git" / f"release-notes-{version}.md"
-    tmp.write_text(notes_text)
-    run(["gh", "release", "create", tag, "--verify-tag", "--latest", "--title", title or f"SPLICE 87 {version}",
-         "--notes-file", str(tmp)], repo)
-    tmp.unlink(missing_ok=True)
+    # A temporary file outside the checkout: in a git worktree `.git` is a file, so nothing can be written inside it.
+    with tempfile.TemporaryDirectory(prefix="splice87-release-") as td:
+        tmp = Path(td) / f"release-notes-{version}.md"
+        tmp.write_text(notes_text)
+        run(["gh", "release", "create", tag, "--verify-tag", "--latest", "--title", title or f"SPLICE 87 {version}",
+             "--notes-file", str(tmp)], repo)
     print(f"ok  GitHub release {tag} published (notes from {notes.relative_to(repo)} at {sha[:9]})")
 
 

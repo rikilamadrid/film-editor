@@ -16,6 +16,8 @@ import adobe_ae as AE
 import adobe_common as C
 import adobe_render as R
 import session
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from adobe_attest import sign_transport  # noqa: E402
 
 
 class NativeRenderer(unittest.TestCase):
@@ -38,9 +40,7 @@ class NativeRenderer(unittest.TestCase):
         ihdr = b'IHDR' + struct.pack('>IIBBBBB', 640, 360, 8, 6, 0, 0, 0)
         png = b'\x89PNG\r\n\x1a\n' + struct.pack('>I', 13) + ihdr + struct.pack('>I', zlib.crc32(ihdr) & 0xffffffff)
         (self.package / 'poster.png').write_bytes(png)
-        (self.package / 'transport.json').write_text(json.dumps({
-            'state': 'returned', 'app': 'after-effects', 'project_sha256': self.project_digest, 'evidence': self.evidence,
-            'script_sha256': hashlib.sha256((self.package / 'build.jsx').read_bytes()).hexdigest()}))
+        sign_transport(self.package, 'after-effects')
         (self.package / 'native-verification.json').write_text(json.dumps({
             'schema': 1, 'status': 'native-verified', 'app': 'after-effects', 'config': self.config,
             'project_sha256': self.project_digest, 'evidence': self.evidence,
@@ -159,6 +159,13 @@ class NativeRenderer(unittest.TestCase):
             with self.assertRaisesRegex(C.AdobeError, 'Malformed'):
                 R.render(self.package, renderer='synthetic-aerender')
         self.assert_uncertain()
+
+    def test_render_refuses_a_package_without_a_signed_transport(self):
+        (self.package / 'transport.json').write_text(json.dumps({'state': 'returned', 'app': 'after-effects'}))
+        with patch.object(R.subprocess, 'run') as process:
+            with self.assertRaisesRegex(C.AdobeError, 'signed transport'):
+                R.render(self.package, renderer='synthetic-aerender')
+        process.assert_not_called()
 
     def test_decode_failure_preserves_uncertain_lease(self):
         def process(command, **kwargs):

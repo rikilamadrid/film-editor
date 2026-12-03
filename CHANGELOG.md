@@ -8,8 +8,15 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## 1.16.1 — 2026-12-03
 
+### Changed
+
+- Native verification is now attested: `adobe_common.run_script` signs what it dispatched (application, script hash, lease generation) in `transport.json`; `native-verified` needs that signature (`native_status`), otherwise `native-inspected`, and the After Effects renderer refuses an unsigned package. A hand-written report can no longer establish a verified capability. `docs/adobe-capabilities.md` lists what each experimental capability still needs.
+- Subject isolation verification rejects a selection covering the whole canvas and a PNG that is not a cutout (it samples the alpha).
+- The graphics renderer (`motion_kit`) claims its estimated space in the reservation ledger while it renders, so a concurrent render sees it as taken. `docs/storage.md` records which tools are enforced by code and which are only conventions.
+
 ### Fixed
 
+- `tools/release.py publish` works from a git worktree (the notes file is written outside the checkout; it failed creating the 1.16.0 GitHub release).
 - `scratch.py report` and `session.py status` found no harness scratch folders: the glob narrowed during review no longer matched the real layout (`claude-<uid>/<project>/<session>/scratchpad`). A test now checks a real path. `SKILL.md` routing names `scratch.py` job folders and `resource_ledger.py` reservations.
 
 ## 1.16.0 — 2026-12-03

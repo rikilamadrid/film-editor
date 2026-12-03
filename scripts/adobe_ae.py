@@ -401,11 +401,12 @@ def run_package(package):
     verified = {}
 
     def readback():
-        from adobe_common import atomic_json
+        from adobe_common import atomic_json, native_status
         wait_for_native_files(out)
         verified.update(verify_native(out, config))
         atomic_json(out / 'native-verification.json', {
-            'schema': 1, 'app': 'after-effects', 'status': 'native-verified',
+            'schema': 1, 'app': 'after-effects',
+            'status': native_status(out, 'after-effects', hashlib.sha256(expected).hexdigest()),
             'project_sha256': hashlib.sha256((out / 'composition.aep').read_bytes()).hexdigest(),
             'script_sha256': hashlib.sha256(expected).hexdigest(),
             'config': config, 'evidence': verified})
@@ -504,7 +505,8 @@ def verify_package(package):
         if manifest.get('schema') != 'splice87/adobe-package/1' or manifest.get('app') != 'after-effects' or manifest.get('script_sha256') != digest:
             raise ValueError('package manifest mismatch')
         evidence = verify_native(out, config)
-        record = {'schema': 1, 'app': 'after-effects', 'status': 'native-verified',
+        from adobe_common import native_status
+        record = {'schema': 1, 'app': 'after-effects', 'status': native_status(out, 'after-effects', digest),
                   'project_sha256': hashlib.sha256((out / 'composition.aep').read_bytes()).hexdigest(),
                   'script_sha256': digest, 'config': config, 'evidence': evidence,
                   'scope': 'saved native outputs and exact current-project observation; no render or reopen claim'}
