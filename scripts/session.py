@@ -15,9 +15,11 @@ account. It never switches accounts or credentials and never kills a process.
   session.py connector [--node PATH --server PATH] [--check]   where this machine's premiere-connector lives
   session.py preflight --project ROOT [--wait S] [--timeout S]  live get_status probe and denied-tool refusal check
   session.py startup   --project ROOT [--expect-project NAME] [--wait S] [--timeout S] [--note TEXT]
-                       the mandatory production start of the Premiere operator: connector live with the panel
-                       connected and an active project named, a denied tool refused, then the exclusive
-                       Premiere lease claimed and verified. Exit 0 only when all three hold.
+                       [--accept-outdated "REASON"]
+                       the mandatory production start of the Premiere operator: install currency (an install older
+                       than the latest approved release needs --accept-outdated, logged), connector live with the
+                       panel connected and an active project named, a denied tool refused, then the exclusive
+                       Premiere lease claimed and verified. Exit 0 only when all of them hold.
 
 Handoff leftovers come in two kinds. --agents: sub-agents inside the outgoing
 harness process; they end when it ends, so once that process is confirmed gone
@@ -675,11 +677,32 @@ def deny_rules(env, project):
     return None
 
 
+def install_currency():
+    """install_currency.check() or None; never raises (the currency report must not break a session)."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import install_currency as ic
+        r = ic.check()
+        return r, ic.summary_lines(r)
+    except Exception as e:                         # noqa: BLE001
+        return None, [f"unavailable ({e.__class__.__name__}: {e})"]
+
+
+def print_install(lines):
+    for i, line in enumerate(lines):
+        print(("install     : " if i == 0 else "              ") + line if not line.startswith("WARNING") else line)
+
+
 def cmd_status(a):
     env = environment(a.harness)
     auth, entry = authorisation(env)
     project = project_dir(a.project)
     blockers, notes = [], []
+    cur, lines = install_currency()
+    print_install(lines)
+    if cur and cur["verdict"] == "outdated":
+        notes.append("outdated install: `startup` will not report READY without --accept-outdated \"REASON\" "
+                     f"(update: {cur['update_command']})")
 
     print(f"environment : {env['harness']} · {env['config_dir']} · account {env['account']}"
           + (" · HARNESS OVERRIDDEN ON THE COMMAND LINE" if env["harness_overridden"] else ""))
@@ -1413,6 +1436,22 @@ def cmd_startup(a):
     alone. With --expect-project, step 0 (app_lifecycle.py) first launches Premiere if needed and opens or creates the
     production's own project when nothing else is open; the checks themselves mutate nothing."""
     project = project_dir(a.project)
+    print("-- install currency (install_currency.py; never updates anything)")
+    cur, lines = install_currency()
+    print_install(lines)
+    accepted = (getattr(a, "accept_outdated", None) or "").strip()
+    install_note = f"install {cur['verdict']}" if cur else "install currency unchecked"
+    if cur and cur["verdict"] == "outdated":
+        if len(accepted) < 8:
+            print("BLOCKED: WARNING: outdated install. Update first (the command above; never automatic), or, on "
+                  "the director's word, run startup again with --accept-outdated \"REASON\" (recorded).")
+            print("startup     : NOT READY — outdated install")
+            return 2
+        log_event(project, {"event": "accept-outdated", "by": environment(a.harness), "reason": accepted,
+                            "installed": cur["version"], "commit": cur.get("commit"),
+                            "latest": cur["release"].get("latest"), "skill_dir": cur["skill_dir"]})
+        print(f"WARNING: outdated install accepted for this start: {accepted!r} (logged in .film-editor/handoffs.jsonl)")
+        install_note = f"install OUTDATED (accepted: {accepted})"
     if a.expect_project and not getattr(a, "no_lifecycle", False):
         print("-- 0. application lifecycle (app_lifecycle.py ensure)")
         rc = lifecycle_ensure(project, a.expect_project, wait=a.wait, timeout=a.timeout)
@@ -1468,7 +1507,7 @@ def cmd_startup(a):
                         "storage RESTRICTED: renders, exports, packages, imports and extraction are refused")
     except (Exception, SystemExit) as e:          # storage never blocks editing; it gates disk-intensive jobs itself
         print(f"storage     : unavailable ({e})")
-    print(f"startup     : READY — sole Premiere operator for {project.name} ({name}); {storage_line}; "
+    print(f"startup     : READY — sole Premiere operator for {project.name} ({name}); {storage_line}; {install_note}; "
           "run `check --premiere` before each batch of mutations")
     return 0
 
@@ -1520,6 +1559,9 @@ def main():
     s.add_argument("--timeout", type=float, help="seconds per connector call (default 90)")
     s.add_argument("--note", default="", help="recorded with the lease claim")
     s.add_argument("--no-lifecycle", action="store_true", help="skip the automatic launch/connect/open-or-create step")
+    s.add_argument("--accept-outdated", metavar="REASON",
+                   help="report READY although the install is older than the latest approved release (the "
+                        "director's word; the reason is logged)")
     s = sub.add_parser("authorise")
     s.add_argument("--label", required=True)
     s.add_argument("--basis", required=True, help="what the director said, quoted, and when")

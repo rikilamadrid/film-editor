@@ -316,6 +316,36 @@ class StartupLease(unittest.TestCase):
         self.S.other_sessions = lambda project, env: None
         self.assertTrue(self.S.exclusive_premiere(self.me, self.project.resolve()))
 
+    def test_outdated_install_refuses_ready_before_anything_else(self):
+        with mock.patch.dict(os.environ, {"SPLICE87_LATEST_RELEASE": "v999.0.0"}):
+            rc, out = self.startup(expect="Sandbox.prproj")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("WARNING: outdated install", out)
+        self.assertIn("pull --ff-only", out)
+        self.assertIn("startup     : NOT READY — outdated install", out)
+        self.assertNotIn("-- 1-2.", out)                       # no connector, no lease, no lifecycle
+        self.assertFalse((self.home / "premiere-lease.json").exists())
+
+    def test_outdated_install_accepted_with_a_reason_is_logged_and_ready(self):
+        a = argparse.Namespace(project=str(self.project), expect_project="Sandbox.prproj", wait=1.0, timeout=20.0,
+                               note="", harness=None, accept_outdated="director: finish tonight's export first")
+        with mock.patch.dict(os.environ, {"SPLICE87_LATEST_RELEASE": "v999.0.0"}):
+            rc, out = self.quiet(self.S.cmd_startup, a)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("startup     : READY", out)
+        self.assertIn("install OUTDATED (accepted: director: finish tonight's export first)", out)
+        log = [json.loads(l) for l in (self.project / ".film-editor" / "handoffs.jsonl").read_text().splitlines()]
+        ev = [e for e in log if e.get("event") == "accept-outdated"]
+        self.assertEqual(ev[0]["latest"], "v999.0.0")
+        self.assertEqual(ev[0]["reason"], "director: finish tonight's export first")
+
+    def test_newer_than_release_is_only_a_note(self):
+        with mock.patch.dict(os.environ, {"SPLICE87_LATEST_RELEASE": "v0.0.1"}):
+            rc, out = self.startup(expect="Sandbox.prproj")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("note: newer than the latest release", out)
+        self.assertIn("install ahead", out)
+
     def test_premiere_lease_for_another_project_is_not_exclusive_here(self):
         rc, out = self.startup()
         self.assertEqual(rc, 0, out)

@@ -8,6 +8,14 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+### Added
+- Install currency check (`scripts/install_currency.py`): `session.py startup` and `status` report the installed
+  version and commit, the latest approved release (GitHub releases, else remote tags; cached 6 h in
+  `~/.splice87/release-check.json`; offline is "unknown", never a failure) and a hashed capability inventory
+  (Studio registry ids, scripts, technique cards) against the release and `origin/main`. An install older than the
+  latest release makes startup `NOT READY` unless `--accept-outdated "REASON"` is given (logged); it never updates
+  anything and prints the update command. Tests: `tests/test_install_currency.py`, `tests/test_premiere_client.py`.
+
 ### Security
 - Studio registry previews run sandboxed (#25): `preview.generate_argv` (argv list) runs only repository scripts
   (`scripts/…`) and known tools (ffmpeg, ffprobe, python3, swift); a legacy `preview.generate` shell string is

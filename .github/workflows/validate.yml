@@ -63,6 +63,7 @@ jobs:
       - name: Premiere client and connector preflight (fake MCP server, no Premiere)
         run: |
           python3 splice87/tests/test_premiere_client.py
+          python3 splice87/tests/test_install_currency.py
           python3 splice87/tests/test_native_build.py
       - name: Storage policy, gate, relocation and hygiene (synthetic files)
         run: python3 splice87/tests/test_storage_policy.py
