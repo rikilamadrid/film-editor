@@ -71,6 +71,7 @@ jobs:
         run: |
           python3 splice87/tests/test_storage_policy.py
           python3 splice87/tests/test_production_roots.py
+          python3 splice87/tests/test_production_migrate.py
       - name: Production lifecycle (synthetic productions and vault)
         run: python3 splice87/tests/test_lifecycle.py
       - name: Song manifest and title consistency (synthetic songs, fake whisper-cli)
