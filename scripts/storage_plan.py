@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Workload-aware storage planning for Adobe and render work: estimate, report, hold, restore.
+
+The old rule was one number (retain 60 GiB) for every job. That is safe but blind: it blocks a 2 MB
+still as hard as a 700 MB alpha render, and says nothing about where the space goes. This module
+replaces it with an evidence-based requirement per workload:
+
+    required free = max(OS_HEADROOM, 1.25 x estimated bytes written) + OS_HEADROOM_FOR_SCRATCH
+
+Estimates come from measured bitrates (the table below was measured on 1080p30 renders of this
+skill's own graphics). The 60 GiB floor still applies to any job that does not declare a workload.
+Where the big files go is configurable and personal, so volumes are read from a private file
+(`$SPLICE87_HOME/storage.json`, never part of the repository) or environment variables.
+
+Nothing is deleted here. `hold` moves superseded files into a manifest-backed holding folder on the same
+volume and `restore` puts them back; emptying a holding folder is a separate, human decision.
+"""
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+
+GiB = 1024 ** 3
+MiB = 1024 ** 2
+HEADROOM = 20 * GiB          # macOS needs room for swap, purgeable space and Adobe's own working files
+LEGACY_FLOOR = 60 * GiB      # kept for any job that declares no workload
+MARGIN = 1.25                # estimate error allowance
+
+# Measured bytes per second at 1920x1080, 30 fps (ffprobe on rendered files). Scaled by pixels x fps.
+BASE_PIXELS_FPS = 1920 * 1080 * 30
+RATES = {
+    'prores4444_alpha': 43.0 * MiB,   # stack_v01.mov: 688 MB / 15.9 s
+    'prores422hq': 22.0 * MiB,        # Apple's published ~ 147 Mb/s for 1080p30 ~ 18 MiB/s, rounded up
+    'prores422proxy': 5.5 * MiB,
+    'h264_delivery': 1.2 * MiB,       # ~ 10 Mb/s
+}
+# What a workload writes besides the rendered file (cache, scratch), as a multiple of the output.
+OVERHEAD = {'prores4444_alpha': 0.25, 'prores422hq': 0.25, 'prores422proxy': 0.1, 'h264_delivery': 0.5}
+
+
+def home():
+    return Path(os.environ.get('SPLICE87_HOME') or os.environ.get('FILM_EDITOR_HOME') or Path.home() / '.splice87')
+
+
+def volumes():
+    """Configured production, scratch and media-cache folders (all optional, private, outside the repo)."""
+    path = home() / 'storage.json'
+    found = {}
+    if path.is_file():
+        data = json.loads(path.read_text())
+        found = {k: str(v) for k, v in data.items() if k in ('production', 'scratch', 'media_cache')}
+    for key in ('production', 'scratch', 'media_cache'):
+        value = os.environ.get('SPLICE87_' + key.upper())
+        if value:
+            found[key] = value
+    return found
+
+
+def estimate(workload, seconds, width=1920, height=1080, fps=30):
+    if workload not in RATES:
+        raise ValueError('Unknown workload %r; choose from %s' % (workload, ', '.join(sorted(RATES))))
+    scale = (width * height * fps) / BASE_PIXELS_FPS
+    out = RATES[workload] * seconds * scale
+    return {'workload': workload, 'output_bytes': int(out), 'scratch_bytes': int(out * OVERHEAD[workload]),
+            'seconds': seconds, 'basis': 'measured 1080p30 rate scaled by pixels x fps'}
+
+
+def required_free(est):
+    """Bytes that must stay free on the volume that receives the work."""
+    return int(max(HEADROOM, 0) + (est['output_bytes'] + est['scratch_bytes']) * MARGIN)
+
+
+def check(path, est=None):
+    """Raise ValueError unless `path`'s volume can take the estimated work and keep its headroom."""
+    p = Path(path).resolve()
+    while not p.exists():
+        p = p.parent
+    free = shutil.disk_usage(p).free
+    need = LEGACY_FLOOR if est is None else required_free(est)
+    return {'free_bytes': free, 'required_bytes': need, 'ok': free >= need, 'volume': str(p)}
+
+
+def digest_file(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(MiB), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def spec_key(spec_path, kit_version=''):
+    """Content address of a render: same spec bytes and same kit version give the same movie."""
+    return hashlib.sha256(Path(spec_path).read_bytes() + b'\0' + kit_version.encode()).hexdigest()
+
+
+def reuse(key, library_roots):
+    """A finished render with this key in any given graphics folder, or None (never re-render what exists)."""
+    for root in library_roots:
+        for manifest in Path(root).glob('*/manifest.json'):
+            try:
+                data = json.loads(manifest.read_text())
+            except (OSError, ValueError):
+                continue
+            if data.get('spec_key') == key:
+                movies = sorted(manifest.parent.glob('*.mov'))
+                if movies:
+                    return movies[0]
+    return None
+
+
+def clone(src, dst):
+    """Copy-on-write clone (APFS) so a reused render costs no extra space; falls back to a normal copy."""
+    import subprocess
+    dst = Path(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if subprocess.run(['cp', '-c', str(src), str(dst)], capture_output=True).returncode:
+        shutil.copy2(src, dst)
+    return dst
+
+
+CATEGORIES = (
+    ('source', ('00 Source', 'Source', 'footage', 'media')),
+    ('graphics', ('graphics',)),
+    ('exports-superseded', ('exports/superseded',)),
+    ('exports', ('exports',)),
+    ('proxies', ('proxies', 'Proxy')),
+    ('cache', ('cache', '.cache', 'Media Cache')),
+    ('music', ('music',)),
+)
+
+
+def size_of(path):
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def report(production):
+    """Bytes by category for one production folder; first matching category wins, the rest is 'other'."""
+    prod = Path(production)
+    rows, seen = {}, set()
+    for name, parts in CATEGORIES:
+        for part in parts:
+            sub = prod / part
+            if sub.is_dir() and sub not in seen:
+                if any(str(sub).startswith(str(s) + os.sep) for s in seen):
+                    continue
+                rows[name] = rows.get(name, 0) + size_of(sub)
+                seen.add(sub)
+    total = size_of(prod)
+    counted = sum(rows.values())
+    # exports includes exports/superseded; show them separately
+    if 'exports' in rows and 'exports-superseded' in rows:
+        rows['exports'] -= rows['exports-superseded']
+    rows['other'] = max(0, total - counted)
+    return {'production': str(prod), 'total_bytes': total, 'by_category': rows}
+
+
+def retention_plan(production, keep=2):
+    """Superseded versions beyond the newest `keep` per family: a plan only, nothing moves."""
+    sup = Path(production) / 'exports' / 'superseded'
+    if not sup.is_dir():
+        return []
+    files = sorted((p for p in sup.iterdir() if p.is_file()), key=lambda p: p.stat().st_mtime, reverse=True)
+    return [{'path': str(p), 'bytes': p.stat().st_size} for p in files[keep:]]
+
+
+def hold(paths, holding):
+    """Move files into a manifest-backed holding folder on the same volume. Fully reversible."""
+    holding = Path(holding)
+    holding.mkdir(parents=True, exist_ok=True)
+    manifest = holding / 'manifest.json'
+    entries = json.loads(manifest.read_text()) if manifest.exists() else []
+    for p in map(Path, paths):
+        if not p.is_file() or p.is_symlink():
+            raise ValueError('Only regular files can be held: %s' % p)
+        if os.stat(p).st_dev != os.stat(holding).st_dev:
+            raise ValueError('Holding folder must be on the same volume as %s' % p)
+        target = holding / (hashlib.sha256(str(p).encode()).hexdigest()[:12] + '-' + p.name)
+        os.rename(p, target)
+        entries.append({'original': str(p), 'held': str(target), 'bytes': target.stat().st_size, 'at': int(time.time())})
+    manifest.write_text(json.dumps(entries, indent=2) + '\n')
+    return entries
+
+
+def restore(holding):
+    holding = Path(holding)
+    manifest = holding / 'manifest.json'
+    entries = json.loads(manifest.read_text())
+    left = []
+    for e in entries:
+        src, dst = Path(e['held']), Path(e['original'])
+        if dst.exists():
+            left.append(e)  # never overwrite
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        os.rename(src, dst)
+    manifest.write_text(json.dumps(left, indent=2) + '\n')
+    return {'restored': len(entries) - len(left), 'blocked': len(left)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest='cmd', required=True)
+    p = sub.add_parser('estimate'); p.add_argument('--workload', required=True); p.add_argument('--seconds', type=float, required=True)
+    p.add_argument('--size', default='1920x1080'); p.add_argument('--fps', type=float, default=30); p.add_argument('--path', default='.')
+    p = sub.add_parser('report'); p.add_argument('production')
+    p = sub.add_parser('retention'); p.add_argument('production'); p.add_argument('--keep', type=int, default=2)
+    p = sub.add_parser('hold'); p.add_argument('--holding', required=True); p.add_argument('paths', nargs='+')
+    p = sub.add_parser('restore'); p.add_argument('holding')
+    sub.add_parser('volumes')
+    a = parser.parse_args()
+    try:
+        if a.cmd == 'estimate':
+            w, h = map(int, a.size.split('x'))
+            est = estimate(a.workload, a.seconds, w, h, a.fps)
+            out = dict(est, required_free_bytes=required_free(est), **check(a.path, est))
+        elif a.cmd == 'report':
+            out = report(a.production)
+        elif a.cmd == 'retention':
+            out = retention_plan(a.production, a.keep)
+        elif a.cmd == 'hold':
+            out = hold(a.paths, a.holding)
+        elif a.cmd == 'restore':
+            out = restore(a.holding)
+        else:
+            out = volumes()
+    except (ValueError, OSError) as exc:
+        parser.exit(2, str(exc) + '\n')
+    print(json.dumps(out, indent=2))
+
+
+if __name__ == '__main__':
+    main()

@@ -24,12 +24,15 @@ class AdobeError(RuntimeError):
     pass
 
 
-def storage_check(path, reserve=512 * 1024**2):
+def storage_check(path, reserve=512 * 1024**2, floor=None):
+    """Refuse work that would leave the volume under its floor. The floor is 60 GiB unless the caller
+    supplies a workload-specific one (storage_plan.required_free), which is never below the OS headroom."""
     p = Path(path).resolve()
     while not p.exists():
         p = p.parent
-    if shutil.disk_usage(p).free - reserve < FLOOR:
-        raise AdobeError('Adobe work refused: must retain 60 GiB free after estimated output')
+    limit = FLOOR if floor is None else floor
+    if shutil.disk_usage(p).free - reserve < limit:
+        raise AdobeError('Adobe work refused: must retain %d GiB free after estimated output' % -(-limit // 1024**3))
 
 
 def atomic_json(path, value):
@@ -40,7 +43,7 @@ def atomic_json(path, value):
 
 
 @contextlib.contextmanager
-def application_operation(app, output_dir, reserve=512 * 1024**2):
+def application_operation(app, output_dir, reserve=512 * 1024**2, estimate=None):
     if app not in APPS:
         raise AdobeError('Unsupported Adobe application')
     if app == 'media-encoder':
@@ -49,8 +52,13 @@ def application_operation(app, output_dir, reserve=512 * 1024**2):
     env = session.environment()
     if not session.require_authorised(env):
         raise AdobeError('Adobe operation requires the registered root harness')
-    storage_check(output_dir, reserve)
-    storage_check('/', reserve)  # Internal Adobe scratch/cache also needs the floor.
+    if estimate is None:
+        storage_check(output_dir, reserve)
+        storage_check('/', reserve)  # Internal Adobe scratch/cache also needs the floor.
+    else:  # a declared workload: the requirement follows the estimate, never below the OS headroom
+        import storage_plan
+        storage_check(output_dir, reserve, storage_plan.required_free(estimate))
+        storage_check('/', reserve, storage_plan.HEADROOM + (0 if storage_plan.volumes().get('scratch') else estimate['scratch_bytes']))
     root = data_home() / 'leases'
     root.mkdir(parents=True, exist_ok=True)
     lease = root / (app + '.json')
