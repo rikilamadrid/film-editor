@@ -29,6 +29,17 @@ Root cause of the large temporary files: every session wrote wherever was conven
 - `sweep` plans disposable bytes only from roots whose owner process is gone and whose marker is stale (6 h). A running owner, a recently touched marker, or a folder with no marker is never swept. Files named in an editable project (`.prproj`, `.aep`, `.psd`, `.jsx`) are protected. `--hold-to` moves files into a holding folder that `restore` reverses; nothing is deleted.
 - `graphics` plans older versions of the same graphic (`name_v01`, `name_v02`) beyond the newest one, minus any version a project references. On the On the Road production it found 63 older versions all referenced by editable projects and only 0.99 GiB releasable, so retiring versions alone does not fix that production's 13 GB of graphics. The saving there has to come from rendering less (cheaper codec for opaque cards, stills for static cards).
 
+## Measured: a cheaper codec is not a free saving
+
+A 4 s sample of an opaque-looking full-frame plate (ProRes 4444, 12-bit 4:4:4 with alpha) was re-encoded as ProRes 422 HQ: 173 MB became 116 MB (33 % smaller), but the result differs from the original by only 36.9 dB PSNR, and 4:2:2 subsampling softens coloured type edges. That is not a no-loss change, so SPLICE 87 keeps 4444 for graphics and does not switch codec automatically. Real savings have to come from rendering fewer and shorter intermediates, reusing renders by content address, and holding superseded versions.
+
+## Measured: lightweight Adobe jobs on a 43 GiB-free system volume
+
+| Job | Old rule | New requirement |
+|---|---|---|
+| Photoshop cover or After Effects project build | refused (60 GiB) | allowed (needs 21.9 GiB) |
+| 16 s After Effects alpha card | refused (60 GiB) | allowed (needs 21.0 GiB) |
+
 ## Not done
 
 - Nothing yet chooses a cheaper codec automatically: opaque cards could be ProRes 422 HQ and still images need no movie. The rates for those codecs are in the table but only the 4444 figure was measured here.
