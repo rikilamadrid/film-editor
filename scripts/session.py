@@ -1303,6 +1303,11 @@ def cmd_task(a):
             if not t:
                 print(f"no task {a.id}; start it first")
                 return 1
+            if a.action == "done" and t.get("status") == "done" and (phase := t.get("phase")):
+                if phase_evidence(project, phase["criteria"]) != phase.get("evidence"):
+                    raise ValueError("completed phase evidence changed; start a new phase to record the revision")
+                print(f"phase {a.id} is already complete")
+                return 0
             if a.action == "reclaim":
                 if same_process(t.get("owner"), env):
                     if phase := t.get("phase"):
@@ -1344,10 +1349,12 @@ def cmd_task(a):
                     evidence = phase_evidence(project, phase["criteria"])
                     if not a.reuse_evidence and any(phase["baseline"].get(p) == digest for p, digest in evidence.items()):
                         raise ValueError("phase evidence predates the phase; record intentional reuse explicitly")
-                    verified = {}
+                    incidental, owned = {}, {}
                     for run in sorted(phase["runs"].values(), key=lambda r: r.get("finished_at", "")):
                         if run["status"] == "done":
-                            verified.update(run["evidence"])
+                            for name, digest in run["evidence"].items():
+                                (owned if name in run["outputs"] else incidental)[name] = digest
+                    verified = incidental | owned
                     if verified and phase_evidence(project, verified) != verified:
                         raise ValueError("worker evidence changed after completion")
                     phase.update(evidence=evidence, reuse_evidence=a.reuse_evidence)

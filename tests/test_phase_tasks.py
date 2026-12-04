@@ -80,10 +80,25 @@ class PhaseTasks(unittest.TestCase):
         self.invoke("complete-worker", "--run-id", "one", "--worker-id", "agent-1", "--evidence", "final.txt", ok=2)
         evidence.write_text("verified")
         self.invoke("complete-worker", "--run-id", "one", "--worker-id", "agent-1", "--evidence", "final.txt")
+        self.invoke("dispatch", "--run-id", "two", "--worker-id", "agent-2", "--mechanism", "native",
+                    "--files", "extra.txt")
         evidence.write_text("replaced")
+        (self.project / "extra.txt").write_text("verified supporting evidence")
+        self.invoke("complete-worker", "--run-id", "two", "--worker-id", "agent-2", "--evidence", "extra.txt", "final.txt")
         self.invoke("done", ok=2)
         evidence.write_text("verified")
         self.invoke("done")
+
+    def test_completed_phase_evidence_is_immutable(self):
+        evidence = self.project / "final.txt"
+        self.invoke("start", "--criteria", "final.txt")
+        evidence.write_text("verified")
+        self.invoke("done")
+        before = session.tasks_path(self.project).read_bytes()
+        self.invoke("done")
+        evidence.write_text("replacement")
+        self.invoke("done", "--reuse-evidence", ok=2)
+        self.assertEqual(session.tasks_path(self.project).read_bytes(), before)
 
 
 if __name__ == "__main__":
