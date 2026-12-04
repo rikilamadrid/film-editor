@@ -35,6 +35,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -95,7 +96,8 @@ def gib(n):
 class JobDir:
     """A budgeted temp folder. Use through job_dir(); `d / "name"` and os.fspath(d) give paths inside it."""
 
-    def __init__(self, name, budget_gib=DEFAULT_BUDGET_GIB, root=None, keep=False, override=False, quiet=False):
+    def __init__(self, name, budget_gib=DEFAULT_BUDGET_GIB, root=None, keep=False, override=False, quiet=False,
+                 io_limit=None):
         if budget_gib is None or budget_gib <= 0:
             raise ValueError("budget_gib must be positive")
         self.name = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.") or "job"
@@ -106,6 +108,9 @@ class JobDir:
         self.peak_bytes = 0
         self.gate = None
         self.claim = None
+        self.io_limit = io_limit
+        self.directory = None
+        self.owner = uuid.uuid4().hex
 
     def __fspath__(self):
         return str(self.path)
@@ -123,12 +128,21 @@ class JobDir:
 
     def check(self, next_bytes=0):
         """Between steps: the folder's size (plus `next_bytes` about to be written) must stay within the budget."""
+        if not self.owns_directory():
+            raise storage.StorageRefused(f"scratch: job folder {self.path} is unavailable or has changed identity")
         n = self.size()
         if n + next_bytes > self.budget_bytes:
             raise BudgetExceeded(f"scratch: job {self.name} would hold {gib(n + next_bytes):.2f} GiB, over its "
                                  f"{gib(self.budget_bytes):.2f} GiB budget ({self.path}). Stream instead of storing "
                                  "intermediates, or ask for a larger budget.")
         return n
+
+    def owns_directory(self):
+        try:
+            return (self.directory is not None and os.path.samestat(self.path.lstat(), self.directory)
+                    and json.loads((self.path / MARKER).read_text()).get("owner") == self.owner)
+        except (OSError, ValueError, AttributeError):
+            return False
 
     def open(self):
         # the storage gate first: refused at a refused tier, or when the budget would leave the volume below critical
@@ -137,43 +151,45 @@ class JobDir:
         self.root.mkdir(parents=True, exist_ok=True)
         import resource_ledger  # the budget is claimed in the shared ledger so concurrent jobs cannot all pass the gate
         try:
-            self.claim = resource_ledger.reserve('job', self.name, self.budget_bytes, str(self.root))
+            self.claim = resource_ledger.reserve('job', self.name, self.budget_bytes, str(self.root), self.io_limit,
+                                                 space_override=self.override)
         except ValueError as exc:
-            if not self.override:
+            if not self.override or self.io_limit is not None:
                 raise storage.StorageRefused(str(exc))
             self.claim = None
         stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
         try:
             self.path = Path(tempfile.mkdtemp(prefix=f"{self.name}-{stamp}-", dir=self.root))
+            self.directory = self.path.lstat()
+            (self.path / MARKER).write_text(json.dumps({
+                "name": self.name, "pid": os.getpid(), "created": dt.datetime.now().astimezone().isoformat(),
+                "budget_gib": round(gib(self.budget_bytes), 3), "keep": self.keep, "owner": self.owner}))
         except OSError:
-            if self.claim:
-                resource_ledger.release(self.claim)
+            self.close()
             raise
-        (self.path / MARKER).write_text(json.dumps({
-            "name": self.name, "pid": os.getpid(), "created": dt.datetime.now().astimezone().isoformat(),
-            "budget_gib": round(gib(self.budget_bytes), 3), "keep": self.keep}))
         return self
 
     def close(self):
-        if self.path is None:
-            return
-        self.size()
+        owned = self.owns_directory()
+        if owned:
+            self.size()
         if self.claim:
             import resource_ledger
             resource_ledger.release(self.claim)
             self.claim = None
-        kept = self.keep and self.path.exists()
-        if not kept:
+        kept = self.keep and owned
+        if owned and not kept:
             shutil.rmtree(self.path, ignore_errors=True)
         if not self.quiet:
+            status = f"kept at {self.path}" if kept else "removed" if owned else "job folder unavailable"
             print(f"scratch: job {self.name} peak {gib(self.peak_bytes):.3f} GiB of {gib(self.budget_bytes):.2f} GiB; "
-                  + (f"kept at {self.path}" if kept else "removed"), file=sys.stderr)
+                  + status, file=sys.stderr)
 
 
 @contextlib.contextmanager
-def job_dir(name, budget_gib=DEFAULT_BUDGET_GIB, root=None, keep=False, override=False, quiet=False):
+def job_dir(name, budget_gib=DEFAULT_BUDGET_GIB, root=None, keep=False, override=False, quiet=False, io_limit=None):
     """with job_dir("sim", budget_gib=2) as d: ... — gated, budgeted, removed on exit (also on exceptions)."""
-    job = JobDir(name, budget_gib, root, keep, override, quiet).open()
+    job = JobDir(name, budget_gib, root, keep, override, quiet, io_limit).open()
     try:
         yield job
     finally:

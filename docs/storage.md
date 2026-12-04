@@ -15,7 +15,7 @@ Adobe's own caches were small here (about 1.7 GB), so the cache was not the main
 
 ## What changed
 
-- `scripts/storage_plan.py` estimates a job (only the ProRes 4444 rate is measured; the others are labelled assumptions) (`estimate`), reports bytes per category (`report`), plans which superseded versions to retire (`retention`), and moves files into a manifest-backed holding folder (`hold`) that `restore` reverses. It deletes nothing and never overwrites on restore.
+- `scripts/storage_plan.py` estimates a job (`estimate`), reports bytes per category (`report`), and makes a read-only retention plan (`retention`). `verify_export.py --edition-format FORMAT --edition-version N` records the edition and export hash. Retention keeps the latest validated edition and one rollback in each format, and protects approved exports, delivery assets, dependencies and unknown files. Candidates are limited to `exports/superseded`; use the existing manifest-backed `hold` and `restore` commands for a reversible move.
 - A job that declares its workload is gated by a requirement sized to that job: 20 GiB of OS headroom plus 1.25 times the estimated output and scratch. The 60 GiB floor still applies to every job that declares no workload.
 - Volumes for production files, scratch and media cache are read from `$SPLICE87_HOME/storage.json` or `SPLICE87_PRODUCTION`, `SPLICE87_SCRATCH`, `SPLICE87_MEDIA_CACHE`. That file is personal and never belongs in the repository.
 - `spec_key`, `reuse` and `clone` give a render a content address (spec bytes plus kit version), find an existing render with that address, and copy it as an APFS clone that costs no extra space.
@@ -48,7 +48,8 @@ Checked by searching the scripts, not assumed:
 | `storage_plan` workload requirement | `adobe_common.run_script` (After Effects and Photoshop scripts) and the After Effects render | Yes. The Media Encoder adapter, delivery journal and demo still use the older flat 60 GiB check (`storage_check`) |
 | `resource_ledger.claim` | `motion_kit` render (reserves the render's estimated space, with margin, while it runs) and `scratch.job_dir`; claims are per disk (device), not per folder | Yes for those two |
 | `scratch.py` job folders | agents that follow `references/orchestration.md` and `references/sound-mixing.md` | **No**: a documented rule, not enforced by any script. `session.py status` shows what is large |
-| `native_finish`, `remaster`, `plan_preview` exports | gate only | They do not reserve space, so two exports at once can still both pass the gate |
+| `plan_preview` | gate and owned scratch reservation | Scratch is checked between stages. `per_device_io_jobs` limits concurrent opted-in I/O jobs on the same filesystem device. |
+| `native_finish`, `remaster` exports | gate | Native finish registers each received round with its byte count and hash. Full edition validation still uses `verify_export.py`. |
 
 ## Measured: a cheaper codec is not a free saving
 

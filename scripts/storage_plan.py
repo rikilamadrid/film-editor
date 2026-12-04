@@ -16,6 +16,7 @@ Nothing is deleted here. `hold` moves superseded files into a manifest-backed ho
 volume and `restore` puts them back; emptying a holding folder is a separate, human decision.
 """
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -202,12 +203,98 @@ def report(production):
 
 
 def retention_plan(production, keep=2):
-    """Superseded versions beyond the newest `keep` per family: a plan only, nothing moves."""
-    sup = Path(production) / 'exports' / 'superseded'
-    if not sup.is_dir():
-        return []
-    files = sorted((p for p in sup.iterdir() if p.is_file()), key=lambda p: p.stat().st_mtime, reverse=True)
-    return [{'path': str(p), 'bytes': p.stat().st_size} for p in files[keep:]]
+    """Dry run using validated editions and cleanup's existing dependency discovery."""
+    import cleanup
+    import storage
+
+    root = Path(production).resolve(strict=True)
+    if keep < 2:
+        raise ValueError('Retain at least the latest validated edition and one rollback per format')
+    try:
+        versions = cleanup.load_versions(root) or {}
+        ctx = cleanup.Context(root, storage.load_policy(), None, None, (), (), None, {}, versions)
+    except cleanup.Refused as e:
+        raise ValueError(str(e)) from e
+    protected_versions = {cleanup.version_num(row.get(k)) for row in versions.get('films', {}).values()
+                          for k in ('approved', 'final') if isinstance(row, dict)}
+    superseded = 'exports/superseded/'
+    evidence, retained, releasable = {}, [], []
+    for rel in sorted(ctx.files):
+        if not rel.startswith('exports/') or Path(rel).suffix.casefold() not in cleanup.VIDEO:
+            continue
+        file = root / rel
+        found = []
+        for side in (file.parent / (file.stem + '.qa.json'), file.parent / 'qa' / (file.stem + '.qa.json'),
+                     root / 'exports' / 'qa' / (file.stem + '.qa.json')):
+            if side.relative_to(root).as_posix() not in ctx.files:
+                continue
+            qa = cleanup._load_json(side)
+            if not isinstance(qa, dict) or not isinstance(qa.get('edition'), dict):
+                continue
+            edition = qa['edition']
+            fmt, version = edition.get('format'), cleanup.version_num(edition.get('version'))
+            results = qa.get('results')
+            if (not isinstance(fmt, str) or not fmt.strip() or version is None or not isinstance(results, list)
+                    or not results or any(not isinstance(result, dict) or result.get('level') == 'FAIL' for result in results)
+                    or not any(result.get('check') == 'decode' and result.get('level') == 'PASS' for result in results)
+                    or not isinstance(qa.get('sha256'), str) or len(qa['sha256']) != 64
+                    or storage.sha256_file(file) != qa['sha256']):
+                continue
+            found.append((fmt.strip().casefold(), version, qa['sha256']))
+        if len(set(found)) != 1:
+            retained.append({'path': rel, 'reason': 'no unambiguous digest-matched edition QA'})
+            continue
+        fmt, version, digest = found[0]
+        row = dict(path=rel, version=version, format=fmt, sha256=digest, bytes=ctx.files[rel]['size'])
+        evidence.setdefault(fmt, []).append(row)
+
+    for fmt in sorted(evidence):
+        rows = evidence[fmt]
+        versions_with_hashes = {}
+        for row in rows:
+            versions_with_hashes.setdefault(row['version'], set()).add(row['sha256'])
+        newest = sorted({row['version'] for row in rows}, reverse=True)[:keep]
+        for row in rows:
+            rel = row['path']
+            if row['version'] in newest:
+                reason = 'latest or rollback edition'
+            elif len(versions_with_hashes[row['version']]) > 1:
+                reason = 'conflicting content for this edition version'
+            elif row['version'] in protected_versions or rel in ctx.delivery or any(rel.startswith(p + '/') for p in ctx.delivery_folders):
+                reason = 'approved or selected delivery artifact'
+            elif ctx.blockers or not ctx.main_projects:
+                reason = 'project dependencies unavailable'
+            elif ctx.referenced(rel) or ctx.retained_ref(rel, inputs_only=True) or ctx.files[rel]['nlink'] > 1:
+                reason = 'referenced or shared asset'
+            elif not rel.startswith(superseded):
+                reason = 'outside the superseded export folder'
+            else:
+                releasable.append(row)
+                continue
+            retained.append(dict(row, reason=reason))
+    return {'dry_run': True, 'candidates': releasable, 'retained': retained, 'dependency_blockers': ctx.blockers}
+
+
+def publish_output(src, out):
+    """Move a finished file without replacing an existing destination, including on exFAT."""
+    try:
+        os.link(src, out)
+    except OSError as e:
+        if e.errno not in (errno.EXDEV, errno.ENOTSUP, errno.EPERM, errno.ENOSYS):
+            raise
+        with open(src, 'rb') as source, open(out, 'xb') as target:
+            try:
+                shutil.copyfileobj(source, target, MiB)
+                target.flush()
+                os.fsync(target.fileno())
+            except OSError:
+                try:
+                    if os.path.samestat(os.fstat(target.fileno()), os.lstat(out)):
+                        os.unlink(out)
+                except FileNotFoundError:
+                    pass
+                raise
+    os.unlink(src)
 
 
 def _write_manifest(manifest, entries):

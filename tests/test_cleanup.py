@@ -27,6 +27,7 @@ import cleanup as C  # noqa: E402
 import lifecycle as L  # noqa: E402
 import session as SE  # noqa: E402
 import storage as S  # noqa: E402
+import storage_plan as SP  # noqa: E402
 import vault as V  # noqa: E402
 
 ENV = ModuleEnv.temp_home(prefix="fe-cleanup-home-", FILM_EDITOR_STORAGE_POLICY=None)
@@ -74,6 +75,34 @@ def prproj(path, sequences):
 
 
 _MEDIA = {}
+
+
+class EditionRetention(unittest.TestCase):
+    def test_keeps_two_validated_editions_per_format_and_preserves_approval_and_references(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            superseded = root / "exports" / "superseded"
+            superseded.mkdir(parents=True)
+            for name, fmt, version in (("older", "YouTube", 1), ("approved", "YouTube", 2),
+                                       ("referenced", "YouTube", 3), ("rollback", "YouTube", 4),
+                                       ("latest", "YouTube", 5), ("reel", "Reel", 1), ("stale", "YouTube", 6)):
+                path = superseded / f"{name}.mp4"
+                path.write_bytes(name.encode())
+                jwrite(path.with_suffix(".qa.json"), {"edition": {"format": fmt, "version": f"v{version:02d}"},
+                                                       "sha256": S.sha256_file(path),
+                                                       "results": [{"level": "PASS", "check": "decode"}]})
+            (superseded / "stale.mp4").write_bytes(b"changed")
+            prproj(root / "Synthetic.prproj", {"Synthetic v05": [superseded / "referenced.mp4"]})
+            jwrite(root / C.VERSIONS_FILE, {"kind": C.VERSIONS_KIND, "films": {"*": {"approved": "v02"}}})
+            report = SP.retention_plan(root)
+            self.assertEqual([Path(row["path"]).stem for row in report["candidates"]], ["older"])
+            self.assertTrue(report["dry_run"])
+            self.assertTrue((superseded / "older.mp4").exists())
+            self.assertEqual({Path(row["path"]).stem for row in report["retained"]},
+                             {"approved", "referenced", "rollback", "latest", "reel", "stale"})
+
+            (root / "Synthetic.prproj").write_bytes(b"unreadable project")
+            self.assertEqual(SP.retention_plan(root)["candidates"], [])
 
 
 def media(path, kind="video", payload=None, variant=0):
