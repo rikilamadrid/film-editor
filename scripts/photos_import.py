@@ -341,13 +341,22 @@ def publish(root, dest, staged, uuid, owned, original_filename=None):
             os.link(staged, path)  # exclusive: fails rather than replace anything
         except FileExistsError:
             raise
-        except OSError:  # volumes without hard links: exclusive-create copy, still never a replacement
+        except OSError:  # volumes without hard links, including exFAT
             with staged.open('rb') as src, path.open('xb') as dst:
-                shutil.copyfileobj(src, dst, 1024 * 1024)
-                dst.flush()
-                os.fsync(dst.fileno())
-            if digest(path) != sha:
-                raise ValueError(f'copy of {staged.name} does not match the exported file')
+                try:
+                    shutil.copyfileobj(src, dst, 1024 * 1024)
+                    dst.flush()
+                    os.fsync(dst.fileno())
+                    if digest(path) != sha:
+                        raise ValueError(f'copy of {staged.name} does not match the exported file')
+                except (OSError, ValueError):
+                    # Preserve a replacement pathname if it appeared after this process opened the file.
+                    try:
+                        if os.path.samestat(os.fstat(dst.fileno()), path.lstat()):
+                            path.unlink()
+                    except FileNotFoundError:
+                        pass
+                    raise
     path.chmod(0o444)
     owned.add(str(path.relative_to(root)))
     return {'local_path': str(path.relative_to(root)), 'bytes': size, 'sha256': sha}
@@ -418,14 +427,21 @@ def ingest(root, sel, dest='00 - Source/photos', skip_live=False, exe=None):
                 files = [f for f in dict.fromkeys(files) if f.is_file() and f.resolve().is_relative_to(out.resolve())]
                 base = summary(asset)
                 expected = asset.get('original_filesize')
-                primary = next((f for f in files if f.stat().st_size == expected), None)
-                if primary is None:
-                    reason = ('not exported (iCloud download failed or the original is unavailable)' if not files else
-                              f'size differs from the library original ({expected} bytes); not imported')
+                original = base['original_filename']
+                sized = [f for f in files if f.stat().st_size == expected]
+                named = [f for f in sized if stable_name(f, original).casefold() == (original or '').casefold()]
+                candidates = named or sized
+                if len(candidates) != 1:
+                    if not files:
+                        reason = 'not exported (iCloud download failed or the original is unavailable)'
+                    elif not candidates:
+                        reason = f'size differs from the library original ({expected} bytes); not imported'
+                    else:
+                        reason = 'multiple exported files have the original byte count and no unique original filename'
                     unresolved.append({'uuid': asset['uuid'], 'original_filename': base['original_filename'],
                                        'reason': reason})
                     continue
-                original = base['original_filename']
+                primary = candidates[0]
                 try:
                     entry = dict(base, **publish(root, dest, primary, asset['uuid'], owned, original),
                                  size_verified=True, downloaded_from_icloud=base['cloud']['cloud_only'],
@@ -434,7 +450,7 @@ def ingest(root, sel, dest='00 - Source/photos', skip_live=False, exe=None):
                         if f != primary:  # live-photo video or RAW pair: hashed, but the library gives no size
                             entry['companions'].append(dict(publish(root, dest, f, asset['uuid'], owned, original),
                                                             size_verified=False))
-                except ValueError as e:  # names taken by other files: only this asset stays unresolved
+                except (OSError, ValueError) as e:  # only this asset stays unresolved
                     unresolved.append({'uuid': asset['uuid'], 'original_filename': original, 'reason': str(e)})
                     continue
                 sidecar = None
@@ -446,6 +462,10 @@ def ingest(root, sel, dest='00 - Source/photos', skip_live=False, exe=None):
                         sidecar = str(side.relative_to(root))
                         break
                 entry['sidecar_path'] = sidecar
+                entry['provenance'] = {'selection': 'osxphotos metadata', 'retrieval': 'osxphotos PhotoKit export',
+                                       'identity': 'library UUID, original filename and original byte count' if named
+                                       else 'one export row for this UUID matched the original byte count',
+                                       'local_integrity': 'SHA-256 of published bytes'}
                 manifest['assets'].append(entry)
                 known[asset['uuid']] = entry
                 manifest['updated_at'] = now()

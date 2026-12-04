@@ -48,6 +48,8 @@ a song is verified only with a second, independent kind of evidence.
 
 ## Titles against the audio
 
+This check validates title and chapter times against the plan's `duration` when supplied, or against the material on the timeline. Reusing the same source range at another time requires a `repeat_reason` on the repeated video item. Simultaneous layouts can use the same range in multiple lanes.
+
 ```sh
 python3 scripts/song_manifest.py check --manifest .film-editor/song-manifest.json --plan yt.json --plan reel.json
 ```

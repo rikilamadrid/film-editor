@@ -6,6 +6,16 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Added
+
+- The media catalogue reports enumeration and retrieval apart from local sample decode and content inspection. Context search can use recorded signage or timestamped acoustic classifier candidates. Song and title checks also detect out-of-bounds chapters and undocumented repeats of a source range.
+
+### Fixed
+
+- Photos retrieval can publish originals on volumes without hard links. Managed copies preserve per-original provenance, and an interrupted exclusive copy leaves an existing destination intact.
+
 ## 1.16.1 — 2026-12-03
 
 ### Changed

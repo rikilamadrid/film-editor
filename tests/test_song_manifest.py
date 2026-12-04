@@ -160,6 +160,20 @@ class FakeWhisper(unittest.TestCase):
 
 
 class Consistency(unittest.TestCase):
+    def test_chapter_title_and_repeated_source_ranges_respect_plan_bounds(self):
+        clip = {"kind": "clip", "src": "concert_a.mov", "t0": 0, "t1": 2, "sourceIn": 10}
+        edit = plan([{"song": "Paper Lanterns", "t0": 3, "t1": 6}], [], [clip, dict(clip, t0=2, t1=4)])
+        edit["markers"] = [{"type": "chapter", "time": 4}]
+        findings = M.check(manifest(), {"Synthetic": edit})
+        self.assertEqual({p["kind"] for p in findings}, {"chapter-bounds", "title-bounds", "duplicate-range"})
+        edit["titles"][0]["t1"] = 4
+        edit["markers"][0]["time"] = 3
+        edit["video"][1]["repeat_reason"] = "intentional callback"
+        edit["video"].reverse()
+        edit["_packages"] = [("graphic", {"graphics_layers": [{"role": "outro", "seq_in": 4, "seq_out": 6}]})]
+        edit["markers"].append({"type": "chapter", "time": 5})
+        self.assertEqual(M.check(manifest(), {"Synthetic": edit}), [])
+
     spine = [{"src": "concert_a.mov", "t0": 0, "t1": 100, "sourceIn": 150, "role": "spine"}]
 
     def kinds(self, plans):

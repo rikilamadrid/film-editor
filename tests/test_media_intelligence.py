@@ -235,6 +235,53 @@ def catalog_probe_and_posters_stay_outside_the_footage():
 
 
 @case
+def catalog_separates_decode_from_probe_and_reuses_unchanged_samples():
+    if not HAVE_FFMPEG:
+        raise Skip("ffmpeg/ffprobe not on PATH")
+    with tempfile.TemporaryDirectory() as t:
+        _, foot, cat = project(t)
+        ok("media_catalog.py", "discover", cat, "--source", "fs", "--dir", foot)
+        ok("media_catalog.py", "probe", cat)
+        assert q(cat, "SELECT decode_state FROM assets WHERE probe_state='done' LIMIT 1") == [("pending",)]
+        first = last_json(ok("media_catalog.py", "decode", cat))
+        assert (first["sampled"], first["errors"]) == (8, 0), first
+        second = last_json(ok("media_catalog.py", "decode", cat))
+        assert second["reused"] == 8, second
+        victim = foot / CLIPS[0][0]
+        victim.write_bytes(b"not a movie")
+        rc, output = run("media_catalog.py", "decode", cat)
+        assert rc == 1 and last_json(output)["errors"] == 1, output
+
+
+@case
+def catalog_indexes_acoustic_samples_only_for_the_recorded_bytes():
+    if not HAVE_FFMPEG:
+        raise Skip("ffmpeg/ffprobe not on PATH")
+    with tempfile.TemporaryDirectory() as t:
+        _, foot, cat = project(t)
+        ok("media_catalog.py", "discover", cat, "--source", "fs", "--dir", foot)
+        ok("media_catalog.py", "probe", cat)
+        clip = foot / CLIPS[0][0]
+        aid, = q(cat, "SELECT id FROM assets WHERE original_filename=?", clip.name)[0]
+        sha = hashlib.sha256(clip.read_bytes()).hexdigest()
+        events = Path(t) / "events.jsonl"
+        events.write_text(json.dumps({"clip": aid, "media_sha256": sha, "events": [{"t": 0.1, "c": {"laughter": 0.8}}]}) + "\n")
+        for _ in range(2):
+            ok("media_catalog.py", "sound", cat, "--asset", aid, "--sha256", sha, "--events", events)
+        assert q(cat, "SELECT kind,text,conf FROM segments") == [("sound", "laughter", 0.8)]
+        same = clip.stat()
+        clip.write_bytes(b"x" * same.st_size)
+        os.utime(clip, ns=(same.st_atime_ns, same.st_mtime_ns))
+        rc, output = run("media_catalog.py", "sound", cat, "--asset", aid, "--sha256", sha, "--events", events)
+        assert rc != 0 and "differ" in output, output
+        replacement = hashlib.sha256(clip.read_bytes()).hexdigest()
+        rc, output = run("media_catalog.py", "sound", cat, "--asset", aid, "--sha256", replacement, "--events", events)
+        assert rc != 0 and "do not record" in output, output
+        ok("media_catalog.py", "discover", cat, "--source", "fs", "--dir", foot)
+        assert q(cat, "SELECT kind FROM segments") == []
+
+
+@case
 def catalog_missing_optional_tools_are_reported_cleanly():
     with tempfile.TemporaryDirectory() as t:
         empty = Path(t) / "bin"
@@ -807,7 +854,7 @@ def photos_kit_swift_refuses_before_touching_photos():
         assert list(lib.iterdir()) == [] and not (Path(t) / "o").exists()
     src = (SCRIPTS / "photos_kit.swift").read_text()
     body = src[src.index("func export("):]
-    assert "link(tmp.path, final.path)" in body and "rename(" not in body, "publish must be exclusive (link, not rename)"
+    assert "renamex_np(tmp.path, final.path, UInt32(RENAME_EXCL))" in body, "publish must be exclusive"
     assert "resumed run" not in body, "an existing file is never accepted by size alone"
 
 

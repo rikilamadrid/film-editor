@@ -71,7 +71,7 @@ with open(a[2], "w") as out:
         vec.append((zlib.crc32(name.encode()) % 100) / 1000)
         rec = {"key": k, "w": 64, "h": 64, "labels": sorted(([l, c] for l, c in labs.items()), key=lambda x: -x[1]),
                "fp": base64.b64encode(struct.pack(f"<{len(vec)}f", *vec)).decode(), "fp_n": len(vec),
-               "faces": None, "text": None}
+               "faces": None, "text": ["Central Arcade"] if "--ocr" in a and "palace_sky" in name else None}
         out.write(json.dumps(rec) + "\n")
 '''
 
@@ -109,6 +109,16 @@ class Base(unittest.TestCase):
 
 
 class FakeHelper(Base):
+    def test_contextual_label_can_be_narrowed_by_visible_signage_without_faces(self):
+        self.photos("palace_sky.jpg", "palace_road.jpg")
+        rc, _, err = self.index("--ocr")
+        self.assertEqual(rc, 0, err)
+        rc, output, err = self.vs("query", "building", "--visible-text", "central  arcade", "--json")
+        self.assertEqual(rc, 0, err)
+        result, = json.loads(output)["results"]
+        self.assertEqual(result["clip"], "palace_sky.jpg")
+        self.assertIsNone(result["faces"])
+
     def test_index_query_explain_similar(self):
         self.photos("boat_on_lake.jpg", "palace_sky.jpg", "dog.png", "lake_only.jpg", "notes.txt")
         rc, stats, err = self.index()
