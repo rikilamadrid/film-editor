@@ -77,8 +77,10 @@ def render(package, renderer=DEFAULT_RENDERER):
             raise AdobeError('Render frame rate disagrees with native comp')
         subprocess.run(['ffmpeg','-nostdin','-v','error','-xerror','-i',str(movie),'-f','null','-'],
                        capture_output=True,timeout=300,check=True)
+        with movie.open('rb') as handle:
+            output_digest = hashlib.file_digest(handle, 'sha256').hexdigest()
         result={'state':'rendered-and-decoded','project_sha256':hashlib.sha256(project.read_bytes()).hexdigest(),
-                'output_sha256':hashlib.sha256(movie.read_bytes()).hexdigest(), 'probe':info,
+                'output_sha256':output_digest, 'probe':info,
                 'scope':'native render, metadata, full decode and alpha-capable format; visual/alpha content not approved'}
         atomic_json(out/'render-evidence.json',result)
         sidecar=out/'composition.mov.splice87.json'

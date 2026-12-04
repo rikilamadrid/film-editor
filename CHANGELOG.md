@@ -6,6 +6,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Fixed
+
+- Premiere hand-off probes the actual interchange movie against its recorded metadata. Offline relink preserves URL encoding when restored folders contain reserved characters, and the synthetic recovery flow verifies analysis, XML references and an FFmpeg preview. Adobe readiness reports a denied Automation probe before recipe dispatch.
+
 ## 1.16.1 — 2026-12-03
 
 ### Changed

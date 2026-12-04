@@ -1013,8 +1013,7 @@ def relink(project, old_root, new_root, output, vault_root=None):
         target = new + local[len(old.rstrip('/')):] if old != '/' else new + local
         if kind == 'url':
             u = urllib.parse.urlsplit(value)
-            encoded = urllib.parse.unquote(u.path) != u.path
-            path_part = urllib.parse.quote(target, safe='/') if encoded else target
+            path_part = urllib.parse.quote(target, safe='/')
             replacement = urllib.parse.urlunsplit((u.scheme, u.netloc, path_part, u.query, u.fragment))
             if not u.netloc and value.lower().startswith('file:///'):
                 replacement = u.scheme + '://' + path_part
@@ -1040,12 +1039,12 @@ def relink(project, old_root, new_root, output, vault_root=None):
             out.write(data)
             out.flush()
             os.fsync(out.fileno())
+        if sha256(project) != before:
+            raise VaultError('input project changed during relink; no output was published')
         os.link(tmp, output)  # exclusive publication: never replaces an existing project
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
-    if sha256(project) != before:
-        raise VaultError('input project changed during relink; discard the new output')
     missing = [r for r in rewritten.values() if not r['target_exists']]
     return {'status': 'relinked_offline', 'verification': 'offline',
             'limitations': ['XML path prefixes rewritten in a new copy only; the project has not been reopened in Premiere.',
