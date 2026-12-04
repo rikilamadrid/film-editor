@@ -117,7 +117,8 @@ class EditionRetention(unittest.TestCase):
             self.assertEqual(SP.retention_plan(root)["candidates"], [])
             jwrite(package, {"kind": "film-editor/delivery-package", "master": "exports/superseded/latest.mp4",
                              "exports": [{"file": "exports/superseded/OLDER.mp4"}]})
-            self.assertEqual(SP.retention_plan(root)["candidates"], [])
+            with mock.patch.object(C, "delivery_paths", return_value=(set(), set(), True)):
+                self.assertEqual(SP.retention_plan(root)["candidates"], [])
             package.unlink()
 
             jwrite(root / C.VERSIONS_FILE, {"kind": C.VERSIONS_KIND, "films": {"*": {"approved": "v02", "keep": ["v01"]}}})

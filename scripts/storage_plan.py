@@ -224,6 +224,7 @@ def retention_plan(production, keep=2):
     for row in versions.get('films', {}).values():
         protected_versions.update(cleanup.version_num(n) for n in row.get('keep', []))
     package = root / 'exports' / 'delivery.json'
+    declared_delivery = set()
     if os.path.lexists(package):
         doc = cleanup._load_json(package) if not package.is_symlink() else None
         if (not isinstance(doc, dict) or doc.get('kind') != 'film-editor/delivery-package'
@@ -232,6 +233,10 @@ def retention_plan(production, keep=2):
                 or any(not isinstance(row, dict) or not isinstance(row.get('file'), str) or not row['file'].strip()
                        for row in doc['exports'])):
             ctx.blockers.append('delivery package is unreadable or has an unknown format')
+        else:
+            # Keep declarations even if the spelling does not resolve on a case-sensitive filesystem.
+            for name in cleanup._json_strings(doc):
+                declared_delivery.update(cleanup.keys_of(root / name))
     delivery = {cleanup.fold(path) for path in ctx.delivery}
     delivery_folders = {cleanup.fold(path) for path in ctx.delivery_folders}
     superseded = 'exports/superseded/'
@@ -282,7 +287,8 @@ def retention_plan(production, keep=2):
                 reason = 'latest or rollback edition'
             elif len(versions_with_hashes[row['version']]) > 1:
                 reason = 'conflicting content for this edition version'
-            elif row['version'] in protected_versions or key in delivery or any(key.startswith(p + '/') for p in delivery_folders):
+            elif (row['version'] in protected_versions or key in delivery or cleanup.keys_of(root / rel) & declared_delivery
+                  or any(key.startswith(p + '/') for p in delivery_folders)):
                 reason = 'approved or selected delivery artifact'
             elif ctx.blockers or not ctx.main_projects:
                 reason = 'project dependencies unavailable'
