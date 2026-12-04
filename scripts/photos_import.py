@@ -428,9 +428,9 @@ def ingest(root, sel, dest='00 - Source/photos', skip_live=False, exe=None):
                 base = summary(asset)
                 expected = asset.get('original_filesize')
                 original = base['original_filename']
-                sized = [f for f in files if f.stat().st_size == expected]
-                named = [f for f in sized if stable_name(f, original).casefold() == (original or '').casefold()]
-                candidates = named or sized
+                named = [f for f in files if stable_name(f, original).casefold() == (original or '').casefold()]
+                compatible = named or [f for f in files if f.suffix.casefold() == Path(original or '').suffix.casefold()]
+                candidates = [f for f in compatible if f.stat().st_size == expected]
                 if len(candidates) != 1:
                     if not files:
                         reason = 'not exported (iCloud download failed or the original is unavailable)'

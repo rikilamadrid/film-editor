@@ -164,6 +164,12 @@ class PhotosTests(unittest.TestCase):
         self.assertEqual((self.root / photo['local_path']).read_bytes(), b'photo-two')
         self.assertEqual((self.root / photo['companions'][0]['local_path']).read_bytes(), b'live-part')
 
+        altered = dict(LIBRARY[1], uuid='AAAA1111-0000-0000-0000-000000000057', _data=b'short')
+        rc, imported, err = self.run_cli(CompanionFirst([altered]), 'import', *WINDOW)
+        self.assertEqual(rc, 2, err)
+        self.assertTrue(any(row['uuid'] == altered['uuid'] and 'size differs' in row['reason']
+                            for row in imported['unresolved_assets']))
+
     def test_inspect_is_read_only_and_reports_what_it_would_download(self):
         fake = FakeOsxphotos(LIBRARY)
         rc, report, _ = self.run_cli(fake, 'inspect', *WINDOW)
