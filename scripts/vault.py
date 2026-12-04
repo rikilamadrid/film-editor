@@ -986,7 +986,9 @@ def relink(project, old_root, new_root, output, vault_root=None):
     new = str(new_root).rstrip('/') or '/'
     if not old.startswith('/') or not new.startswith('/'):
         raise VaultError('--from and --to must be absolute POSIX path prefixes')
-    if vault_root and Path(new).resolve().is_relative_to(Path(vault_root).resolve()):
+    old, new = os.path.normpath(old), os.path.normpath(new)
+    destination = Path(new).resolve()
+    if vault_root and destination.is_relative_to(Path(vault_root).resolve()):
         raise VaultError('--to points into the vault; relink a working project to restored local media, never to archived data')
     before = sha256(project)
     raw = project.read_bytes()
@@ -1010,13 +1012,18 @@ def relink(project, old_root, new_root, output, vault_root=None):
         if local is None or not _under(local, old):
             unmatched.setdefault(value, {'stored': value, 'field': field, 'kind': kind, 'occurrences': 0})['occurrences'] += 1
             return m.group(0)
-        target = new + local[len(old.rstrip('/')):] if old != '/' else new + local
+        normalized = os.path.normpath(local)
+        if not _under(normalized, old):
+            raise VaultError(f'relink reference escapes its original root: {value}')
+        candidate = Path(new) / os.path.relpath(normalized, old)
+        resolved = candidate.resolve()
+        if not resolved.is_relative_to(destination) or (vault_root and resolved.is_relative_to(vault_root)):
+            raise VaultError(f'relink reference escapes the restore root: {value}')
+        target = str(candidate)
         if kind == 'url':
             u = urllib.parse.urlsplit(value)
             path_part = urllib.parse.quote(target, safe='/')
             replacement = urllib.parse.urlunsplit((u.scheme, u.netloc, path_part, u.query, u.fragment))
-            if not u.netloc and value.lower().startswith('file:///'):
-                replacement = u.scheme + '://' + path_part
         else:
             replacement = target
         entry = rewritten.setdefault(value, {'field': field, 'kind': kind, 'old': value, 'new': replacement,
