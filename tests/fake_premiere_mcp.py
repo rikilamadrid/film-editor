@@ -18,6 +18,10 @@ Behaviour from the environment:
   FAKE_PROJECT    the open project's name (default Sandbox.prproj)
   FAKE_NO_PROJECT 'yes': get_status reports the panel connected but no active project
   FAKE_SHIFT      an item name whose placements land 0.5 s late (to test readback)
+  FAKE_SHORT      an item name whose placements end one sequence frame early
+  FAKE_LONG       an item name whose placements ignore source out and run ten seconds longer
+  FAKE_SLIP       an item name whose source range starts one frame later without moving its timeline bounds
+  FAKE_WRONG_ITEM an item name whose placements report a different project item ID under the same clip name
   FAKE_PROJECT_PATH  the open project's path (default /tmp/sandbox.prproj)
   FAKE_OTHER_OPEN  a second open project's name
   FAKE_DUPLICATE  an item name that exists twice (in two bins)
@@ -34,6 +38,7 @@ Behaviour from the environment:
   FAKE_BASE_DB    export level offset in dB (default 0): export_sequence writes a 4 s 440 Hz tone with ffmpeg at
                   this level plus the mean track volume, so loudness passes can be measured for real
 """
+from copy import deepcopy
 import json
 import os
 import subprocess
@@ -43,10 +48,11 @@ import time
 
 DENIED_SERVER_SIDE_HIDDEN = {"execute_extendscript", "elevenlabs_list_voices", "elevenlabs_generate_speech",
                              "elevenlabs_voice_lines"}
-TOOLS = ["get_status", "get_project_info", "get_active_sequence", "get_timeline_clips", "get_sequences",
+TOOLS = ["get_status", "get_project_info", "get_active_sequence", "get_timeline_clips", "get_clip_info", "get_sequences",
          "create_sequence", "find_project_items", "import_media", "move_project_item", "add_tracks", "rename_track",
          "get_project_item_info", "overwrite_clip", "unlink_clip", "remove_clip", "set_clip_transform",
-         "set_keyframe_interpolation", "apply_effect", "set_effect_property", "set_clip_volume", "fade_clip_volume",
+         "set_keyframe_interpolation", "apply_effect", "set_effect_property", "set_clip_volume", "get_clip_volume",
+         "fade_clip_volume", "get_track_info",
          "add_markers", "set_track_locked", "remove_empty_tracks", "save_project", "set_active_sequence",
          "export_sequence", "get_track_volume", "set_track_volume", "create_bin",
          "clone_sequence", "create_checkpoint", "save_project_as", "close_project", "create_proxy", "relink_media", "set_scratch_disks", "set_xmp_metadata"]
@@ -140,7 +146,7 @@ def seq():
 
 
 def seq_summary(q):
-    return {"name": q["name"], "id": q["id"], "width": 1920, "height": 1080, "fps": 30, "duration": 0,
+    return {"name": q["name"], "id": q["id"], "width": 1920, "height": 1080, "fps": round(q.get("fps", 30), 4), "duration": 0,
             "videoTracks": q["videoTracks"], "audioTracks": q["audioTracks"]}
 
 
@@ -148,10 +154,38 @@ def clips():
     return seq()["clips"]
 
 
-def place(item, kind, track, start, dur):
+def overwrite(item, kind, track, start, source_in, source_out):
+    fps = seq().get("fps", 30)
     shift = 0.5 if item == os.environ.get("FAKE_SHIFT") else 0.0
-    clip = {"clipId": new_id(), "trackType": kind, "trackIndex": track, "start": round(start + shift, 4),
-            "end": round(start + shift + dur, 4), "name": item}
+    short = 1 if item == os.environ.get("FAKE_SHORT") else 0
+    head = round((start + shift) * fps) / fps
+    tail = (round((start + shift + source_out - source_in) * fps) - short) / fps
+    if item == os.environ.get("FAKE_LONG"):
+        tail += 10
+    nid = state["items"][item]["nodeId"]
+    if item == os.environ.get("FAKE_WRONG_ITEM"):
+        nid = next(v["nodeId"] for v in state["items"].values() if v["type"] == "clip" and v["nodeId"] != nid)
+    if item == os.environ.get("FAKE_SLIP"):
+        source_in += 1 / fps
+    clip = {"clipId": new_id(), "trackType": kind, "trackIndex": track, "start": head,
+            "end": tail, "name": item, "sourceIn": source_in, "projectItemId": nid}
+    for existing in list(clips()):
+        if existing["trackType"] != kind or existing["trackIndex"] != track:
+            continue
+        if existing["end"] <= head or existing["start"] >= tail:
+            continue
+        if existing["start"] < head and existing["end"] > tail:
+            right = dict(existing, clipId=new_id(), start=tail,
+                         sourceIn=existing["sourceIn"] + tail - existing["start"])
+            right.pop("linkedIds", None)
+            clips().append(right)
+        if existing["start"] < head:
+            existing["end"] = head
+        elif existing["end"] > tail:
+            existing["sourceIn"] += tail - existing["start"]
+            existing["start"] = tail
+        else:
+            clips().remove(existing)
     clips().append(clip)
     return clip
 
@@ -164,6 +198,34 @@ def unlocked(kind, track):
     if track >= seq()[key]:
         seq()[key] = track + 1
     return track
+
+
+def timeline_details():
+    out = []
+    indices = {}
+    for c in sorted(clips(), key=lambda c: (c["trackType"] == "audio", c["trackIndex"], c["start"])):
+        track = c["trackType"], c["trackIndex"]
+        i = indices.get(track, 0)
+        duration = c["end"] - c["start"]
+        details = {k: v for k, v in c.items() if k not in ("linkedIds", "volumeKeys", "volumeDb")}
+        details.update(clipIndex=i, start=round(c["start"], 4), end=round(c["end"], 4), duration=round(duration, 4),
+                       sourceIn=round(c["sourceIn"], 4), sourceOut=round(c["sourceIn"] + duration, 4))
+        out.append(details)
+        indices[track] = i + 1
+    return out
+
+
+def track_details(kind, track):
+    items = [c for c in timeline_details() if c["trackType"] == kind and c["trackIndex"] == track]
+    return {"index": track, "type": kind, "name": f"{kind} {track + 1}", "clips": len(items), "muted": False,
+            "locked": (kind, track) in state["locked"], "items": items}
+
+
+def clip_volume(clip):
+    keys = sorted(clip.get("volumeKeys", []), key=lambda k: k["time"])
+    if keys:
+        return {"keyframes": [dict(k, index=i) for i, k in enumerate(keys)]}
+    return {"volumeDb": clip.get("volumeDb", 0)}
 
 
 def tool(name, args):
@@ -190,20 +252,30 @@ def tool(name, args):
         return text({"active": state.get("active")})
     if name == "get_active_sequence":
         s = next((s for s in state["sequences"] if s["name"] == state.get("active")), None)
-        return text({"id": s.get("id"), "name": s["name"]} if s else {"name": None})
+        if not s:
+            return text({"name": None})
+        overview = seq_summary(s)
+        for kind in ("video", "audio"):
+            overview[kind] = [track_details(kind, i) for i in range(s[kind + "Tracks"])]
+        return text(overview)
     if name == "get_sequences":
         return text([seq_summary(s) for s in state["sequences"]])
     if name == "create_sequence":
+        fps = args.get("fps", 30)
+        fps = {23.976: 24000 / 1001, 23.98: 24000 / 1001, 29.97: 30000 / 1001, 59.94: 60000 / 1001}.get(fps, fps)
         state["sequences"].append({"id": f"seq-{len(state['sequences']) + 1}", "name": args["name"],
-                                   "videoTracks": 3, "audioTracks": 4, "clips": []})
+                                   "fps": fps, "videoTracks": 3, "audioTracks": 4, "clips": []})
         state["items"][args["name"]] = {"nodeId": f"s{len(state['sequences'])}", "name": args["name"], "type": "sequence"}
-        return text({"created": args["name"]}, {"changes": ["sequence"]})
+        return text(seq_summary(state["sequences"][-1]), {"changes": ["sequence"]})
     if name == "clone_sequence":
         src = next((q for q in state["sequences"] if args["sequence"] in (q.get("id"), q["name"])), None)
         if src is None or any(q["name"] == args.get("newName") for q in state["sequences"]):
             return text({"error": "no such sequence, or the new name exists"}, error=True)
-        copy = dict(src, id=f"seq-{len(state['sequences']) + 1}", name=args["newName"],
-                    clips=[dict(c, clipId=new_id()) for c in src["clips"]])
+        ids = {c["clipId"]: new_id() for c in src["clips"]}
+        copied = [dict(deepcopy(c), clipId=ids[c["clipId"]],
+                       linkedIds=[ids[i] for i in c.get("linkedIds", []) if i in ids])
+                  for c in src["clips"]]
+        copy = dict(src, id=f"seq-{len(state['sequences']) + 1}", name=args["newName"], clips=copied)
         state["sequences"].append(copy)
         state["items"][args["newName"]] = {"nodeId": f"s{len(state['sequences'])}", "name": args["newName"], "type": "sequence"}
         return text(seq_summary(copy), {"changes": ["sequence"]})
@@ -240,22 +312,30 @@ def tool(name, args):
     if name == "overwrite_clip":
         n = [v["name"] for v in state["items"].values() if v["nodeId"] == args["nodeId"]][0]
         has_v, has_a, _ = ITEMS[n]
-        dur = args["sourceOut"] - args["sourceIn"]
+        bounds = args["time"], args["sourceIn"], args["sourceOut"]
         kind, track = args["trackType"], args["trackIndex"]
         if (kind, track) in state["locked"]:
             return text({"error": f"{kind} track {track} is locked"}, error=True)
-        placed = [place(n, kind, track, args["time"], dur)]
+        placed = [overwrite(n, kind, track, *bounds)]
         if kind == "video" and has_a:
-            placed.append(place(n, "audio", unlocked("audio", track), args["time"], dur))
+            placed.append(overwrite(n, "audio", unlocked("audio", track), *bounds))
         if kind == "audio" and has_v:
             seq()["videoTracks"] += 1                     # linked video lands on a new top track
-            placed.append(place(n, "video", unlocked("video", seq()["videoTracks"] - 1), args["time"], dur))
-        return text({"placed": [{k: c[k] for k in ("clipId", "trackType", "trackIndex")} for c in placed]},
-                    {"changes": [c["clipId"] for c in placed]})
+            placed.append(overwrite(n, "video", unlocked("video", seq()["videoTracks"] - 1), *bounds))
+        placed_ids = {c["clipId"] for c in placed}
+        for c in placed:
+            c["linkedIds"] = sorted(placed_ids - {c["clipId"]})
+        # The connector also returns preexisting instances of this item at the same time.
+        # Faults in the fake retain the placement IDs in the response even when the readback has drifted.
+        reported = [c for c in timeline_details() if c["clipId"] in placed_ids or
+                    (c["projectItemId"] == args["nodeId"] and abs(c["start"] - bounds[0]) < 1 / seq().get("fps", 30))]
+        return text({"placed": reported}, {"changes": sorted(placed_ids)})
     if name == "set_track_locked":
         key = (args["trackType"], args["trackIndex"])
         (state["locked"].add if args["locked"] else state["locked"].discard)(key)
         return text({"locked": args["locked"]}, {"changes": ["lock"]})
+    if name == "get_track_info":
+        return text(track_details(args["trackType"], args["trackIndex"]))
     if name == "create_bin":
         path = "/".join(x for x in (args.get("parentBinPath"), args["name"]) if x)
         if path in state["bins"]:
@@ -263,14 +343,47 @@ def tool(name, args):
         state["bins"].add(path)
         state["items"]["bin:" + path] = {"nodeId": f"b{len(state['bins'])}", "name": args["name"], "type": "bin"}
         return text({"created": path}, {"changes": ["bin"]})
-    if name == "remove_clip":
-        seq()["clips"] = [c for c in clips() if c["clipId"] != args["clipId"]]
+    if name in ("unlink_clip", "remove_clip"):
+        target = next(c for c in clips() if c["clipId"] == args["clipId"])
+        linked_ids = {target["clipId"], *target.get("linkedIds", [])}
+        if name == "unlink_clip":
+            for c in clips():
+                if c["clipId"] in linked_ids:
+                    c["linkedIds"] = []
+            return text({}, {"changes": sorted(linked_ids)})
+        ids = linked_ids if args.get("includeLinked", True) else {target["clipId"]}
+        seq()["clips"] = [c for c in clips() if c["clipId"] not in ids]
         return text({"removed": args["clipId"]}, {"changes": [args["clipId"]]})
+    if name == "get_clip_info":
+        details = timeline_details()
+        if "clipId" in args:
+            clip = next(c for c in details if c["clipId"] == args["clipId"])
+        else:
+            clip = next(c for c in details if all(c[k] == args[k] for k in ("trackType", "trackIndex", "clipIndex")))
+        target = next(c for c in clips() if c["clipId"] == clip["clipId"])
+        linked = [{k: c[k] for k in ("trackType", "trackIndex", "name")}
+                  for c in details if c["clipId"] in target.get("linkedIds", [])]
+        return text(dict(clip, linked=linked, effects=[]))
     if name == "get_timeline_clips":
         q = seq()
-        out = [dict(c, clipIndex=i, sourceIn=0, sourceOut=round(c["end"] - c["start"], 4), duration=round(c["end"] - c["start"], 4))
-               for i, c in enumerate(clips())]
-        return text({"sequence": q["name"], "duration": max([c["end"] for c in clips()] or [0]), "clips": out})
+        out = [c for c in timeline_details() if args.get("trackType", "all") in ("all", c["trackType"])
+               and args.get("trackIndex", c["trackIndex"]) == c["trackIndex"]]
+        return text({"sequence": q["name"], "duration": round(max([c["end"] for c in clips()] or [0]), 4), "clips": out})
+    if name in ("get_clip_volume", "set_clip_volume"):
+        clip = next(c for c in clips() if c["clipId"] == args["clipId"] and c["trackType"] == "audio")
+        if name == "get_clip_volume":
+            return text(clip_volume(clip))
+        volume = args["volumeDb"]
+        if "time" in args:
+            time_s = args["time"]
+            if not clip["start"] - 0.00005 <= time_s <= clip["end"] + 0.00005:
+                return text({"error": f"Time {time_s}s is outside the clip"}, error=True)
+            clip.setdefault("volumeKeys", []).append({"time": round(time_s, 4), "value": round(volume, 4)})
+            return text(dict(clip_volume(clip), keyframeAt=time_s, volumeDb=volume), {"changes": [clip["clipId"]]})
+        if clip.get("volumeKeys"):
+            return text({"error": "An animated clip needs a keyframe time"}, error=True)
+        clip["volumeDb"] = volume
+        return text(clip_volume(clip), {"changes": [clip["clipId"]]})
     if name == "get_track_volume":
         start = float(os.environ.get("FAKE_TRACK_DB", "0"))
         return text({"trackIndex": args["trackIndex"], "volumeDb": state["volumes"].get(args["trackIndex"], start)})

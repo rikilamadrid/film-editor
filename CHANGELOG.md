@@ -6,6 +6,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Fixed
+
+- Native builds verify clip identity and timeline and source ranges at connector precision. One-frame overlaps get separate lanes. Resumes use connector receipts to reconcile linked clips, and surgical updates stop before overwrites that could damage retained clips. Fade and envelope keys share one bounded Level curve and are read back before delivery.
+
 ## 1.16.1 — 2026-12-03
 
 ### Changed

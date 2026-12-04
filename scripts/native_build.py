@@ -46,11 +46,13 @@ project check failed.
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
 import sys
 import time
+from fractions import Fraction
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -62,8 +64,10 @@ PICTURE_TIERS = ["background", "picture", "panel", "photo"]     # bottom to top;
 AUDIO_TIERS = ["spine", "secondary", "ambience"]
 DEFAULT_TRACK_NAMES = {"background": "BACKGROUND", "picture": "PICTURE", "panel": "PANEL", "photo": "PHOTO",
                        "gfx": "GFX", "spine": "SPINE", "secondary": "SECONDARY", "ambience": "AMBIENCE"}
-OVERLAP_TOLERANCE_FRAMES = 2       # touching or 2-frame overlaps (rounding) share a lane
-READBACK_TOLERANCE_FRAMES = 1
+# Connector clip boundaries are reported to four decimal places.
+READBACK_SECONDS = 0.000101
+NTSC_RATES = {23.976: 24000, 23.98: 24000, 29.97: 30000, 47.952: 48000,
+              59.94: 60000, 59.9401: 60000, 119.88: 120000, 119.8801: 120000}
 
 # Lumetri Color property indices, verified on Premiere 26.3. Names repeat inside Lumetri (Basic and Creative both
 # have Saturation, etc.), so set_effect_property by name hits the wrong one: address by index.
@@ -113,9 +117,122 @@ def normalise_markers(markers):
     return out
 
 
+def frame_rate(value):
+    """Canonical rate for Premiere's decimal aliases or an explicit rational rate."""
+    try:
+        rate = float(Fraction(str(value)))
+    except (ValueError, ZeroDivisionError, OverflowError):
+        raise BuildError(f"invalid frame rate {value!r}") from None
+    for alias, numerator in NTSC_RATES.items():
+        if abs(rate - alias) < 0.000001:
+            return numerator / 1001
+    if not math.isfinite(rate) or rate <= 0:
+        raise BuildError(f"invalid frame rate {value!r}")
+    return rate
+
+
+def frame_number(t, fps):
+    return round(float(t) * fps)
+
+
 def snap(t, fps):
-    """Seconds snapped to the frame grid."""
-    return round(round(float(t) * fps) / fps, 4)
+    """Keep enough precision to send the same sequence-frame tick to Premiere."""
+    return frame_number(t, fps) / fps
+
+
+AUDIO_FADE_SILENCE_DB = -96
+AUDIO_MIN_RAMP_FRAMES = 2
+# Connector clip boundaries and key times are read back rounded to four decimal places.
+AUDIO_TIME_ROUNDING = 0.00005
+
+
+def audio_automation_values(item):
+    def numeric(value, field, maximum=None, minimum=None):
+        if (type(value) not in (int, float) or not -sys.float_info.max <= value <= sys.float_info.max
+                or (maximum is not None and value > maximum) or (minimum is not None and value < minimum)):
+            raise BuildError(f"{item['src']}: invalid audio {field} {value!r}")
+        return value
+
+    gain, fin, fout = (0 if item.get(k) is None else item[k] for k in ("gain", "fin", "fout"))
+    envelope = [] if item.get("env") is None else item["env"]
+    if not isinstance(envelope, (list, tuple)):
+        raise BuildError(f"{item['src']}: audio env must contain [seconds, dB] pairs")
+    for pair in envelope:
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            raise BuildError(f"{item['src']}: audio env must contain [seconds, dB] pairs")
+        numeric(pair[0], "env time")
+        numeric(pair[1], "env gain", maximum=15)
+    return (numeric(gain, "gain", maximum=15), numeric(fin, "fin", minimum=0),
+            numeric(fout, "fout", minimum=0), envelope)
+
+
+def audio_volume_keys(gain, fin, fout, envelope, start, end, fps):
+    """One Level curve relative to the placed clip, with space for each ramp and an exclusive end."""
+    duration = end - start
+    origin = max(0, start + AUDIO_TIME_ROUNDING + 1e-8)
+    last_frame = math.floor((duration + 2 * AUDIO_TIME_ROUNDING) * fps) - 1
+    last_frame = min(max(0, last_frame), math.ceil((end - AUDIO_TIME_ROUNDING - origin) * fps) - 1)
+    if last_frame < 0:
+        return []
+
+    spacing = AUDIO_MIN_RAMP_FRAMES
+    head = max(spacing, round(min(fin, duration) * fps)) if fin else 0
+    # Keep the ordinary fade-out knee at end - fout and reserve the last frame for silence.
+    tail = max(spacing, round(min(fout, duration) * fps) - 1) if fout else 0
+    if last_frame < spacing * (bool(head) + bool(tail)):
+        head = tail = 0
+    elif head and tail and head + tail > last_frame - spacing:
+        head = min(max(spacing, round(last_frame * head / (head + tail))), last_frame - spacing)
+        tail = last_frame - head
+    else:
+        head = min(head, last_frame)
+        tail = min(tail, last_frame)
+
+    fade_keys = {}
+    if head:
+        fade_keys.update({0: AUDIO_FADE_SILENCE_DB, head: gain})
+    if tail:
+        fade_keys.update({last_frame - tail: gain, last_frame: AUDIO_FADE_SILENCE_DB})
+    # An explicit envelope level may override a knee, while the fade endpoints stay silent.
+    candidates = {min(last_frame, round(dt * fps)): db for dt, db in envelope
+                  if 0 <= dt <= duration + 2 * AUDIO_TIME_ROUNDING}
+    keys = dict(fade_keys)
+    previous = -spacing
+    for frame, db in sorted(candidates.items()):
+        if not head <= frame <= last_frame - tail:
+            continue
+        if frame - previous < spacing or any(0 < abs(frame - k) < spacing for k in fade_keys):
+            continue
+        keys[frame] = db
+        previous = frame
+    return [(origin + frame / fps, db) for frame, db in sorted(keys.items())]
+
+
+def volume_db_matches(actual, target):
+    return type(actual) in (int, float) and abs(actual - target) <= 0.0001
+
+
+def completed_volume_keys(current, keys, clip_id):
+    """Match observed Level keys to a subset of the planned curve without guessing at duplicates."""
+    if not isinstance(current, dict) or not ("keyframes" in current or "volumeDb" in current):
+        raise BuildError(f"audio clip {clip_id}: could not read back the Volume level", 2)
+    observed = current.get("keyframes", [])
+    if not isinstance(observed, list):
+        raise BuildError(f"audio clip {clip_id}: could not read back its Volume keyframes", 2)
+    if not keys and "keyframes" in current:
+        raise BuildError(f"audio clip {clip_id}: expected static Volume but the clip is animated; "
+                         "review the clip before resuming the build", 2)
+    completed = set()
+    for key in observed:
+        time = key.get("time") if isinstance(key, dict) else None
+        index = next((i for i, (t, db) in enumerate(keys) if type(time) in (int, float)
+                      and abs(t - time) <= AUDIO_TIME_ROUNDING + 1e-8
+                      and volume_db_matches(key.get("value"), db)), None)
+        if index is None or index in completed:
+            raise BuildError(f"audio clip {clip_id}: existing Volume keys differ from the planned curve; "
+                             "review the clip or rebuild in a new sequence", 2)
+        completed.add(index)
+    return completed
 
 
 def picture_tier(item):
@@ -140,28 +257,29 @@ def audio_tier(item):
 
 
 def overlaps(a, b, fps):
-    tol = OVERLAP_TOLERANCE_FRAMES / fps + 1e-6
-    return a["t0"] < b["t1"] - tol and b["t0"] < a["t1"] - tol
+    return (frame_number(a["t0"], fps) < frame_number(b["t1"], fps)
+            and frame_number(b["t0"], fps) < frame_number(a["t1"], fps))
 
 
 def allocate(items, tiers, tier_of, fps, base=0):
     """Greedy interval lanes per tier, tiers stacked bottom to top.
 
     Returns ({item index: absolute track index}, {tier: (first track, count)}, next free track)."""
-    tol = OVERLAP_TOLERANCE_FRAMES / fps + 1e-6
     out, tier_tracks = {}, {}
     for tier in tiers:
         lanes = []                                      # end time of the last item on each lane
         members = sorted((i for i, x in enumerate(items) if tier_of(x) == tier), key=lambda i: (items[i]["t0"], i))
         for i in members:
             it = items[i]
+            start = frame_number(it["t0"], fps)
+            end_frame = frame_number(it["t1"], fps)
             for li, end in enumerate(lanes):
-                if it["t0"] >= end - tol:
-                    lanes[li] = it["t1"]
+                if start >= end:
+                    lanes[li] = end_frame
                     out[i] = base + li
                     break
             else:
-                lanes.append(it["t1"])
+                lanes.append(end_frame)
                 out[i] = base + len(lanes) - 1
         if lanes:
             tier_tracks[tier] = (base, len(lanes))
@@ -240,7 +358,7 @@ def layer_path(spec_root, file, project=None):
 
 def load_plan(plan_path, pkgs, fps=None, project=None, gfx_bin="03 Graphics"):
     plan = json.loads(Path(plan_path).read_text())
-    fps = float(fps or plan.get("fps") or 30)
+    fps = frame_rate(fps if fps is not None else (plan.get("fps") or 30))
     if "size" not in plan:
         raise BuildError("plan has no size [W, H]")
     subst = package_photos(pkgs, gfx_bin)
@@ -324,10 +442,38 @@ def layout(vids, auds, fps):
     return vmap, vt, nv, amap, at, na
 
 
-def readback(placed, clips, n_video, n_audio, fps):
-    """Compare what Premiere holds with the plan: every placement (start, end within one frame, track) and the
-    number of video and audio items. Returns a list of problems (empty when the sequence matches)."""
-    tol = READBACK_TOLERANCE_FRAMES / fps + 1e-6
+def source_range(item, kind, fps):
+    """Source seconds at normal speed. Still images have a synthetic source range."""
+    still = kind == "video" and (item.get("kind") in ("img", "photo") or item.get("still"))
+    start = 0.0 if still else float(item.get("sourceIn", 0) or 0)
+    frames = frame_number(item["t1"], fps) - frame_number(item["t0"], fps)
+    end = item.get("sourceOut") if not still else None
+    return start, start + frames / fps if end is None else float(end)
+
+
+def expected_clip(item, kind, track, fps, node_id=None):
+    sin, sout = source_range(item, kind, fps)
+    return dict(name=item["src"], trackType=kind, trackIndex=track, start=snap(item["t0"], fps),
+                end=snap(item["t1"], fps), sourceIn=sin, sourceOut=sout, projectItemId=node_id)
+
+
+def clip_differences(expected, actual):
+    fields = ("trackType", "trackIndex", "projectItemId")
+    differences = [f"{k} expected {expected[k]!r}, got {actual.get(k)!r}"
+                   for k in fields if expected.get(k) is not None and str(expected[k]) != str(actual.get(k))]
+    for key in ("start", "end", "sourceIn", "sourceOut"):
+        if key not in expected:
+            continue
+        value = actual.get(key)
+        if not isinstance(value, (int, float)) or not math.isfinite(value) or abs(value - expected[key]) > READBACK_SECONDS:
+            differences.append(f"{key} expected {expected[key]:.6f}s, got {value!r}")
+    if actual.get("enabled") is False or actual.get("disabled"):
+        differences.append("clip is disabled")
+    return differences
+
+
+def readback(placed, clips, n_video, n_audio, fps, evidence=None):
+    """Compare actual clip IDs, exact bounds, source ranges, tracks and item counts."""
     by_id = {c["clipId"]: c for c in clips}
     problems = []
     for item, cid, track in placed:
@@ -335,9 +481,9 @@ def readback(placed, clips, n_video, n_audio, fps):
         if not c:
             problems.append(f"missing {item['src']} @{item['t0']}")
             continue
-        if abs(c["start"] - item["t0"]) > tol or abs(c["end"] - item["t1"]) > tol or c["trackIndex"] != track:
-            problems.append(f"{item['src']} plan {item['t0']}-{item['t1']} track {track + 1} "
-                            f"got {c['start']}-{c['end']} track {c['trackIndex'] + 1}")
+        expected = (evidence or {}).get(cid) or expected_clip(item, c.get("trackType"), track, fps)
+        if mismatch := clip_differences(expected, c):
+            problems.append(f"{item['src']} at {item['t0']:.6f}s: " + "; ".join(mismatch))
     nv = sum(1 for c in clips if c.get("trackType") == "video")
     na = sum(1 for c in clips if c.get("trackType") == "audio")
     if nv != n_video:
@@ -345,6 +491,13 @@ def readback(placed, clips, n_video, n_audio, fps):
     if na != n_audio:
         problems.append(f"audio items {na} != plan {n_audio}")
     return problems
+
+
+def timeline_fingerprint(clips):
+    fields = ("clipId", "projectItemId", "trackType", "trackIndex", "start", "end", "sourceIn", "sourceOut",
+              "enabled", "disabled")
+    rows = [tuple(c.get(key) for key in fields) for c in sorted(clips, key=lambda clip: str(clip["clipId"]))]
+    return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
 
 
 def check_open_project(call, expect_name, project_root):
@@ -408,6 +561,10 @@ def spec_hash(item):
     of the clip itself (source, in/out, transform, keyframes, look, audio treatment)."""
     body = {k: v for k, v in item.items() if k not in ("t0", "t1")}
     return hashlib.sha1(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()[:12]
+
+
+def item_key(kind, item, index):
+    return f"{kind}:{item['id']}" if item.get("id") is not None else f"{kind}:@{index}"
 
 
 def bump_name(name):
@@ -478,6 +635,8 @@ MUTATING = {"create_bin", "import_media", "create_sequence", "move_project_item"
             "set_keyframe_interpolation", "apply_effect", "set_effect_property", "set_clip_volume", "fade_clip_volume",
             "add_markers", "set_track_locked", "remove_empty_tracks", "save_project", "clone_sequence",
             "create_checkpoint"}
+PROJECT_MUTATIONS = {"create_bin", "import_media", "create_sequence", "move_project_item", "set_active_sequence",
+                     "clone_sequence"}
 UNVERIFIED = ("the step was started, never confirmed, and its effect cannot be read back from Premiere "
               "(it may or may not have applied; repeating it could duplicate it). Check it in Premiere, then run "
               "again with --resume --redo-unverified to repeat it, or bump the version")
@@ -503,16 +662,31 @@ class Builder:
         self.claimed = set()
         self.pfx = ""
         self.seqname = getattr(args, "name", None)
+        self.seqid = None
         self.reused = []
-        self.tol = READBACK_TOLERANCE_FRAMES / fps + 1e-6
+        self.placement_evidence = {}
+
+    def build_signature(self, vmap, amap):
+        opts = [getattr(self.a, name, None) for name in ("bin", "limiter_ceiling", "remove_empty_tracks")]
+        data = (self.plan, self.fps, self.vids, self.auds, vmap, amap, opts)
+        return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+    def require_signature(self, record, signature):
+        if not record or record.get("signature") != signature:
+            raise BuildError("the resume journal lacks a matching build plan and layout. "
+                             "Re-run with the original effective plan or build a new version", 2)
 
     # ---- the connector, gated ----
     def call(self, tool, **kw):
         if self.halted:
             raise self.halted
         if tool in MUTATING:
+            if tool not in PROJECT_MUTATIONS:
+                self.verify_active()
             self.tick()
             self._clips = None
+        elif self.since >= self.every:
+            self.verify_lease()
         try:
             return self.s.call_json(tool, **kw)
         except prc.ClientError as e:
@@ -537,11 +711,47 @@ class Builder:
     def actual(self):
         """Premiere's real timeline of the active sequence (re-read after any mutation)."""
         if self._clips is None:
-            self._clips = self.call("get_timeline_clips", trackType="all")["clips"]
+            snapshot = self.call("get_timeline_clips", trackType="all")
+            if self.seqid is not None and snapshot.get("sequence") != self.seqname:
+                raise BuildError(f"timeline readback is for {snapshot.get('sequence')!r}, expected {self.seqname!r}", 2)
+            self._clips = snapshot["clips"]
         return self._clips
 
     def seq_info(self):
-        return next((q for q in self.call("get_sequences") if q["name"] == self.seqname), None)
+        return self.named_sequence(self.call("get_sequences"), self.seqname)
+
+    def named_sequence(self, sequences, name):
+        matches = [q for q in sequences if q["name"] == name]
+        if len(matches) > 1:
+            raise BuildError(f"multiple sequences are named {name!r}: resolve the ambiguity before building", 2)
+        return matches[0] if matches else None
+
+    def ensure_sequence(self, key, create):
+        sequences = self.call("get_sequences")
+        current = self.named_sequence(sequences, self.seqname)
+        state = self.j.state.get(key, {})
+        done = state.get("done")
+        if done:
+            if not current or not done.get("id") or str(done["id"]) != str(current["id"]):
+                raise BuildError(f"{self.seqname!r} no longer matches the journaled sequence ID", 2)
+            return current
+        intent = state.get("intent")
+        before = sorted([str(q["id"]), q["name"]] for q in sequences if q is not current)
+        if intent and intent.get("before") != before:
+            raise BuildError("the sequence inventory changed since creation was attempted", 2)
+        if current:
+            if not intent:
+                raise BuildError(f"{self.seqname!r} exists without a recorded creation attempt", 2)
+            self.j.done(key, id=current["id"], reconciled=True)
+            return current
+        if not intent:
+            self.j.intent(key, name=self.seqname, before=before)
+        result = create()
+        current = self.seq_info()
+        if not current or str(result.get("id")) != str(current["id"]):
+            raise BuildError(f"Premiere did not return the expected new sequence ID for {self.seqname!r}", 2)
+        self.j.done(key, id=current["id"])
+        return current
 
     # ---- journalled steps ----
     def step(self, key, info, do, verify=None, safe=False, adopt=None):
@@ -703,16 +913,6 @@ class Builder:
             self.dims[nid] = parse_video_info(self.call("get_project_item_info", nodeId=nid).get("Video Info", ""))
         return self.dims[nid]
 
-    def only(self, placed, keep, cid):
-        """overwrite_clip brings the other half of a linked clip (a video brings its audio; an audio brings its
-        video, onto a new top track). Keep `keep`, unlink, and remove the other half without its link."""
-        other = [p["clipId"] for p in placed if p["trackType"] != keep]
-        if other:
-            self.call("unlink_clip", clipId=cid)
-            for oc in other:
-                self.call("remove_clip", clipId=oc, includeLinked=False)
-        return len(other)
-
     def keyframes(self, v):
         """Package keyframes plus plan motion[], re-based from the plan's position and scale to the placed ones
         (cover-fit moves the centre and changes the scale)."""
@@ -814,43 +1014,168 @@ class Builder:
         self.lumetri(v, cid)
 
     # ---- placing ----
-    def match(self, key, kind, item, track):
-        """The clip Premiere really holds for this plan item (type, track, start, end, source name), not already
-        claimed by another item; the journal's own clip id first."""
-        st = self.j.state.get(key, {})
-        prefer = (st.get("done") or st.get("intent") or {}).get("clipId")
-        cands = [c for c in self.actual() if c.get("trackType") == kind and c.get("trackIndex") == track
-                 and c["clipId"] not in self.claimed and c.get("name", item["src"]) == item["src"]
-                 and abs(c["start"] - item["t0"]) <= self.tol and abs(c["end"] - item["t1"]) <= self.tol]
-        cands.sort(key=lambda c: c["clipId"] != prefer)
-        return {"clipId": cands[0]["clipId"]} if cands else None
+    def placement_error(self, want, reason):
+        code = 2 if self.resume else 6
+        return BuildError(f"{want['name']} at {want['start']:.6f}s on {want['trackType']} track "
+                          f"{want['trackIndex'] + 1}: {reason}. Inspect the timeline before continuing", code)
 
-    def clear_strays(self, kind, item):
-        """A placement that was interrupted before its linked other half was removed: remove that half now."""
+    def verify_placement(self, want, clip):
+        if clip is None:
+            raise self.placement_error(want, "the journaled placement is missing")
+        if problems := clip_differences(want, clip):
+            raise self.placement_error(want, "; ".join(problems))
+
+    def placement_locks(self, want, clips):
+        if any(c.get("clipId") is None for c in clips):
+            raise self.placement_error(want, "connector did not identify every existing clip")
+        self.require_clear_target(want, clips)
+        other = "audio" if want["trackType"] == "video" else "video"
+        # Native range setters can clamp or ignore marks. Protect occupied
+        # opposite lanes beyond the requested end as well as inside the range.
+        tracks = sorted({c["trackIndex"] for c in clips
+                         if c["trackType"] == other and c["end"] > want["start"] + READBACK_SECONDS})
+        unlock = []
+        for track in tracks:
+            info = self.call("get_track_info", trackType=other, trackIndex=track)
+            if type(info.get("locked")) is not bool:
+                raise self.placement_error(want, f"cannot read lock state of occupied {other} track {track + 1}")
+            if not info["locked"]:
+                unlock.append(track)
+        return tracks, unlock
+
+    def require_clear_target(self, want, clips):
+        # Native overwrite can ignore or clamp source marks before touching the track.
+        if any(c["trackType"] == want["trackType"] and c["trackIndex"] == want["trackIndex"]
+               and c["end"] > want["start"] + READBACK_SECONDS for c in clips):
+            raise self.placement_error(want, "a clip at or after the insertion point could be overwritten; "
+                                       "build a new version for this change")
+
+    def placement_receipt(self, key, want, intent, clips):
+        receipt = self.j.state.get(f"{key}:arrival", {}).get("done")
+        dispatch = self.j.state.get(f"{key}:dispatch", {})
+        if "intent" in dispatch and "done" not in dispatch:
+            raise self.placement_error(want, "the overwrite has no connector receipt; "
+                                       "review the partial sequence and build a new version")
+        if receipt:
+            new_ids = {receipt["clipId"], *receipt["companions"].keys()}
+        else:
+            prior = set(intent["near_ids"])
+            new_ids = {c["clipId"] for c in clips if c["clipId"] not in prior
+                       and str(c.get("projectItemId")) == str(want["projectItemId"])
+                       and abs(c["start"] - want["start"]) <= READBACK_SECONDS}
+        if timeline_fingerprint([c for c in clips if c["clipId"] not in new_ids]) != intent["before"]:
+            raise self.placement_error(want, "overwrite changed an existing clip or produced an unidentifiable placement")
+        if receipt:
+            return receipt
+        if not new_ids:
+            return None
+        if "done" not in dispatch or not new_ids <= set(dispatch["done"]["reported"]):
+            raise self.placement_error(want, "the new clips cannot be attributed to the overwrite dispatch")
+        arrivals = [c for c in clips if c["clipId"] in new_ids]
+        main = [c for c in arrivals if c["trackType"] == want["trackType"] and c["trackIndex"] == want["trackIndex"]]
+        if len(main) != 1 or any(c["trackType"] == want["trackType"] and c is not main[0] for c in arrivals):
+            raise self.placement_error(want, "the new placement is ambiguous")
+        primary = main[0]
+        self.verify_placement(want, primary)
+        companions = [c for c in arrivals if c is not primary]
+        if companions:
+            info = self.call("get_clip_info", clipId=primary["clipId"])
+            linked = [(c["trackType"], c["trackIndex"], c["name"]) for c in info.get("linked", [])]
+            observed = [(c["trackType"], c["trackIndex"], c.get("name")) for c in companions]
+            if sorted(linked) != sorted(observed) or len(set(observed)) != len(observed):
+                raise self.placement_error(want, "linked arrivals cannot be attributed to this overwrite")
+        receipt = dict(clipId=primary["clipId"], companions={c["clipId"]: c for c in companions})
+        self.j.done(f"{key}:arrival", **receipt)
+        return receipt
+
+    def place(self, key, kind, item, track):
+        self.verify_active()
+        node_id = self.node(item["src"], item.get("path"), item.get("bin"))
+        want = expected_clip(item, kind, track, self.fps, node_id)
+        st = self.j.state.get(key, {})
+        clips = self.actual()
+        intent, done = st.get("intent"), st.get("done")
+        if intent and (intent.get("hash") != spec_hash(item) or intent.get("want", want) != want
+                       or intent.get("sequenceId", self.seqid) != self.seqid
+                       or abs(intent["t0"] - want["start"]) > READBACK_SECONDS
+                       or abs(intent["t1"] - want["end"]) > READBACK_SECONDS or intent["track"] != track):
+            raise self.placement_error(want, "the resume plan differs from the journaled placement")
+        if done:
+            cid = done["clipId"]
+            clip = next((c for c in clips if c["clipId"] == cid), None)
+            self.verify_placement(want, clip)
+            self.placement_evidence[cid] = want
+            return dict(done, actual_clip=clip)
+        if intent and "before" not in intent:
+            raise self.placement_error(want, "the interrupted placement predates ownership records")
+
         other = "audio" if kind == "video" else "video"
-        for c in [c for c in self.actual() if c.get("trackType") == other and c["clipId"] not in self.claimed
-                  and c.get("name", item["src"]) == item["src"] and abs(c["start"] - item["t0"]) <= self.tol]:
-            try:
-                self.call("unlink_clip", clipId=c["clipId"])
-            except prc.ClientError as e:
-                if e.code != 2:
-                    raise
-            self.call("remove_clip", clipId=c["clipId"], includeLinked=False)
+        if intent is None:
+            protect, unlock = self.placement_locks(want, clips)
+            intent = dict(want=want, before=timeline_fingerprint(clips), protect=protect, unlock=unlock,
+                          near_ids=[c["clipId"] for c in clips if abs(c["start"] - want["start"]) <= READBACK_SECONDS],
+                          hash=spec_hash(item), t0=want["start"], t1=want["end"], track=track,
+                          sequenceId=self.seqid)
+            self.j.intent(key, **intent)
+            receipt = None
+        else:
+            unlock = intent["unlock"]
+        try:
+            if st.get("intent"):
+                receipt = self.placement_receipt(key, want, intent, clips)
+            if receipt is None:
+                # Check that every occupied opposite track is protected before native overwrite.
+                for idx in unlock:
+                    self.verify_active()
+                    self.call("set_track_locked", trackType=other, trackIndex=idx, locked=True)
+                for idx in intent["protect"]:
+                    if self.call("get_track_info", trackType=other, trackIndex=idx).get("locked") is not True:
+                        raise self.placement_error(want, f"occupied {other} track {idx + 1} is unlocked")
+                self.verify_active()
+                self.j.intent(f"{key}:dispatch")
+                result = self.call("overwrite_clip", nodeId=node_id, trackType=kind, trackIndex=track,
+                                   sourceIn=want["sourceIn"], sourceOut=want["sourceOut"], time=want["start"])
+                self.j.done(f"{key}:dispatch", reported=[c["clipId"] for c in result["placed"]])
+                clips = self.actual()
+                receipt = self.placement_receipt(key, want, intent, clips)
+                if receipt is None:
+                    raise self.placement_error(want, "overwrite returned without a new clip")
+            cid = receipt["clipId"]
+            primary = next((c for c in clips if c["clipId"] == cid), None)
+            self.verify_placement(want, primary)
+            companions = [c for c in clips if c["clipId"] in receipt["companions"]]
+            if companions:
+                for c in companions:
+                    prior = receipt["companions"][c["clipId"]]
+                    if c["clipId"] in self.claimed or clip_differences(prior, c):
+                        raise self.placement_error(want, "a journaled companion no longer matches its placement")
+                info = self.call("get_clip_info", clipId=cid)
+                links = sorted((c["trackType"], c["trackIndex"], c["name"]) for c in info.get("linked", []))
+                owned = sorted((c["trackType"], c["trackIndex"], c["name"]) for c in companions)
+                if links and links != owned:
+                    raise self.placement_error(want, "the placement is now linked to an unrelated clip")
+                if links:
+                    self.verify_active()
+                    self.call("unlink_clip", clipId=cid)
+                for c in companions:
+                    self.verify_active()
+                    self.call("remove_clip", clipId=c["clipId"], includeLinked=False)
+                clips = self.actual()
+                self.verify_placement(want, next((c for c in clips if c["clipId"] == cid), None))
+                if timeline_fingerprint([c for c in clips if c["clipId"] != cid]) != intent["before"]:
+                    raise self.placement_error(want, "linked cleanup did not preserve the earlier timeline")
+        finally:
+            if not self.halted:
+                for idx in unlock:
+                    self.verify_active()
+                    self.call("set_track_locked", trackType=other, trackIndex=idx, locked=False)
+        result = dict(clipId=cid, halves_removed=len(receipt["companions"]))
+        self.j.done(key, **result)
+        self.placement_evidence[cid] = want
+        return dict(result, actual_clip=primary)
 
     def place_video(self, key, v, track):
-        dur = v["t1"] - v["t0"]
-        sin = float(v.get("sourceIn") or 0.0)
-        sout = v.get("sourceOut") if v["kind"] in ("clip", "mov") and v.get("sourceOut") else sin + dur
-
-        def do():
-            r = self.call("overwrite_clip", nodeId=self.node(v["src"], v.get("path"), v.get("bin")), trackType="video",
-                          trackIndex=track, sourceIn=sin, sourceOut=sout, time=v["t0"])
-            cid = [p for p in r["placed"] if p["trackType"] == "video"][0]["clipId"]
-            return {"clipId": cid, "halves_removed": self.only(r["placed"], "video", cid)}
-
-        res = self.step(key, dict(kind="video", id=v.get("id"), src=v["src"], t0=v["t0"], t1=v["t1"], track=track,
-                                  hash=spec_hash(v)), do, verify=lambda: self.match(key, "video", v, track),
-                        adopt=lambda f: self.clear_strays("video", v))
+        res = self.place(key, "video", v, track)
         cid = res["clipId"]
         self.claimed.add(cid)
         self.step(f"{key}:xf:{cid}", {"clipId": cid}, lambda: self.geometry(v, cid), safe=True)
@@ -860,31 +1185,39 @@ class Builder:
 
     def place_audio(self, key, x, track):
         a = self.a
-        ain = float(x.get("sourceIn") or 0.0)
-
-        def do():
-            r = self.call("overwrite_clip", nodeId=self.node(x["src"], x.get("path")), trackType="audio",
-                          trackIndex=track, sourceIn=ain, sourceOut=x.get("sourceOut") or ain + x["t1"] - x["t0"],
-                          time=x["t0"])
-            cid = [p for p in r["placed"] if p["trackType"] == "audio"][0]["clipId"]
-            return {"clipId": cid, "halves_removed": self.only(r["placed"], "audio", cid)}
-
-        res = self.step(key, dict(kind="audio", id=x.get("id"), src=x["src"], t0=x["t0"], t1=x["t1"], track=track,
-                                  hash=spec_hash(x)), do, verify=lambda: self.match(key, "audio", x, track),
-                        adopt=lambda f: self.clear_strays("audio", x))
+        res = self.place(key, "audio", x, track)
         cid = res["clipId"]
         self.claimed.add(cid)
 
-        def levels_():
-            if x.get("gain"):
-                self.call("set_clip_volume", clipId=cid, volumeDb=x["gain"])
-            if x.get("fin") or x.get("fout"):
-                self.call("fade_clip_volume", clipId=cid, fadeIn=x.get("fin") or 0, fadeOut=x.get("fout") or 0,
-                          **({"volumeDb": x["gain"]} if x.get("gain") else {}))
-            for dt, db in x.get("env") or []:
-                self.call("set_clip_volume", clipId=cid, volumeDb=db, time=snap(x["t0"] + dt, self.fps))
+        gain, fin, fout, envelope = audio_automation_values(x)
+        automation_step = f"{key}:ax:{cid}"
+        interrupted = bool(self.j.state.get(automation_step, {}).get("intent"))
 
-        self.step(f"{key}:ax:{cid}", {"clipId": cid}, levels_, safe=True)
+        def levels_():
+            if not (gain or fin or fout or envelope):
+                return
+            keys = []
+            if fin or fout or envelope:
+                actual = res["actual_clip"]
+                keys = audio_volume_keys(gain, fin, fout, envelope, actual["start"], actual["end"], self.fps)
+
+            current, completed = {}, set()
+            if self.resume or interrupted:
+                current = self.call("get_clip_volume", clipId=cid)
+                completed = completed_volume_keys(current, keys, cid)
+
+            if keys:
+                # Untimed writes can create a key at the playhead once the clip is animated.
+                for index, (t, db) in enumerate(keys):
+                    if index not in completed:
+                        current = self.call("set_clip_volume", clipId=cid, volumeDb=db, time=t)
+                if len(completed_volume_keys(current, keys, cid)) != len(keys):
+                    raise BuildError(f"audio clip {cid}: Volume readback is missing planned keyframes", 2)
+            elif gain and not volume_db_matches(current.get("volumeDb"), gain):
+                self.call("set_clip_volume", clipId=cid, volumeDb=gain)
+            return {"volume_keyframes": len(keys)}
+
+        self.step(automation_step, {"clipId": cid}, levels_, safe=True)
         limited = 0
         if a.limiter_ceiling is not None:
             def limit():
@@ -899,16 +1232,25 @@ class Builder:
         return res, limited
 
     # ---- sequence scaffolding ----
-    def activate(self):
-        a = self.a
-        cur = self.seq_info()
-        # every track, clip and readback call acts on the active sequence: make it the right one, and check
-        self.call("set_active_sequence", sequence=cur.get("id") or self.seqname)
-        active = self.call("get_active_sequence") or {}
-        if active.get("name") != self.seqname:
-            raise BuildError(f"the active sequence is {active.get('name')!r}, not {self.seqname!r}: stop", 2)
+    def activate(self, cur):
+        if not cur or not cur.get("id") or not cur.get("fps"):
+            raise BuildError(f"sequence {self.seqname!r} has no verified ID or frame rate", 2)
+        if abs(frame_rate(cur["fps"]) - self.fps) > 0.00005:
+            raise BuildError(f"sequence {self.seqname!r} is {cur['fps']} fps, plan is {self.fps:.8f} fps", 2)
+        self.call("set_active_sequence", sequence=cur["id"])
+        self.seqid = cur["id"]
+        self.verify_active()
         self._clips = None
         return cur
+
+    def verify_active(self):
+        if self.seqid is None:
+            return
+        active = self.call("get_active_sequence") or {}
+        if active.get("name") != self.seqname or str(active.get("id")) != str(self.seqid):
+            self.halted = BuildError(f"active sequence changed from {self.seqname!r} ({self.seqid}) "
+                                     f"to {active.get('name')!r} ({active.get('id')}): stop", 2)
+            raise self.halted
 
     def setup_tracks(self, vt, at, nv, na, first=(0, 0)):
         def have():
@@ -942,25 +1284,34 @@ class Builder:
                         return {}
                     self.step(f"{self.pfx}rename:{kind}:{idx}", {"name": label}, rename, safe=True)
 
-    def lock_video(self, nv, locked):
-        for i in range(nv):
-            self.call("set_track_locked", trackType="video", trackIndex=i, locked=locked)
-        return {}
-
     def finish(self, placed, nv, na, report_extra):
         """Markers are done by the caller; read the timeline back, optionally tidy and save, journal the final state."""
         a = self.a
-        clips = self.call("get_timeline_clips", trackType="all")["clips"]
-        problems = readback(placed, clips, len(self.vids), len(self.auds), self.fps)
+        self.verify_active()
+        self._clips = None
+        clips = self.actual()
+        problems = readback(placed, clips, len(self.vids), len(self.auds), self.fps, self.placement_evidence)
+        if a.remove_empty_tracks and not problems:
+            for kind in ("video", "audio"):
+                populated = sorted({c["trackIndex"] for c in clips if c["trackType"] == kind})
+                indexes = {track: i for i, track in enumerate(populated)}
+                for evidence in self.placement_evidence.values():
+                    if evidence["trackType"] == kind:
+                        evidence["trackIndex"] = indexes[evidence["trackIndex"]]
+            self.verify_active()
+            self.call("remove_empty_tracks", checkpoint=False)
+            problems = readback(placed, self.actual(), len(self.vids), len(self.auds), self.fps, self.placement_evidence)
         items = []
-        for item, cid, track in placed:
-            items.append(dict(id=item.get("id"), kind="video" if any(item is v for v in self.vids) else "audio", src=item["src"],
-                              t0=item["t0"], t1=item["t1"], track=track, hash=spec_hash(item), clipId=cid))
+        for item, cid, _ in placed:
+            evidence = self.placement_evidence[cid]
+            items.append(dict(id=item.get("id"), kind=evidence["trackType"], src=item["src"],
+                              t0=item["t0"], t1=item["t1"], track=evidence["trackIndex"], hash=spec_hash(item),
+                              clipId=cid, evidence=evidence))
         self.j.append(ev="state", name=self.seqname, items=items, readback_problems=len(problems),
                       markers=normalise_markers(self.plan.get("markers") or []))
-        if a.remove_empty_tracks and not problems:
-            self.call("remove_empty_tracks", checkpoint=False)
         if a.save and not problems:
+            self.verify_lease()
+            self.verify_active()
             self.call("save_project")
         return dict(sequence=self.seqname, plan=str(a.plan), packages=[str(p) for p in a.pkg],
                     built_at=time.strftime("%Y-%m-%dT%H:%M:%S"), video_items=len(self.vids), audio_items=len(self.auds),
@@ -985,7 +1336,8 @@ class Builder:
     def _run(self, vmap, vt, nv, amap, at, na):
         a = self.a
         check_open_project(self.call, a.expect_project, a.project)
-        existing = [q for q in self.call("get_sequences") if q["name"] == a.name]
+        existing = self.named_sequence(self.call("get_sequences"), a.name)
+        signature = self.build_signature(vmap, amap)
         if not self.resume:
             if existing:
                 raise BuildError(f"sequence {a.name!r} exists: bump the version instead "
@@ -996,41 +1348,37 @@ class Builder:
                 raise BuildError(f"a build journal for {a.name!r} exists: an earlier run was interrupted. Run again "
                                  "with --resume (it reads Premiere's real state and continues) or bump the version; "
                                  "a blind re-run could duplicate what already arrived", 2)
-            self.j.append(ev="start", name=a.name, plan=str(a.plan))
+            self.j.append(ev="start", name=a.name, plan=str(a.plan), signature=signature)
         else:
             if existing and not self.j.records:
                 raise BuildError(f"sequence {a.name!r} exists but there is no build journal for it: nothing to "
                                  "reconcile against. Bump the version", 2)
+            self.require_signature(self.j.last("start"), signature)
             self.j.append(ev="resume")
         self.seqname = a.name
         self.import_all()
         W, H = self.plan["size"]
-        self.step("sequence", {"name": a.name}, lambda: self.call("create_sequence", name=a.name, width=W, height=H,
-                                                                  fps=self.fps) and {} or {},
-                  verify=lambda: {"id": q["id"]} if (q := self.seq_info()) else None)
+        sequence = self.ensure_sequence("sequence", lambda: self.call("create_sequence", name=a.name, width=W,
+                                                                       height=H, fps=self.fps))
         if a.bin:
             self.step("sequence-bin", {"bin": a.bin}, self.move_to_bin, safe=True)
-        cur = self.activate()
+        self.activate(sequence)
         self.setup_tracks(vt, at, nv, na)
         placed, removed, limited = [], 0, 0
-        for i, v in enumerate(self.vids):
-            res = self.place_video(f"v:{v.get('id') or i}", v, vmap[i])
+        for i in sorted(range(len(self.vids)), key=lambda index: (self.vids[index]["t0"], index)):
+            v = self.vids[i]
+            res = self.place_video(item_key("v", v, i), v, vmap[i])
             removed += res.get("halves_removed", 0)
             placed.append((v, res["clipId"], vmap[i]))
-        # Locked tracks do not block linked media, they only redirect it to the next unlocked track. Lock picture
-        # anyway (so nothing is overwritten), and remove whatever the overwrite brings along.
-        self.step("lock", {"tracks": nv}, lambda: self.lock_video(nv, True), safe=True)
-        try:
-            for i, x in enumerate(self.auds):
-                res, lim = self.place_audio(f"a:{x.get('id') or i}", x, amap[i])
-                removed += res.get("halves_removed", 0)
-                limited += lim
-                placed.append((x, res["clipId"], amap[i]))
-        finally:
-            if not self.halted:           # never send anything to a Premiere or a lease that has stopped us
-                self.lock_video(nv, False)
+        for i in sorted(range(len(self.auds)), key=lambda index: (self.auds[index]["t0"], index)):
+            x = self.auds[i]
+            res, lim = self.place_audio(item_key("a", x, i), x, amap[i])
+            removed += res.get("halves_removed", 0)
+            limited += lim
+            placed.append((x, res["clipId"], amap[i]))
         if self.plan.get("markers"):
             # add_markers duplicates when repeated and markers cannot be read back: an unconfirmed one stops a resume
+            self.verify_active()
             self.step("markers", {"count": len(self.plan["markers"])},
                       lambda: self.call("add_markers", markers=normalise_markers(self.plan["markers"])) and {} or {})
         return self.finish(placed, nv, na, dict(linked_halves_removed=removed, limited_audio_clips=limited))
@@ -1061,11 +1409,11 @@ class Builder:
                 raise BuildError(f"{n!r} is APPROVED: an approved sequence is never edited or updated (premiere.md §5). "
                                  "Clone it to the next version by hand and update that one", 2)
         seqs = self.call("get_sequences")
-        src = next((q for q in seqs if q["name"] == src_name), None)
-        tgt = next((q for q in seqs if q["name"] == target), None)
+        src, tgt = self.named_sequence(seqs, src_name), self.named_sequence(seqs, target)
         if src is None and not (self.resume and tgt):
             raise BuildError(f"sequence {src_name!r} not found: --update needs the existing sequence's name", 1)
         self.seqname, self.pfx = target, "u:"
+        signature = self.build_signature(vmap, amap)
         if not self.resume:
             if tgt:
                 raise BuildError(f"{target!r} exists: run again with --resume to continue an interrupted update of it, "
@@ -1077,23 +1425,21 @@ class Builder:
                                  "with --resume, or pass --to with another name", 2)
             base = self.base_items(src_name, src)
             self.j.append(ev="update", source=src_name, target=target, base=base, plan=str(a.plan),
+                          signature=signature, sourceId=src["id"],
                           markers=(self.last_state(src_name) or {}).get("markers", []))
         else:
             if not self.j.last("update"):
                 raise BuildError(f"no update journal for {target!r}: nothing to reconcile against", 2)
+            self.require_signature(self.j.last("update"), signature)
+            if src and str(self.j.last("update").get("sourceId")) != str(src["id"]):
+                raise BuildError(f"{src_name!r} no longer matches the journaled source sequence ID", 2)
             self.j.append(ev="resume")
         upd = self.j.last("update")
         base = upd["base"]
 
         # 1. the clone (verifiable: the target either exists or it does not)
-        def clone():
-            self.call("clone_sequence", sequence=(src or {}).get("id") or src_name, newName=target)
-            return {}
-        self.step("u:clone", {"from": src_name, "to": target}, clone,
-                  verify=lambda: {"id": q["id"]} if (q := self.seq_info()) else None)
-        if self.seq_info() is None:
-            raise BuildError(f"clone_sequence did not produce {target!r}: stop; nothing was changed in {src_name!r}", 2)
-        cur = self.activate()
+        clone = self.ensure_sequence("u:clone", lambda: self.call("clone_sequence", sequence=upd["sourceId"], newName=target))
+        cur = self.activate(clone)
         self.step("u:checkpoint", {"label": f"before surgical update {target}"},
                   lambda: self.call("create_checkpoint", label=f"before surgical update {target}") and {} or {}, safe=True)
 
@@ -1102,15 +1448,18 @@ class Builder:
         if mp is None:
             self.claimed = set()
             mapping = {}
+            clips = self.actual()
             for it in base:
-                c = self.match("u:map", it["kind"], it, it["track"])
-                if not c:
-                    raise BuildError(f"the clone {target!r} has no clip for {it['kind']} item {it['id']!r} "
-                                     f"({it['src']} {it['t0']}-{it['t1']} on track {it['track'] + 1}): the sequence was "
-                                     f"changed by hand since its build. Nothing was updated; {target!r} is a clone: "
-                                     "delete it or bump the version and rebuild", 2)
-                mapping[f"{it['kind']}:{it['id']}"] = c["clipId"]
-                self.claimed.add(c["clipId"])
+                matches = [c for c in clips if c["clipId"] not in self.claimed
+                           and not clip_differences(it["evidence"], c)]
+                if len(matches) != 1:
+                    raise BuildError(f"the clone {target!r} does not have exactly one verified clip "
+                                     f"for {it['kind']} item {it['id']!r}. Nothing was updated", 2)
+                cid = matches[0]["clipId"]
+                mapping[f"{it['kind']}:{it['id']}"] = cid
+                self.claimed.add(cid)
+            if len(self.claimed) != len(clips):
+                raise BuildError(f"the clone {target!r} contains unexpected clips. Nothing was updated", 2)
             self.j.append(ev="map", map=mapping)
             mp = self.j.last("map")
         mapping = mp["map"]
@@ -1132,21 +1481,40 @@ class Builder:
             else:
                 diff["same"].append(k)
         self.claimed = {mapping[f"{k[0]}:{k[1]}"] for k in diff["same"]}
+        self.verify_active()
+        live = {c["clipId"]: c for c in self.actual()}
+        for k in diff["same"] + diff["removed"] + diff["changed"] + diff["moved"]:
+            cid = mapping[f"{k[0]}:{k[1]}"]
+            state = self.j.state.get(f"u:rm:{k[0]}:{k[1]}", {})
+            if cid not in live and k not in diff["same"] and state.get("intent"):
+                continue
+            want = old[k]["evidence"]
+            self.verify_placement(want, live.get(cid))
+            if k in diff["same"]:
+                self.placement_evidence[cid] = want
+
+        # Refuse an unsafe surgical placement before removing anything from the clone.
+        redo = set(diff["changed"] + diff["moved"] + diff["added"])
+        retained = list(self.placement_evidence.values())
+        for kind, ident in redo:
+            item, track = new[kind, ident]
+            self.require_clear_target(expected_clip(item, kind, track, self.fps), retained)
 
         # 4. tracks the new layout needs, and the removals
         first = (src or cur)["videoTracks"], (src or cur)["audioTracks"]
         self.setup_tracks(vt, at, nv, na, first=first)
         for k in diff["removed"] + diff["changed"] + diff["moved"]:
             cid = mapping[f"{k[0]}:{k[1]}"]
+            self.verify_active()
             self.step(f"u:rm:{k[0]}:{k[1]}", {"clipId": cid},
                       lambda cid=cid: self.call("remove_clip", clipId=cid, includeLinked=False) and {} or {},
-                      verify=lambda cid=cid: {} if cid not in {c["clipId"] for c in self.actual()} else None)
+                      verify=lambda cid=cid: {"removed": cid} if cid not in {c["clipId"] for c in self.actual()} else None)
             self.claimed.discard(cid)
 
         # 5. placements of what changed, moved or is new
-        redo = set(diff["changed"] + diff["moved"] + diff["added"])
         placed, removed, limited = [], 0, 0
-        for i, v in enumerate(self.vids):
+        for i in sorted(range(len(self.vids)), key=lambda index: (self.vids[index]["t0"], index)):
+            v = self.vids[i]
             k = ("video", v["id"])
             if k in redo:
                 res = self.place_video(f"u:v:{v['id']}", v, vmap[i])
@@ -1154,21 +1522,15 @@ class Builder:
                 placed.append((v, res["clipId"], vmap[i]))
             else:
                 placed.append((v, mapping[f"video:{v['id']}"], vmap[i]))
-        audio_todo = [i for i, x in enumerate(self.auds) if ("audio", x["id"]) in redo]
-        if audio_todo:
-            self.step("u:lock", {"tracks": nv}, lambda: self.lock_video(nv, True), safe=True)
-        try:
-            for i, x in enumerate(self.auds):
-                if i in audio_todo:
-                    res, lim = self.place_audio(f"u:a:{x['id']}", x, amap[i])
-                    removed += res.get("halves_removed", 0)
-                    limited += lim
-                    placed.append((x, res["clipId"], amap[i]))
-                else:
-                    placed.append((x, mapping[f"audio:{x['id']}"], amap[i]))
-        finally:
-            if audio_todo and not self.halted:
-                self.lock_video(nv, False)
+        for i in sorted(range(len(self.auds)), key=lambda index: (self.auds[index]["t0"], index)):
+            x = self.auds[i]
+            if ("audio", x["id"]) in redo:
+                res, lim = self.place_audio(f"u:a:{x['id']}", x, amap[i])
+                removed += res.get("halves_removed", 0)
+                limited += lim
+                placed.append((x, res["clipId"], amap[i]))
+            else:
+                placed.append((x, mapping[f"audio:{x['id']}"], amap[i]))
 
         # 6. markers: add the new ones; removing or moving a marker has no verified route, so report them
         old_m = [json.dumps(m, sort_keys=True) for m in upd.get("markers") or []]
@@ -1176,6 +1538,7 @@ class Builder:
         add_m = [m for m in new_m if json.dumps(m, sort_keys=True) not in old_m]
         gone_m = [m for m in map(json.loads, old_m) if m not in new_m]
         if add_m:
+            self.verify_active()
             self.step("u:markers", {"count": len(add_m)}, lambda: self.call("add_markers", markers=add_m) and {} or {})
         label = lambda ks: sorted(f"{kind}:{i}" for kind, i in ks)
         extra = dict(updated_from=src_name, unchanged=label(diff["same"]), removed=label(diff["removed"]),
@@ -1197,21 +1560,51 @@ class Builder:
         if any(it.get("id") is None for it in st["items"]):
             raise BuildError(f"{src_name!r} was built from a plan with items that have no `id`: cannot match them. "
                              "Give every item an id and rebuild as a new version", 2)
+        if st.get("readback_problems") or any(not it.get("evidence") for it in st["items"]):
+            raise BuildError(f"{src_name!r} does not have a clean source-range and identity record. "
+                             "Rebuild it as a new version before using --update", 2)
+        if not src.get("fps") or abs(frame_rate(src["fps"]) - self.fps) > 0.00005:
+            raise BuildError(f"{src_name!r} has a different frame rate from the update plan", 2)
         keep, self.seqname = self.seqname, src_name
         self.call("set_active_sequence", sequence=src["id"] if src.get("id") else src_name)
-        self._clips = None
+        self.seqid = src["id"]
+        self.verify_active()
         live = {c["clipId"]: c for c in self.actual()}
-        self.seqname = keep
-        gone = [f"{it['kind']} {it['id']}" for it in st["items"] if it["clipId"] not in live]
-        if gone:
-            raise BuildError(f"{src_name!r} no longer matches its build journal ({', '.join(gone[:6])} missing): it was "
-                             "changed since the build (by hand, or restored from a checkpoint, which renumbers clips). "
-                             "Nothing was updated", 2)
+        self.seqname, self.seqid, self._clips = keep, None, None
+        for it in st["items"]:
+            mismatch = clip_differences(it["evidence"], live.get(it["clipId"], {}))
+            if mismatch:
+                raise BuildError(f"{src_name!r} differs from its build journal at {it['src']!r}: "
+                                 + "; ".join(mismatch) + ". Nothing was updated", 2)
+        if len(live) != len(st["items"]):
+            raise BuildError(f"{src_name!r} contains clips outside its build journal. Nothing was updated", 2)
         return st["items"]
 
 
-def validate_plan(vids, auds, plan):
+def validate_plan(vids, auds, plan, fps=None):
     """Plan errors that must stop before Premiere is touched: effects the builder cannot apply."""
+    fps = fps if fps is not None else frame_rate(plan.get("fps") or 30)
+    for kind, items in (("video", vids), ("audio", auds)):
+        seen = set()
+        for item in items:
+            if (ident := item.get("id")) is not None:
+                label = str(ident)
+                reserved = (":dispatch", ":arrival", ":xf:", ":fx:", ":ax:", ":lim:")
+                if (type(ident) not in (str, int) or not label.strip() or label.startswith("@")
+                        or any(token in label for token in reserved) or label in seen):
+                    raise BuildError(f"{item['src']}: invalid or duplicate {kind} plan id {ident!r}")
+                seen.add(label)
+            if item["t0"] < 0:
+                raise BuildError(f"{item['src']}: timeline start must be nonnegative")
+            start, end = source_range(item, kind, fps)
+            if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end):
+                raise BuildError(f"{item['src']}: invalid source range {start}–{end}")
+            duration = (frame_number(item["t1"], fps) - frame_number(item["t0"], fps)) / fps
+            if abs(end - start - duration) > 0.0002:
+                raise BuildError(f"{item['src']}: source range duration {end - start:.6f}s differs from "
+                                 f"the {duration:.6f}s timeline span at normal speed")
+            if kind == "audio":
+                audio_automation_values(item)
     for v in vids:
         for kf in (v.get("keyframes") or []):
             if kf["prop"] not in KEYFRAME_PROPS:
@@ -1230,7 +1623,7 @@ def require_ids(vids, auds):
         if missing:
             raise BuildError(f"--update needs an `id` on every plan item; {kind} items without one: "
                              f"{', '.join(missing[:6])}", 1)
-        ids = [it["id"] for it in items]
+        ids = [str(it["id"]) for it in items]
         dup = sorted({i for i in ids if ids.count(i) > 1}, key=str)
         if dup:
             raise BuildError(f"--update needs unique plan ids; duplicated {kind} ids: {dup}", 1)
@@ -1253,7 +1646,7 @@ def main(argv=None):
                      help="Hard Limiter safety ceiling on every audio clip, dB (default -2.5; 0 .. -100)")
     lim.add_argument("--no-limiter", dest="limiter_ceiling", action="store_const", const=None,
                      help="no Hard Limiter on the audio clips")
-    ap.add_argument("--fps", type=float, help="frame rate (default: the plan's fps, else 30)")
+    ap.add_argument("--fps", help="frame rate as a decimal or ratio (default: the plan's fps, else 30)")
     ap.add_argument("--save", action="store_true", help="save_project after a clean readback (ask the director first)")
     ap.add_argument("--remove-empty-tracks", action="store_true", help="after a clean readback, on the new sequence only")
     ap.add_argument("--timeout", type=float, help="seconds per connector call")
@@ -1287,7 +1680,7 @@ def main(argv=None):
         if a.limiter_ceiling is not None:
             levels.db_to_limiter(a.limiter_ceiling)            # 0 .. -100 dB, else a usage error
         plan, fps, vids, auds = load_plan(a.plan, a.pkg, a.fps, a.project, a.gfx_bin)
-        validate_plan(vids, auds, plan)
+        validate_plan(vids, auds, plan, fps)
         if a.update:
             require_ids(vids, auds)
             target = a.to or bump_name(a.name)
@@ -1320,7 +1713,12 @@ def main(argv=None):
             if not connected:
                 raise prc.ClientError(prc.NOT_CONNECTED, 5)
             b = Builder(client, plan, fps, vids, auds, a, journal=journal, lease=lease)
-            report = (b.update if a.update else b.run)(vmap, vt, nv, amap, at, na)
+            try:
+                report = (b.update if a.update else b.run)(vmap, vt, nv, amap, at, na)
+            except BuildError as e:
+                if e.code != 6:
+                    raise
+                report = dict(sequence=target, readback_problems=[str(e)], saved=False, journal=str(journal.path))
         out = Path(a.report) if a.report else Path(a.plan).resolve().parent / f"build_{target.replace(' ', '_')}.json"
         out.write_text(json.dumps(report, indent=1) + "\n")
         print(json.dumps(report, indent=1))

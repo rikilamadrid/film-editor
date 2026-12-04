@@ -324,9 +324,9 @@ Lessons they encode, verified on Premiere 26.3 in production:
   overwrite of an item with picture places the linked **video on a new top track**, which hid every graphic above
   it. The builder keeps the half it wanted: `unlink_clip`, then `remove_clip` with `includeLinked:false` on the
   other half. Readback counts video and audio items against the plan to catch a stray half.
-- **Locked tracks redirect, they do not block.** A locked audio track sends linked audio to the next unlocked
-  track. The builder locks picture tracks while placing audio (so nothing is overwritten) and still removes the
-  linked halves.
+- **Occupied tracks are protected on both media types.** A lock can redirect linked media. Before overwrite,
+  the builder verifies locks on occupied opposite tracks at or after the insertion point. It also checks that
+  the target track is clear from that point onward because Premiere can clamp or ignore source marks during overwrite.
 - **Use Premiere's dimensions for stills.** Premiere's size for a portrait JPEG can differ from ffprobe's (EXIF
   orientation). Cover-fit reads `get_project_item_info` → `Video Info` ("W x H (par)"), then scale =
   max(boxW/srcW, boxH/srcH); crop percentages split around `crop_anchor`; the centre moves by
@@ -337,13 +337,13 @@ Lessons they encode, verified on Premiere 26.3 in production:
   `bezier`: verify interpolation as bezier.
 - **Track allocation.** Greedy interval lanes per picture tier (background < picture < panel < photo), then the
   graphics packed by `z_order`, order-preserving: each layer goes on the lowest lane above every overlapping
-  lower-z layer and free in time. Overlaps of up to 2 frames (rounding) share a lane. Audio: spine, secondary,
+  lower-z layer and free in time. Intervals use sequence frames. Touching clips share a lane and every overlap
+  gets a separate lane. Audio: spine, secondary,
   ambience tiers. Track names default to the tier names; a plan may set `track_names`.
-- **Readback is the proof.** Every placement is compared with the plan (start and end within one frame, same
-  track), plus the video and audio item counts. It does not read back source in/out, transforms, crops, clip
-  gain or Lumetri values: check those in exported frames and the audio measurement. Problems exit 6 and are written to the build report; the project
-  is saved (`--save`) and empty tracks removed (`--remove-empty-tracks`) only when asked and only after a clean
-  readback.
+- **Readback is the proof.** The builder compares timeline and source boundaries within connector serialization
+  precision, checks track and project item identity, and verifies clip counts before saving. It reads back the
+  audio Level keys it writes, using the observed clip bounds for key placement. Use exported frames and audio
+  measurements to verify the result. A fresh build with a placement mismatch exits 6 and records the problem.
 - **Track names Premiere refuses open a modal dialog.** `\ / : * ? " < > |` in `rename_track` raise a blocking
   "Invalid Track Name" dialog, and every later call times out. The builder replaces them with `-`.
 - **A safety ceiling on every audio clip.** Each placed audio clip gets a Hard Limiter at `--limiter-ceiling`
@@ -388,8 +388,9 @@ Each rule below exists because a real production lost time or work to its absenc
 - **Resume by reconcile.** After any exit 4, 5 or 7 a plain re-run is refused (exit 2, nothing sent): a blind re-run
   duplicates imports and clips. `native_build.py ... --resume` first reads Premiere's ACTUAL state (project items, the
   sequence, `get_timeline_clips`), reconciles it with the journal and the plan, skips every step whose effect is verifiably
-  present (a clip is matched by type, track, start, end and source name), repeats a started step only when its effect is
-  verifiably absent, and continues from the first missing one. Steps that cannot be read back and are not idempotent
+  present (placement identity, track and source and timeline ranges), and continues from the first missing one.
+  The connector overwrite response and timeline readback together identify the linked halves the builder may remove.
+  A lost overwrite response requires inspection of the partial sequence and a new build version. Steps that cannot be read back and are not idempotent
   (`apply_effect`: Lumetri and Hard Limiter; `add_markers`) are never repeated blindly: a started, unconfirmed one stops
   the resume (exit 2) and names itself. Check it in Premiere, then `--resume --redo-unverified`. Idempotent steps
   (`rename_track`, transforms, keyframes, levels, locks) are simply repeated. Without a journal an existing sequence
@@ -405,7 +406,8 @@ Each rule below exists because a real production lost time or work to its absenc
   layers get one from their file and start) applies the plan diff to the existing sequence per §5's versioning: it
   verifies the source against its journal, `clone_sequence`s it to the next version (`SEQ v08`, or `--to`), makes a
   `create_checkpoint`, and then only removes the clips of removed, moved and changed items and places the moved, changed
-  and added ones; unchanged items and the source version are untouched. The report lists `unchanged`, `removed`, `moved`,
+  and added ones. A placement before a retained clip on the same lane needs a new build version. A journal from an older
+  builder needs a new build version if it lacks source-range and identity evidence. The report lists `unchanged`, `removed`, `moved`,
   `changed`, `added`. A marker that is new is added; one that was removed or changed is reported (`markers_not_removed`),
   not touched. It refuses an APPROVED sequence (as source or target), a sequence with no finished journal, one changed by
   hand since its build, and an existing target (use `--resume` to continue an interrupted update). The clone uses `clone_sequence {sequence, newName}` and the checkpoint `create_checkpoint {label}`
@@ -423,8 +425,9 @@ Each rule below exists because a real production lost time or work to its absenc
   another live session refuses the cleanup, and only then is anything of the project removed. `release` and `handoff` also work
   on a project whose markers were already removed, and never recreate it.
 
-Limitations: verified on one Premiere version and one production; the fake server in the tests reproduces the
-behaviours above but not Premiere. Keyframes support position, scale, rotation, opacity and the four crops. Looks are
+Limitations: the placement integrity checks and Level automation have synthetic connector coverage. A disposable
+Premiere project still needs mixed-rate source trims, linked overwrite with occupied tracks, short fades with the
+playhead elsewhere, and an export and reopen check after save. Keyframes support position, scale, rotation, opacity and the four crops. Looks are
 limited to explicit Lumetri values and the `bw` and `xerox` presets (saturation 0; the xerox preset also contrast
 45, blacks −20); a full photocopier treatment is a package PNG (see `creative-structures.md` §7). Track and clip volume read-back after `set_track_volume` is measured in
 the export, not read from Premiere. A timeout mid-build leaves a partial sequence: `--resume` reconciles it with Premiere's real state (see
