@@ -226,8 +226,14 @@ def retention_plan(production, keep=2):
     package = root / 'exports' / 'delivery.json'
     if os.path.lexists(package):
         doc = cleanup._load_json(package) if not package.is_symlink() else None
-        if not isinstance(doc, dict) or doc.get('kind') != 'film-editor/delivery-package':
+        if (not isinstance(doc, dict) or doc.get('kind') != 'film-editor/delivery-package'
+                or not isinstance(doc.get('master'), str) or not doc['master'].strip()
+                or not isinstance(doc.get('exports'), list) or not doc['exports']
+                or any(not isinstance(row, dict) or not isinstance(row.get('file'), str) or not row['file'].strip()
+                       for row in doc['exports'])):
             ctx.blockers.append('delivery package is unreadable or has an unknown format')
+    delivery = {cleanup.fold(path) for path in ctx.delivery}
+    delivery_folders = {cleanup.fold(path) for path in ctx.delivery_folders}
     superseded = 'exports/superseded/'
     evidence, retained, releasable = {}, [], []
     for rel in sorted(ctx.files):
@@ -271,11 +277,12 @@ def retention_plan(production, keep=2):
         newest = sorted((n for n, hashes in versions_with_hashes.items() if len(hashes) == 1), reverse=True)[:keep]
         for row in rows:
             rel = row['path']
+            key = cleanup.fold(rel)
             if row['version'] in newest:
                 reason = 'latest or rollback edition'
             elif len(versions_with_hashes[row['version']]) > 1:
                 reason = 'conflicting content for this edition version'
-            elif row['version'] in protected_versions or rel in ctx.delivery or any(rel.startswith(p + '/') for p in ctx.delivery_folders):
+            elif row['version'] in protected_versions or key in delivery or any(key.startswith(p + '/') for p in delivery_folders):
                 reason = 'approved or selected delivery artifact'
             elif ctx.blockers or not ctx.main_projects:
                 reason = 'project dependencies unavailable'
