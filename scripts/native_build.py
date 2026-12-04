@@ -680,6 +680,60 @@ class CallStats:
                     bytes_by_tool=dict(sorted(self.by_bytes.items(), key=lambda kv: -kv[1])[:5]), connector_seconds=round(self.secs, 3))
 
 
+class Progress:
+    """Concise, rate-limited progress for a long native build: one stderr line and an atomically replaced JSON file
+    (`builds/<name>.progress.json`) that a harness can poll without touching Premiere. Phase changes, pauses and
+    stops are always written; steady-state updates at most every `every` seconds."""
+
+    def __init__(self, path, total, every=20.0, stream=None, clock=time.monotonic):
+        self.path, self.total, self.every, self.stream, self.clock = path, total, every, stream, clock
+        self.phase, self.done, self.blocker, self.last_write = "starting", 0, None, None
+        self.window = []                          # (clock, items done): recent throughput
+        self.started = clock()
+
+    def update(self, phase=None, done=None, ops=0, last_save=None, host=None, blocker=None, force=False):
+        now = self.clock()
+        changed = (phase is not None and phase != self.phase) or (blocker != self.blocker)
+        if phase is not None:
+            self.phase = phase
+        if done is not None:
+            self.done = done
+            self.window = [w for w in self.window if now - w[0] <= 300] + [(now, done)]
+        self.blocker = blocker
+        if not (force or changed or self.last_write is None or now - self.last_write >= self.every):
+            return None
+        self.last_write = now
+        rate = None
+        if len(self.window) >= 2 and self.window[-1][0] > self.window[0][0]:
+            rate = round((self.window[-1][1] - self.window[0][1]) / (self.window[-1][0] - self.window[0][0]) * 60, 1)
+        sample = (host or {}).get("sample", {})
+        swap = sample.get("swap_used_mb")
+        rec = dict(phase=self.phase, items_done=self.done, items_total=self.total, operations=ops,
+                   last_verified_save=last_save and dict(ops=last_save["ops"], placed=last_save["placed"], t=last_save["t"]),
+                   items_per_minute=rate, memory_pressure=sample.get("pressure"),
+                   swap_used_gb=None if swap is None else round(swap / 1024, 2),
+                   swap_growth_gb=(host or {}).get("swap_growth_gb"), blocker=self.blocker,
+                   elapsed_s=round(now - self.started))
+        if self.path:
+            try:
+                tmp = Path(str(self.path) + ".tmp")
+                tmp.parent.mkdir(parents=True, exist_ok=True)
+                tmp.write_text(json.dumps(rec) + "\n")
+                os.replace(tmp, self.path)
+            except OSError:
+                pass
+        if self.stream:
+            save = rec["last_verified_save"]
+            print(f"[build] {rec['phase']} {rec['items_done']}/{rec['items_total']} items, {ops} ops"
+                  f" | save {'@' + str(save['placed']) + ' items' if save else 'none yet'}"
+                  f" | {rec['items_per_minute'] if rec['items_per_minute'] is not None else '?'}/min"
+                  f" | pressure {rec['memory_pressure'] if rec['memory_pressure'] is not None else '?'}"
+                  f" swap {rec['swap_used_gb'] if rec['swap_used_gb'] is not None else '?'} GB"
+                  f" (+{rec['swap_growth_gb'] if rec['swap_growth_gb'] is not None else '?'})"
+                  + (f" | BLOCKED: {rec['blocker']}" if rec["blocker"] else ""), file=self.stream, flush=True)
+        return rec
+
+
 # every connector tool the builder calls that changes Premiere (reads are never counted or gated)
 MUTATING = {"create_bin", "import_media", "create_sequence", "move_project_item", "set_active_sequence", "add_tracks",
             "rename_track", "overwrite_clip", "unlink_clip", "remove_clip", "set_clip_transform",
@@ -704,7 +758,7 @@ IMPORT_TIMEOUT_HELP = (
 
 
 class Builder:
-    def __init__(self, client, plan, fps, vids, auds, args, journal=None, lease=None, gate=None):
+    def __init__(self, client, plan, fps, vids, auds, args, journal=None, lease=None, gate=None, progress=None):
         self.s, self.plan, self.fps, self.vids, self.auds, self.a = client, plan, fps, vids, auds, args
         self.nodes, self.dims, self.bins = {}, {}, set()
         self.j = journal or Journal(None)
@@ -729,6 +783,11 @@ class Builder:
         self.ckpt_mark = 0                       # ops at the last checkpoint
         self.last_level = None
         self.stats = CallStats()
+        self.progress = progress or Progress(None, len(vids) + len(auds), every=0, stream=None)
+        self.host = {}
+        self.repair = bool(getattr(args, "repair", False))
+        self.slot_only = False
+        self.repaired = []
         self.light_active = None                 # None until the first routine check tells whether get_project_info names the active sequence
         self.production = bool(getattr(args, "production", False))   # a real build: verified saves are mandatory
         self.last_save = None                    # the last verified save: {ops, placed, path, bytes, t}
@@ -796,7 +855,13 @@ class Builder:
         self.ops += 1
 
     # ---- host resources: memory gate, bounded batches, verified checkpoints ----
+    def report_progress(self, placed=None, phase=None, force=False, blocker=None):
+        done = len(placed) if placed is not None else None
+        self.progress.update(phase=phase, done=done, ops=self.ops, last_save=self.last_save, host=self.host,
+                             blocker=blocker, force=force)
+
     def pause(self, reason, detail, placed=None):
+        self.report_progress(placed, force=True, blocker=f"{reason}: {detail}")
         cp = self.j.last("checkpoint")
         info = dict(reason=reason, detail=detail, ops=self.ops, placed=len(placed) if placed is not None else None,
                     checkpoint=cp and {k: cp.get(k) for k in ("t", "ops", "placed", "verified", "saved")})
@@ -811,6 +876,11 @@ class Builder:
         if not self.gate:
             return None
         v = self.gate.observe(self.ops)
+        base = self.gate.baseline_swap
+        swap = v.sample.get("swap_used_mb")
+        self.host = dict(sample=v.sample, swap_growth_gb=None if swap is None or base is None
+                         else round((swap - base) / 1024, 2))
+        self.report_progress(placed)
         if v.level != self.last_level:
             self.j.append(ev="memory", ops=self.ops, **v.as_dict())
             self.last_level = v.level
@@ -1319,6 +1389,12 @@ class Builder:
         return tracks, unlock
 
     def require_clear_target(self, want, clips):
+        if self.slot_only:                       # a repair: only the item's own slot must be free, later clips stay
+            if any(c["trackType"] == want["trackType"] and c["trackIndex"] == want["trackIndex"]
+                   and c["start"] < want["end"] - READBACK_SECONDS and c["end"] > want["start"] + READBACK_SECONDS
+                   for c in clips):
+                raise self.placement_error(want, "the slot is occupied by a clip this build did not place")
+            return
         # Native overwrite can ignore or clamp source marks before touching the track.
         if any(c["trackType"] == want["trackType"] and c["trackIndex"] == want["trackIndex"]
                and c["end"] > want["start"] + READBACK_SECONDS for c in clips):
@@ -1376,6 +1452,34 @@ class Builder:
         finally:
             self.lean_scope = False
 
+    def repair_item(self, key, kind, item, track, node_id, want, clip, clips):
+        """Re-place ONE journaled item whose clip is missing or wrong, and nothing else. Refused (nothing sent) when
+        the slot holds any clip other than the one being replaced, or when the clip is not the journaled one:
+        another edit is never overwritten. Every other clip is fingerprinted before and after the new placement."""
+        slot = [c for c in clips if c["trackType"] == want["trackType"] and c["trackIndex"] == want["trackIndex"]
+                and c["start"] < want["end"] - READBACK_SECONDS and c["end"] > want["start"] + READBACK_SECONDS
+                and (clip is None or c["clipId"] != clip["clipId"])]
+        if slot:
+            raise self.placement_error(want, "repair refused: the slot holds clips this build did not place "
+                                       f"({', '.join(str(c.get('name')) for c in slot[:3])}); nothing was changed")
+        if clip is not None and any(c["clipId"] in self.claimed for c in [clip]):
+            raise self.placement_error(want, "repair refused: the clip belongs to another item")
+        n = 1 + sum(1 for r in self.j.records if r.get("ev") == "repair" and r.get("key") == key)
+        self.j.append(ev="repair", key=key, was=clip and clip["clipId"], n=n,
+                      problems=["missing"] if clip is None else clip_differences(want, clip))
+        if clip is not None:
+            self.call("remove_clip", clipId=clip["clipId"], includeLinked=False)
+        self._clips = None
+        fresh = self.actual()
+        self.slot_only = True
+        try:
+            res = self.place_checked(f"{key}#r{n}", kind, item, track, node_id, want, {}, fresh, False)
+        finally:
+            self.slot_only = False
+        self.j.done(key, clipId=res["clipId"], halves_removed=res.get("halves_removed", 0), repaired=True)
+        self.repaired.append(dict(item=item.get("id") or item["src"], was=clip and clip["clipId"], now=res["clipId"]))
+        return res
+
     def place_checked(self, key, kind, item, track, node_id, want, st, clips, lean_item):
         intent, done = st.get("intent"), st.get("done")
         if intent and (intent.get("hash") != spec_hash(item) or intent.get("want", want) != want
@@ -1386,6 +1490,8 @@ class Builder:
         if done:
             cid = done["clipId"]
             clip = next((c for c in clips if c["clipId"] == cid), None)
+            if self.repair and (clip is None or clip_differences(want, clip)):
+                return self.repair_item(key, kind, item, track, node_id, want, clip, clips)
             self.verify_placement(want, clip)
             self.placement_evidence[cid] = want
             return dict(done, actual_clip=clip)
@@ -1648,6 +1754,7 @@ class Builder:
             return fn(*args)
         except (BuildError, prc.ClientError) as e:
             self.j.append(ev="halt", code=e.code, message=str(e)[:500])
+            self.report_progress(force=True, blocker=f"exit {e.code}: {str(e)[:200]}")
             if e.code in (4, 5, 7, 8) and self.j.path and "--resume" not in str(e):
                 raise type(e)(f"{e} [journal {self.j.path}: after fixing the cause run again with --resume; it "
                               "reads Premiere's real state and never repeats a step blindly]", e.code)
@@ -1679,7 +1786,9 @@ class Builder:
             self.require_signature(self.j.last("start"), signature)
             self.j.append(ev="resume")
         self.seqname = a.name
+        self.report_progress(phase="importing", force=True)
         self.import_all()
+        self.report_progress(phase="sequence and tracks", force=True)
         W, H = self.plan["size"]
         sequence = self.ensure_sequence("sequence", lambda: self.call("create_sequence", name=a.name, width=W,
                                                                        height=H, fps=self.fps))
@@ -1687,11 +1796,12 @@ class Builder:
             self.step("sequence-bin", {"bin": a.bin}, self.move_to_bin, safe=True)
         self.activate(sequence)
         self.setup_tracks(vt, at, nv, na)
-        if self.resume:
+        if self.resume and not self.repair:
             self.check_resume_checkpoint()
-        elif self.production:
+        elif self.production and not self.resume:
             self.checkpoint([], "imports and tracks")      # the imports are on disk before the first placement
         placed, removed, limited = [], 0, 0
+        self.report_progress(placed, phase="placing", force=True)
         for i in sorted(range(len(self.vids)), key=lambda index: (self.vids[index]["t0"], index)):
             v = self.vids[i]
             self.boundary(placed)
@@ -1710,7 +1820,9 @@ class Builder:
             self.verify_active()
             self.step("markers", {"count": len(self.plan["markers"])},
                       lambda: self.call("add_markers", markers=normalise_markers(self.plan["markers"])) and {} or {})
-        return self.finish(placed, nv, na, dict(linked_halves_removed=removed, limited_audio_clips=limited))
+        self.report_progress(placed, phase="final readback", force=True)
+        return self.finish(placed, nv, na, dict(linked_halves_removed=removed, limited_audio_clips=limited,
+                                           repaired=self.repaired))
 
     def move_to_bin(self):
         a = self.a
@@ -1769,7 +1881,7 @@ class Builder:
         # 1. the clone (verifiable: the target either exists or it does not)
         clone = self.ensure_sequence("u:clone", lambda: self.call("clone_sequence", sequence=upd["sourceId"], newName=target))
         cur = self.activate(clone)
-        if self.resume:
+        if self.resume and not self.repair:
             self.check_resume_checkpoint()
         self.step("u:checkpoint", {"label": f"before surgical update {target}"},
                   lambda: self.call("create_checkpoint", label=f"before surgical update {target}") and {} or {}, safe=True)
@@ -1987,6 +2099,10 @@ def main(argv=None):
                     help="continue an interrupted build or update: read Premiere's real state (items, sequence, "
                          "timeline), reconcile it with the journal and the plan, skip what is verifiably there, and "
                          "continue from the first missing step. Required after any exit 4/5/7 and whenever a journal exists")
+    ap.add_argument("--repair", action="store_true",
+                    help="with --resume: re-place only the journaled items whose clip is missing or wrong, refusing any "
+                         "slot that holds a clip this build did not place; every other clip is fingerprinted before and "
+                         "after, so unrelated edits are never overwritten")
     ap.add_argument("--redo-unverified", action="store_true",
                     help="with --resume: repeat a step that was started but cannot be read back (an effect, a marker) "
                          "after you checked in Premiere that it did not apply")
@@ -2014,6 +2130,9 @@ def main(argv=None):
     ap.add_argument("--active-every", type=int, default=5, metavar="N",
                     help="re-check the active sequence before clip-ID-targeted mutations at most every N of them "
                          "(position-targeted mutations always re-check; default 5)")
+    ap.add_argument("--progress-every", type=float, default=20.0, metavar="S",
+                    help="seconds between progress lines on stderr (phase changes, pauses and stops always print); "
+                         "the same record is written to builds/<name>.progress.json. 0 = no stderr lines (default 20)")
     ap.add_argument("--full-reads", dest="lean_reads", action="store_false",
                     help="verify every placement against a full timeline read (the slower original behavior; every "
                          "placement re-reads the whole timeline). Default: lean reads between bounded full reads")
@@ -2054,6 +2173,8 @@ def main(argv=None):
         if a.disposable and not (Path(a.project) / ".film-editor" / "DISPOSABLE").is_file():
             raise BuildError("--disposable needs the marker file .film-editor/DISPOSABLE in the project root: a "
                              "production build never skips its verified saves", 1)
+        if a.repair and not a.resume:
+            raise BuildError("--repair continues an interrupted or damaged build: pass --resume with it", 1)
         a.production = bool(a.production or not (a.assume_lease or a.disposable))
         if a.production and not 1 <= a.checkpoint_every <= 200:
             raise BuildError("a production build checkpoints (verified save) at least every 200 native operations: "
@@ -2078,7 +2199,10 @@ def main(argv=None):
                 app_stop_mb=a.memory_stop_gb * 1024 if a.memory_stop_gb else None,
                 swap_stop_mb=a.swap_stop_gb * 1024, swap_growth_stop_mb=a.swap_stop_gb * 512,
                 growth_mb_per_op=a.growth_mb_per_op))
-            b = Builder(client, plan, fps, vids, auds, a, journal=journal, lease=lease, gate=gate)
+            progress = Progress(journal.path.with_suffix(".progress.json") if journal.path else None,
+                                len(vids) + len(auds), every=a.progress_every,
+                                stream=sys.stderr if a.progress_every > 0 else None)
+            b = Builder(client, plan, fps, vids, auds, a, journal=journal, lease=lease, gate=gate, progress=progress)
             try:
                 report = (b.update if a.update else b.run)(vmap, vt, nv, amap, at, na)
             except BuildError as e:

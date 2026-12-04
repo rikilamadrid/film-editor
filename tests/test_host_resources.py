@@ -301,5 +301,118 @@ def report(out):
     return json.loads(out[out.index("\n{\n") + 1:])
 
 
+class Repair(tb.Base):
+    """One damaged or missing placed item is repaired in place; nothing else is touched, and nothing foreign is overwritten."""
+
+    def setUp(self):
+        super().setUp()
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        self.want = self.timeline("Test v01")
+
+    def edit(self, fn):
+        state = self.fake()
+        seq = next(q for q in state["sequences"] if q["name"] == "Test v01")
+        fn(seq)
+        self.state.write_text(json.dumps(state))
+
+    def clip(self, seq, name, kind="video"):
+        return next(c for c in seq["clips"] if c["name"] == name and c["trackType"] == kind)
+
+    def test_a_missing_item_is_repaired_without_a_new_version_or_a_rebuild(self):
+        self.edit(lambda seq: seq["clips"].remove(self.clip(seq, "B002.mov")))
+        rc, out, err = self.build("--resume")
+        self.assertEqual(rc, 2, "without --repair a vanished journaled clip still stops the resume: " + out + err)
+        rc, out, err = self.build("--resume", "--repair")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.timeline("Test v01"), self.want)
+        self.assertEqual(len([r for r in self.mutations() if r["name"] == "overwrite_clip"]), 1,
+                         "exactly the damaged item is placed again")
+        self.assertEqual([r["item"] for r in report(out)["repaired"]], ["b"])
+
+    def test_a_shortened_clip_is_replaced_and_its_neighbours_stay_byte_identical(self):
+        def shorten(seq):
+            self.clip(seq, "A001.mov")["end"] -= 1
+        self.edit(shorten)
+        before = {c["clipId"]: dict(c) for c in self.fake()["sequences"][0]["clips"] if c["name"] != "A001.mov"}
+        rc, out, err = self.build("--resume", "--repair")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.timeline("Test v01"), self.want)
+        after = {c["clipId"]: c for c in self.fake()["sequences"][0]["clips"]}
+        for cid, c in before.items():
+            if c["trackType"] == "video" or c["name"] != "song.wav":
+                self.assertEqual(after[cid], c, "an unrelated clip changed")
+
+    def test_a_slot_taken_by_another_edit_is_refused_and_nothing_is_overwritten(self):
+        def swap(seq):
+            gone = self.clip(seq, "B002.mov")
+            seq["clips"].remove(gone)
+            seq["clips"].append(dict(gone, clipId="hand-edit", name="g9.png", projectItemId="n99"))
+        self.edit(swap)
+        snapshot = self.fake()["sequences"][0]["clips"]
+        rc, out, err = self.build("--resume", "--repair")
+        self.assertIn(rc, (2, 6), out + err)
+        self.assertIn("did not place", err)
+        self.assertEqual(self.fake()["sequences"][0]["clips"], snapshot)
+        self.assertEqual([r for r in self.mutations() if r["name"] in ("overwrite_clip", "remove_clip")], [])
+
+    def test_repair_needs_resume(self):
+        rc, out, err = self.build("--repair", name="Other v01")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("--resume", err)
+
+    def test_an_unrelated_foreign_clip_survives_a_repair(self):
+        def extra(seq):
+            seq["clips"].append({"clipId": "foreign", "name": "keep-me.mov", "trackType": "video", "trackIndex": 3,
+                                 "start": 0.0, "end": 1.0, "sourceIn": 0.0, "projectItemId": "n77"})
+            seq["videoTracks"] = max(seq["videoTracks"], 4)
+            seq["clips"].remove(self.clip(seq, "B002.mov"))
+        self.edit(extra)
+        rc, out, err = self.build("--resume", "--repair")
+        self.assertIn(rc, (0, 6), out + err)       # the final count check may flag the extra clip; it must still be there
+        self.assertIn("foreign", [c["clipId"] for c in self.fake()["sequences"][0]["clips"]])
+
+
+def report(out):
+    return json.loads(out[out.index("\n{\n") + 1:])
+
+
+class ProgressReporting(tb.Base):
+    def test_updates_are_rate_limited_but_phase_changes_and_blockers_always_print(self):
+        import io
+        import native_build as nb
+        now = [0.0]
+        out = io.StringIO()
+        p = nb.Progress(None, 100, every=30, stream=out, clock=lambda: now[0])
+        host = {"sample": {"pressure": 2, "swap_used_mb": 1536}, "swap_growth_gb": 0.5}
+        save = {"ops": 40, "placed": 12, "t": "t"}
+        for i in range(1, 60):
+            now[0] += 1
+            p.update(done=i, ops=i * 3, last_save=save, host=host)
+        self.assertEqual(len(out.getvalue().splitlines()), 2, out.getvalue())           # first, then one at 30 s
+        p.update(phase="final readback", done=59)
+        p.update(done=60, blocker="memory: swap grew 2.1 GB")
+        lines = out.getvalue().splitlines()
+        self.assertEqual(len(lines), 4)
+        self.assertIn("final readback 59/100", lines[2])
+        self.assertIn("BLOCKED: memory: swap grew", lines[3])
+        for want in ("save @12 items", "/min", "pressure 2", "swap 1.5 GB", "(+0.5)"):
+            self.assertIn(want, lines[1])
+
+    def test_a_paused_build_leaves_a_progress_record_a_harness_can_poll(self):
+        rows = [sample(app_gb=4), sample(app_gb=4), sample(app_gb=4, swap_gb=0.5), sample(pressure=4, swap_gb=3.0)]
+        path = self.tmp / "m.jsonl"
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        rc, out, err = self.build("--checkpoint-every", "4", FILM_EDITOR_MEMORY_SAMPLES=str(path))
+        self.assertEqual(rc, 8, out + err)
+        rec = json.loads((self.project / ".film-editor" / "builds" / "Test v01.progress.json").read_text())
+        self.assertIn("critical", rec["blocker"])
+        self.assertEqual(rec["items_total"], 6)
+        self.assertEqual(rec["memory_pressure"], 4)
+        self.assertAlmostEqual(rec["swap_growth_gb"], 3.0, delta=0.6)
+        self.assertIn("BLOCKED", err)
+        self.assertLess(len([l for l in err.splitlines() if l.startswith("[build]")]), 12, "output stays concise")
+
+
 if __name__ == "__main__":
     unittest.main()
