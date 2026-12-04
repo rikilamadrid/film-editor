@@ -533,6 +533,9 @@ def check(root, package=None):
             problems.append("independent creative review: the reviewer must not be the author")
         else:
             verified.append(f"independent creative review by {cr['reviewer']}")
+    if not cr.get("record"):
+        verified.append("WARNING: the creative review is not bound to the master (no creative_review.record): "
+                        "write one with story_review.py review-init")
     if cr.get("record"):                       # a dated review record bound to the exact master (story_review.py)
         rec_path, master = path(cr["record"], "creative review record"), path(pkg.get("master"), "final master")
         if rec_path and master:
@@ -543,7 +546,7 @@ def check(root, package=None):
                 rec = None
                 problems.append("creative review record: not valid JSON")
             if rec is not None:
-                found = story_review.review_check(rec, master)
+                found = story_review.review_check(rec, master)   # the plan hash is checked by story_review.py review-check --plan
                 problems += [f"creative review record: {x}" for x in found]
                 if not found:
                     verified.append("creative review record bound to the final master (sha256)")

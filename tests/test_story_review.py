@@ -171,9 +171,81 @@ class ReviewBoundToExport(unittest.TestCase):
         have, made = sr.extracts(wav, [(2, 40), (10, 14)], self.d / "x")
         self.assertEqual(len(have), 2)
         self.assertEqual(len(made), 2)
-        self.assertTrue(any(f.name == "2.00-14.00.m4a" for f in have), "a 38 s request is cut to 12 s")
+        self.assertTrue(any(f.name == "2.000-14.000.m4a" for f in have), "a 38 s request is cut to 12 s")
+        for bad in ([(20, 12)], [(float("nan"), 3)], [(i, i + 1) for i in range(7)]):
+            with self.assertRaises(ValueError):
+                sr.extracts(wav, bad, self.d / "x")
         have2, made2 = sr.extracts(wav, [(2, 40), (10, 14)], self.d / "x")
         self.assertEqual(made2, [])
+
+
+class ReviewFindings(unittest.TestCase):
+    """Cases an independent review found: misclassified pictures, malformed records, silent skips, rotated sources."""
+
+    def test_a_picture_with_a_picture_role_is_still_a_picture(self):
+        d = [{"label": "sign", "rect": [0.05, 0.4, 0.1, 0.1]}]
+        p = plan([dict(picture("a", 0, 4, details=d), role="panel")])
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            (tmp / "p.json").write_text(json.dumps(p))
+            _, pics, gfx = sr.load(tmp / "p.json")
+        finally:
+            shutil.rmtree(tmp)
+        self.assertEqual((len(pics), len(gfx)), (1, 0))
+        self.assertEqual([f["code"] for f in sr.qa(p, pics, gfx)], ["cropped-detail"])
+
+    def test_exif_rotation_swaps_the_source_before_the_crop_is_computed(self):
+        item = picture("a", 0, 4)
+        upright = sr.visible_fraction(item)
+        turned = sr.visible_fraction(dict(item, exif_orientation=6))
+        self.assertNotEqual(upright, turned)
+        self.assertAlmostEqual(turned[2] - turned[0], 1.0 * 1080 / (3000 * max(1080 / 3000, 1920 / 4000)), places=3)
+
+    def test_missing_geometry_is_reported_not_silently_passed(self):
+        shots = [dict(kind="photo", id="a", t0=0, t1=3, details=[{"label": "x", "rect": [0, 0, .1, .1]}]),
+                 dict(title("t", 0.5, 2.5, anchor="a"), font_px=None)]
+        pl = plan(shots)
+        found = {f["code"] for f in sr.qa(pl, [shots[0]], [shots[1]])}
+        self.assertTrue({"framing-unchecked", "title-size-unchecked"} <= found)
+
+    def test_zero_sized_geometry_is_a_finding_not_a_crash(self):
+        bad = dict(picture("a", 0, 3, details=[{"label": "x", "rect": [0, 0, .1, .1]}]), box=[0, 0, 0, 0])
+        self.assertEqual([f["code"] for f in sr.qa(plan([bad]), [bad], [])], ["bad-geometry"])
+
+    def test_malformed_records_are_problems_not_tracebacks(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            export = d / "e.mp4"
+            export.write_bytes(b"x")
+            good = sr.review_init(export, "R", "A")
+            for rec in ([], dict(good, reviewed_on=None), dict(good, reviewer=7), dict(good, observations=None),
+                        dict(good, reviewed_on="2999-01-01")):
+                self.assertTrue(sr.review_check(rec, export), rec)
+            for c in sr.CATEGORIES:
+                good["observations"][c].update(status="pass", at=["soon"])
+            self.assertIn("timecode", " ".join(sr.review_check(good, export)))
+        finally:
+            shutil.rmtree(d)
+
+    def test_carry_over_refuses_empty_or_malformed_spans_and_plan_context_changes(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            export = d / "e.mp4"
+            export.write_bytes(b"x")
+            pl = d / "p.json"
+            p = plan([picture("a", 0, 10)])
+            pl.write_text(json.dumps(p))
+            old = sr.review_init(export, "R", "A")
+            old["observations"]["story"].update(status="pass", at=["0:01"], span=[0, 10], evidence=sr.span_hash(p, 0, 10))
+            old["observations"]["framing"].update(status="pass", at=["0:01"], span=[50, 60], evidence=sr.span_hash(p, 50, 60))
+            old["observations"]["pacing"].update(status="pass", at=["0:01"], span=[0], evidence="x")
+            new = sr.review_init(export, "R", "A")
+            carried, _ = sr.review_carry(old, new, pl)
+            self.assertEqual(carried, ["story"], "an empty span and a malformed span carry nothing")
+            p["story_beats"] = ["a"]
+            self.assertNotEqual(sr.span_hash(p, 0, 10), old["observations"]["story"]["evidence"])
+        finally:
+            shutil.rmtree(d)
 
 
 if __name__ == "__main__":

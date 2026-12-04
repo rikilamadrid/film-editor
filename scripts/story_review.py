@@ -30,6 +30,8 @@ import argparse
 import datetime
 import hashlib
 import json
+import math
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -44,6 +46,8 @@ CROP_TOLERANCE = 0.01
 SHORT_SHOT, LONG_STILL, LONG_CLIP, MONOTONE_RUN = 0.4, 10.0, 30.0, 5
 MIN_DWELL_FLOOR = 1.0
 EDGE = 1e-6
+GRAPHIC_ROLES = {"title", "caption", "lower-third", "lower_third", "graphic", "overlay", "label"}
+TIMECODE = re.compile(r"^\d+(:\d{2}){1,2}(\.\d+)?$")
 
 
 def finding(code, severity, message, item=None, t=None):
@@ -56,16 +60,33 @@ def overlap_area(a, b):
     return max(0.0, w) * max(0.0, h)
 
 
+def oriented(size, item):
+    """The source's displayed size: a quarter-turn rotation or an EXIF orientation 5-8 swaps width and height."""
+    w, h = size
+    if (item.get("rotation", 0) or 0) % 180 == 90 or (item.get("exif_orientation", 1) or 1) in (5, 6, 7, 8):
+        return h, w
+    return w, h
+
+
+def crop_anchor(item):
+    a = item.get("crop_anchor")
+    if a is None and isinstance(item.get("anchor"), (list, tuple)):
+        a = item["anchor"]                       # native_build copies a picture's list `anchor` to `crop_anchor`
+    return tuple(a) if isinstance(a, (list, tuple)) and len(a) == 2 else (0.5, 0.5)
+
+
 def visible_fraction(item):
     """The part of a boxed picture's oriented source that stays on screen: (x0, y0, x1, y1) as fractions. The box is
     filled by a cover fit around the item's anchor, so the cropped part is what the box's aspect cannot show."""
     box, size = item.get("box"), item.get("src_size")
     if not box or not size:
         return (0.0, 0.0, 1.0, 1.0)
-    sw, sh = size
+    sw, sh = oriented(size, item)
+    if min(sw, sh, box[2], box[3]) <= 0:
+        raise ValueError(f"item {item.get('id')}: zero-sized box or source")
     scale = max(box[2] / sw, box[3] / sh)
     vis_w, vis_h = box[2] / (sw * scale), box[3] / (sh * scale)
-    ax, ay = item.get("crop_anchor", item.get("anchor", (0.5, 0.5)))
+    ax, ay = crop_anchor(item)
     x0, y0 = (1 - vis_w) * ax, (1 - vis_h) * ay
     return (x0, y0, x0 + vis_w, y0 + vis_h)
 
@@ -84,9 +105,12 @@ def load(plan_path, pkgs=()):
     for sp in pkgs:
         spec = json.loads(Path(sp).read_text())
         for g in spec.get("graphics_layers", []):
-            layers.append(dict(g, kind="mov", t0=g.get("seq_in", g.get("t0")), t1=g.get("seq_out", g.get("t1"))))
+            t0, t1 = g.get("seq_in", g.get("t0")), g.get("seq_out", g.get("t1"))
+            if t0 is None or t1 is None:
+                raise ValueError(f"graphics layer {g.get('id') or g.get('file')!r} has no seq_in/seq_out")
+            layers.append(dict(g, kind="mov", t0=t0, t1=t1))
     items = plan.get("video", [])
-    graphics = [i for i in items if i.get("kind") == "mov" or i.get("role")] + layers
+    graphics = [i for i in items if i.get("kind") == "mov" or i.get("role") in GRAPHIC_ROLES] + layers
     pictures = [i for i in items if i not in graphics and i.get("kind") != "mov"]
     return plan, pictures, graphics
 
@@ -97,7 +121,16 @@ def qa(plan, pictures, graphics, wps=3.0):
     out = []
     by_id = {p.get("id"): p for p in pictures if p.get("id") is not None}
     for p in pictures:                                                  # framing: story details inside the visible part
-        vis = visible_fraction(p)
+        story = [d for d in p.get("details", []) if d.get("story", True)]
+        if story and not (p.get("box") and p.get("src_size")):
+            out.append(finding("framing-unchecked", "warn", "story details are listed but the picture has no box and "
+                               "src_size: its crop cannot be checked", p.get("id"), p["t0"]))
+            continue
+        try:
+            vis = visible_fraction(p)
+        except (ValueError, TypeError) as e:
+            out.append(finding("bad-geometry", "fail", str(e), p.get("id"), p["t0"]))
+            continue
         for d in p.get("details", []):
             if not d.get("story", True):
                 continue
@@ -113,6 +146,8 @@ def qa(plan, pictures, graphics, wps=3.0):
             if not box:
                 out.append(finding("title-unplaced", "fail", "a title has no box: its safe area cannot be checked", gid, g["t0"]))
             else:
+                if g.get("font_px") is None:
+                    out.append(finding("title-size-unchecked", "warn", "title has no font_px", gid, g["t0"]))
                 if g.get("font_px") is not None and g["font_px"] < MIN_FONT_FRACTION * min(W, H):
                     out.append(finding("title-too-small", "fail", f"font {g['font_px']} px is under "
                                        f"{MIN_FONT_FRACTION * min(W, H):.0f} px for a phone", gid, g["t0"]))
@@ -129,7 +164,10 @@ def qa(plan, pictures, graphics, wps=3.0):
                     for d in p.get("details", []):
                         if not d.get("story", True):
                             continue
-                        dr = detail_in_sequence(p, d["rect"])
+                        try:
+                            dr = detail_in_sequence(p, d["rect"])
+                        except (ValueError, TypeError):
+                            continue
                         if dr[2] * dr[3] > 0 and overlap_area(box, dr) / (dr[2] * dr[3]) > OBSTRUCTION:
                             out.append(finding("obstructed-detail", "fail", f"title covers the story detail "
                                                f"{d.get('label', '?')!r} of {p.get('id')}", gid, g["t0"]))
@@ -198,8 +236,9 @@ def sha256_file(path):
 def span_hash(plan, t0, t1):
     """Hash of the plan items overlapping [t0, t1]: the evidence an observation about that span rests on."""
     rows = [i for i in list(plan.get("video", [])) + list(plan.get("audio", []))
-            if i.get("t0") is not None and i["t1"] > t0 and i["t0"] < t1]
-    return hashlib.sha256(json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()[:16]
+            if i.get("t0") is not None and i.get("t1") is not None and i["t1"] > t0 and i["t0"] < t1]
+    context = {k: plan.get(k) for k in ("size", "fps", "story_beats")}
+    return hashlib.sha256(json.dumps([context, rows], sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
 def review_init(export, reviewer, author, plan=None):
@@ -212,6 +251,15 @@ def review_init(export, reviewer, author, plan=None):
 
 
 def review_check(rec, export, plan=None):
+    try:
+        return _review_check(rec, export, plan)
+    except (TypeError, AttributeError, ValueError, KeyError) as e:
+        return [f"malformed review record ({e.__class__.__name__}: {e})"]
+
+
+def _review_check(rec, export, plan=None):
+    if not isinstance(rec, dict):
+        return ["malformed review record: not an object"]
     problems = []
     export = Path(export)
     if not export.is_file():
@@ -219,11 +267,14 @@ def review_check(rec, export, plan=None):
     if rec.get("export_sha256") != sha256_file(export):
         problems.append("stale review: the export changed after it was reviewed (sha256 differs)")
     try:
-        if datetime.date.fromisoformat(rec.get("reviewed_on", "")) < datetime.date.fromtimestamp(export.stat().st_mtime):
+        day = datetime.date.fromisoformat(rec.get("reviewed_on"))
+        if day < datetime.date.fromtimestamp(export.stat().st_mtime):
             problems.append("the review is dated before the export was written")
-    except ValueError:
+        if day > datetime.date.today():
+            problems.append("the review is dated in the future")
+    except (ValueError, TypeError):
         problems.append("the review has no valid reviewed_on date")
-    if not (rec.get("reviewer") or "").strip() or not (rec.get("author") or "").strip():
+    if not all(isinstance(rec.get(k), str) and rec[k].strip() for k in ("reviewer", "author")):
         problems.append("name the reviewer and the author")
     elif rec["reviewer"].strip().casefold() == rec["author"].strip().casefold():
         problems.append("the reviewer must not be the author")
@@ -234,8 +285,10 @@ def review_check(rec, export, plan=None):
             problems.append(f"{c}: not reviewed (status must be one of {', '.join(STATUSES)})")
         elif o["status"] == "fail":
             problems.append(f"{c}: the reviewer failed it: {o.get('notes') or 'no note'}")
-        elif o["status"] == "pass" and not o.get("at"):
-            problems.append(f"{c}: a pass needs at least one timecode that was looked at")
+        elif o["status"] == "pass" and not any(
+                (isinstance(t, str) and TIMECODE.match(t)) or (isinstance(t, (int, float)) and not isinstance(t, bool) and t >= 0)
+                for t in (o.get("at") if isinstance(o.get("at"), list) else [])):
+            problems.append(f"{c}: a pass needs at least one timecode (h:mm:ss or seconds) that was looked at")
         elif o["status"] == "note" and not (o.get("notes") or "").strip():
             problems.append(f"{c}: a note needs text")
     if plan and rec.get("plan_sha256") and hashlib.sha256(Path(plan).read_bytes()).hexdigest() != rec["plan_sha256"]:
@@ -250,7 +303,11 @@ def review_carry(old, new, plan):
     for c in CATEGORIES:
         o = (old.get("observations") or {}).get(c) or {}
         span = o.get("span")
-        if o.get("status") in ("pass", "note") and span and o.get("evidence") == span_hash(p, *span):
+        valid = (isinstance(span, (list, tuple)) and len(span) == 2
+                 and all(isinstance(x, (int, float)) and math.isfinite(x) for x in span) and 0 <= span[0] < span[1])
+        if (o.get("status") in ("pass", "note") and valid and o.get("evidence") == span_hash(p, *span)
+                and any(i.get("t0") is not None and i["t1"] > span[0] and i["t0"] < span[1]
+                        for i in list(p.get("video", [])) + list(p.get("audio", [])))):
             new["observations"][c] = dict(o, carried_from=old.get("export_sha256"))
             carried.append(c)
         else:
@@ -260,22 +317,29 @@ def review_carry(old, new, plan):
 
 def extracts(export, ranges, out_dir, max_n=6, max_len=12.0):
     export = Path(export)
+    if len(ranges) > max_n:
+        raise ValueError(f"at most {max_n} extracts per review ({len(ranges)} requested): pick the moments that matter")
+    for a, b in ranges:
+        if not (math.isfinite(a) and math.isfinite(b) and 0 <= a < b):
+            raise ValueError(f"bad extract range {a}-{b}: need 0 <= start < end")
     sha = sha256_file(export)[:12]
     out_dir = Path(out_dir) / sha
     out_dir.mkdir(parents=True, exist_ok=True)
-    made = []
-    for a, b in ranges[:max_n]:
+    made, wanted = [], []
+    for a, b in ranges:
         b = min(b, a + max_len)
-        dest = out_dir / f"{a:.2f}-{b:.2f}.m4a"
+        dest = out_dir / f"{a:.3f}-{b:.3f}.m4a"
+        wanted.append(dest)
         if not dest.is_file() or dest.stat().st_size == 0:
+            tmp = dest.with_suffix(".part.m4a")
             r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{a}", "-t", f"{b - a}", "-i", str(export),
-                                "-vn", "-c:a", "aac", "-b:a", "96k", str(dest)], capture_output=True, text=True)
-            if r.returncode != 0:
+                                "-vn", "-c:a", "aac", "-b:a", "96k", str(tmp)], capture_output=True, text=True)
+            if r.returncode != 0 or not tmp.is_file() or tmp.stat().st_size == 0:
+                tmp.unlink(missing_ok=True)
                 raise RuntimeError(f"ffmpeg failed for {a}-{b}: {r.stderr.strip()[-200:]}")
+            tmp.replace(dest)
             made.append(dest)
-        else:
-            dest.touch()
-    return sorted(out_dir.glob("*.m4a")), made
+    return wanted, made
 
 
 def main(argv=None):
@@ -340,7 +404,7 @@ def main(argv=None):
             have, made = extracts(a.export, ranges, a.out)
             print(f"{len(have)} extracts ({len(made)} new, {len(have) - len(made)} reused)")
             return 0
-    except (OSError, ValueError, KeyError, RuntimeError) as e:
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as e:
         print(f"story_review: {e!r}", file=sys.stderr)
         return 1
 
