@@ -8,6 +8,10 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+### Added
+
+- Host memory gate for native builds (`scripts/host_memory.py`, issue #47 P0). Between items and before every import batch, `native_build.py` reads system memory pressure, swap use and growth, and the Premiere process's resident size (read-only), and pauses with exit 8 when the host is unsafe. Bounded runs (`--max-ops`), verified periodic checkpoints (`--checkpoint-every`, saved only under `--save`), a resume that refuses a timeline older than the last checkpoint, and a recycle-preconditions verifier that never touches an application.
+
 ### Fixed
 
 - Native builds verify clip identity and timeline and source ranges at connector precision. One-frame overlaps get separate lanes. Resumes use connector receipts to reconcile linked clips, and surgical updates stop before overwrites that could damage retained clips. Fade and envelope keys share one bounded Level curve and are read back before delivery.

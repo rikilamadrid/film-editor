@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Host-resource safety for native builds, entirely synthetic: the memory gate's policy, bounded batches, verified
+checkpoints, pause and resume. Samples come from files; the connector is the fake MCP server. No Adobe application
+is read, launched or touched.
+
+    python3 tests/test_host_resources.py
+"""
+import json
+import sys
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "scripts"))
+sys.path.insert(0, str(HERE))
+import host_memory as hm  # noqa: E402
+import test_build_resume as tb  # noqa: E402
+from test_build_resume import setUpModule, tearDownModule  # noqa: E402,F401  (module environment)
+
+PHYS = 64 * 1024                      # a 64 GB host, in MB
+
+
+def sample(app_gb=4, pressure=1, swap_gb=0.0, **extra):
+    return dict(pressure=pressure, swap_used_mb=swap_gb * 1024, swap_total_mb=8192, physical_mb=PHYS,
+                apps={"Adobe Premiere Pro": app_gb * 1024}, **extra)
+
+
+class Feed:
+    """A sampler returning the given samples in order, the last one repeating."""
+
+    def __init__(self, *rows):
+        self.rows, self.i = list(rows), 0
+
+    def __call__(self):
+        row = self.rows[min(self.i, len(self.rows) - 1)]
+        self.i += 1
+        return dict(row, t=float(self.i))
+
+
+class Parsing(unittest.TestCase):
+    def test_swapusage(self):
+        self.assertEqual(hm.parse_swapusage("total = 4096.00M  used = 1500.25M  free = 2595.75M  (encrypted)"),
+                         (4096.0, 1500.25))
+        self.assertEqual(hm.parse_swapusage("total = 2.00G  used = 0.50G"), (2048.0, 512.0))
+        self.assertEqual(hm.parse_swapusage(""), (None, None))
+
+    def test_process_table_sums_helpers_per_application(self):
+        text = ("  2097152 /Applications/Adobe Premiere Pro 2026/Adobe Premiere Pro 2026.app/Contents/MacOS/Adobe Premiere Pro\n"
+                "  1048576 /Applications/Adobe Premiere Pro 2026/Adobe Premiere Pro 2026.app/Contents/Frameworks/Adobe Premiere Pro Helper\n"
+                "   512000 /usr/bin/other\n bad line\n")
+        got = hm.parse_ps(text)
+        self.assertEqual(list(got), ["Adobe Premiere Pro"])
+        self.assertAlmostEqual(got["Adobe Premiere Pro"], 3072.0)
+
+    def test_an_unreadable_host_is_unknown_not_zero(self):
+        s = hm.sample_host(run=lambda cmd, timeout=5: "")
+        self.assertIsNone(s["pressure"])
+        self.assertIsNone(s["swap_used_mb"])
+        self.assertEqual(s["apps"], {})
+
+
+class GatePolicy(unittest.TestCase):
+    def gate(self, *rows, **policy):
+        return hm.MemoryGate(hm.Policy(**policy), Feed(*rows))
+
+    def test_a_healthy_host_passes(self):
+        v = self.gate(sample()).observe(0)
+        self.assertEqual((v.level, v.reasons), ("ok", []))
+
+    def test_critical_pressure_stops_even_with_a_small_footprint(self):
+        v = self.gate(sample(app_gb=2, pressure=4)).observe(0)
+        self.assertEqual(v.level, "stop")
+        self.assertIn("critical", v.reasons[0])
+
+    def test_warning_pressure_warns_but_does_not_stop(self):
+        v = self.gate(sample(pressure=2)).observe(0)
+        self.assertEqual(v.level, "warn")
+        self.assertTrue(v.ok)
+
+    def test_swap_ceiling_and_swap_growth_both_stop(self):
+        self.assertEqual(self.gate(sample(swap_gb=5)).observe(0).level, "stop")
+        g = self.gate(sample(swap_gb=0.5), sample(swap_gb=3.0))
+        self.assertTrue(g.observe(0).ok)
+        v = g.observe(10)
+        self.assertEqual(v.level, "stop")
+        self.assertIn("grew", v.reasons[0])
+
+    def test_footprint_ceiling_is_a_fraction_of_physical_memory(self):
+        g = self.gate(sample(app_gb=30), sample(app_gb=37))
+        self.assertEqual(g.observe(0).level, "warn")                 # 0.35 * 64 GB = 22.4 GB
+        v = g.observe(5)                                             # 0.55 * 64 GB = 35.2 GB
+        self.assertEqual(v.level, "stop")
+        self.assertIn("resident size", v.reasons[0])
+
+    def test_growth_per_operation_stops_before_any_ceiling_and_projects_the_ceiling(self):
+        g = self.gate(sample(app_gb=2), sample(app_gb=3), sample(app_gb=4), growth_mb_per_op=1000)
+        g.observe(0)
+        v = g.observe(1)
+        self.assertEqual(v.level, "stop")                            # 1024 MB per operation >= 1000
+        slow = self.gate(sample(app_gb=2), sample(app_gb=3), growth_mb_per_op=None)
+        slow.observe(0)
+        v = slow.observe(100)
+        self.assertEqual(v.level, "ok")
+        self.assertGreater(v.trend["ops_to_ceiling"], 0)
+
+    def test_an_unreadable_signal_warns_instead_of_passing_silently(self):
+        v = self.gate(dict(pressure=None, swap_used_mb=None, physical_mb=PHYS, apps={})).observe(0)
+        self.assertEqual(v.level, "warn")
+        self.assertEqual(len(v.reasons), 2)
+
+    def test_recycle_needs_authorization_lease_project_and_a_saved_verified_checkpoint(self):
+        good = {"verified": True, "saved": True}
+        self.assertEqual(hm.recycle_blockers(True, True, True, good), [])
+        self.assertEqual(len(hm.recycle_blockers(False, False, False, None)), 4)
+        self.assertIn("not saved", hm.recycle_blockers(True, True, True, {"verified": True, "saved": False})[0])
+        self.assertIn("not verified", hm.recycle_blockers(True, True, True, {"verified": False, "saved": True})[0])
+
+
+class NativeBuildPauses(tb.Base):
+    def feed(self, *rows):
+        path = self.tmp / f"memory{len(list(self.tmp.glob('memory*.jsonl')))}.jsonl"
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return {"FILM_EDITOR_MEMORY_SAMPLES": str(path)}
+
+    def clean(self):
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        return self.timeline("Test v01")
+
+    def events(self, kind, name="Test v01"):
+        return [r for r in self.journal(name) if r["ev"] == kind]
+
+    def test_growing_footprint_pauses_the_build_and_resume_finishes_it_on_a_healthy_host(self):
+        want = self.clean()
+        self.tearDown()
+        self.setUp()
+        rising = [sample(app_gb=gb) for gb in (4, 12, 20, 28, 36, 44)]
+        rc, out, err = self.build("--checkpoint-every", "3", **self.feed(*rising))
+        self.assertEqual(rc, 8, out + err)
+        self.assertIn("paused (memory)", err)
+        self.assertIn("--resume", err)
+        self.assertEqual(self.events("pause")[-1]["reason"], "memory")
+        self.assertTrue(self.events("memory"), "the trend is on the journal")
+        sent = len(self.mutations())
+        self.assertLess(sent, self.fake()["mutations"] + 1)
+        rc, out, err = self.build("--resume", **self.feed(sample()))
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.timeline("Test v01"), want, "no duplicate and no missing clip after the resume")
+        names = [v["name"] for v in self.fake()["items"].values() if v["type"] != "sequence"]
+        self.assertEqual(len(names), len(set(names)), names)
+
+    def test_pressure_at_the_start_sends_no_import_and_no_placement(self):
+        rc, out, err = self.build(**self.feed(sample(pressure=4)))
+        self.assertEqual(rc, 8, out + err)
+        names = [r["name"] for r in self.mutations()]
+        self.assertNotIn("import_media", names)
+        self.assertNotIn("overwrite_clip", names)
+
+    def test_a_host_that_is_still_unsafe_pauses_the_resume_again_without_sending_work(self):
+        rc, *_ = self.build(**self.feed(sample(), sample(pressure=4)))
+        self.assertEqual(rc, 8)
+        rc, out, err = self.build("--resume", **self.feed(sample(swap_gb=6)))
+        self.assertEqual(rc, 8, out + err)
+        self.assertEqual([r["name"] for r in self.mutations() if r["name"] not in ("create_bin", "set_active_sequence")], [],
+                         "a resume on an unsafe host must send no native work")
+
+    def test_bounded_batches_checkpoint_verified_and_converge_to_the_same_timeline(self):
+        want = self.clean()
+        self.tearDown()
+        self.setUp()
+        runs, rc = 0, 8
+        extra = ()
+        while rc == 8 and runs < 30:
+            runs += 1
+            rc, out, err = self.build("--max-ops", "6", "--checkpoint-every", "4", *extra)
+            extra = ("--resume",)
+            if rc == 8:
+                self.assertIn("paused (operation bound)", err)
+        self.assertEqual(rc, 0, out + err)
+        self.assertGreater(runs, 2, "the bound must have split the build into several batches")
+        self.assertEqual(self.timeline("Test v01"), want)
+        names = [v["name"] for v in self.fake()["items"].values() if v["type"] != "sequence"]
+        self.assertEqual(len(names), len(set(names)), names)
+        cps = self.events("checkpoint")
+        self.assertTrue(cps)
+        self.assertTrue(all(c["verified"] for c in cps))
+        self.assertEqual([c["placed"] for c in cps], sorted(c["placed"] for c in cps), "checkpoints only advance")
+
+    def test_checkpoints_save_only_when_the_run_may_save(self):
+        rc, out, err = self.build("--max-ops", "14", "--checkpoint-every", "3")
+        self.assertEqual(rc, 8, out + err)
+        self.assertFalse([c for c in self.events("checkpoint") if c["saved"]])
+        self.assertNotIn("save_project", [r["name"] for r in self.mutations()])
+        self.tearDown()
+        self.setUp()
+        rc, out, err = self.build("--max-ops", "14", "--checkpoint-every", "3", "--save")
+        self.assertEqual(rc, 8, out + err)
+        self.assertTrue(self.events("checkpoint")[-1]["saved"])
+        self.assertIn("save_project", [r["name"] for r in self.mutations()])
+
+    def test_a_timeline_older_than_the_last_checkpoint_stops_the_resume(self):
+        rc, out, err = self.build("--max-ops", "16", "--checkpoint-every", "4")
+        self.assertEqual(rc, 8, out + err)
+        cp = self.events("checkpoint")[-1]
+        self.assertTrue(cp["clipIds"])
+        state = self.fake()
+        seq = next(q for q in state["sequences"] if q["name"] == "Test v01")
+        seq["clips"] = [c for c in seq["clips"] if c["clipId"] != cp["clipIds"][0]]      # Premiere reopened older state
+        self.state.write_text(json.dumps(state))
+        before = self.timeline("Test v01")
+        rc, out, err = self.build("--resume")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("checkpoint mismatch", err)
+        self.assertEqual(self.timeline("Test v01"), before, "a mismatch leaves the timeline as it was")
+        self.assertFalse([r for r in self.mutations() if r["name"] in ("overwrite_clip", "remove_clip", "unlink_clip")])
+        self.assertIn("build a new version", err)
+
+    def test_a_failed_checkpoint_readback_stops_with_the_readback_exit_code(self):
+        rc, out, err = self.build("--max-ops", "16", "--checkpoint-every", "4")
+        self.assertEqual(rc, 8)
+        state = self.fake()
+        seq = next(q for q in state["sequences"] if q["name"] == "Test v01")
+        cp = self.events("checkpoint")[-1]
+        victim = next(c for c in seq["clips"] if str(c["clipId"]) == cp["clipIds"][0])
+        victim["end"] = victim["end"] - 1                                           # a shortened end, found by readback
+        self.state.write_text(json.dumps(state))
+        rc, out, err = self.build("--resume", "--checkpoint-every", "1")
+        self.assertIn(rc, (2, 6), out + err)
+        self.assertNotEqual(rc, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

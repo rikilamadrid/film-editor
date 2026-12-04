@@ -56,6 +56,7 @@ from fractions import Fraction
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import host_memory  # noqa: E402
 import premiere_client as prc  # noqa: E402
 import premiere_levels as levels  # noqa: E402
 import storage  # noqa: E402
@@ -90,6 +91,16 @@ class BuildError(Exception):
     def __init__(self, message, code=1):
         super().__init__(message)
         self.code = code
+
+
+class Paused(BuildError):
+    """The run stopped on purpose at a safe boundary (exit 8): the host is not safe for more native work, or the
+    operation bound was reached. The journal holds the last verified checkpoint; --resume continues from it.
+    Nothing was retried and nothing further was sent to Premiere."""
+
+    def __init__(self, message, info):
+        super().__init__(message, host_memory.EXIT_PAUSED)
+        self.info = info
 
 
 def track_name(name):
@@ -660,7 +671,7 @@ IMPORT_TIMEOUT_HELP = (
 
 
 class Builder:
-    def __init__(self, client, plan, fps, vids, auds, args, journal=None, lease=None):
+    def __init__(self, client, plan, fps, vids, auds, args, journal=None, lease=None, gate=None):
         self.s, self.plan, self.fps, self.vids, self.auds, self.a = client, plan, fps, vids, auds, args
         self.nodes, self.dims, self.bins = {}, {}, set()
         self.j = journal or Journal(None)
@@ -677,6 +688,12 @@ class Builder:
         self.seqid = None
         self.reused = []
         self.placement_evidence = {}
+        self.gate = gate                         # host_memory.MemoryGate or None (unit tests of other behaviour)
+        self.ops = 0                             # native mutations sent so far in this run
+        self.max_ops = max(0, int(getattr(args, "max_ops", 0) or 0))
+        self.ckpt_every = max(0, int(getattr(args, "checkpoint_every", 0) or 0))
+        self.ckpt_mark = 0                       # ops at the last checkpoint
+        self.last_level = None
 
     def build_signature(self, vmap, amap):
         opts = [getattr(self.a, name, None) for name in ("bin", "limiter_ceiling", "remove_empty_tracks")]
@@ -719,6 +736,84 @@ class Builder:
         if self.since >= self.every:
             self.verify_lease()
         self.since += 1
+        self.ops += 1
+
+    # ---- host resources: memory gate, bounded batches, verified checkpoints ----
+    def pause(self, reason, detail, placed=None):
+        cp = self.j.last("checkpoint")
+        info = dict(reason=reason, detail=detail, ops=self.ops, placed=len(placed) if placed is not None else None,
+                    checkpoint=cp and {k: cp.get(k) for k in ("t", "ops", "placed", "verified", "saved")})
+        self.j.append(ev="pause", **info)
+        raise Paused(f"paused ({reason}): {detail}. Nothing was retried and nothing further was sent to Premiere. "
+                     "Wait for the host to recover (or have the production harness act on the application), then "
+                     "run again with --resume: it continues from the last verified checkpoint", info)
+
+    def guard_host(self, placed=None):
+        """Ask the memory gate whether more native work may start. A stop pauses the run; a warning is journaled
+        once per change so the trend is on record."""
+        if not self.gate:
+            return None
+        v = self.gate.observe(self.ops)
+        if v.level != self.last_level:
+            self.j.append(ev="memory", ops=self.ops, **v.as_dict())
+            self.last_level = v.level
+        if not v.ok:
+            self.pause("memory", "; ".join(v.reasons), placed)
+        return v
+
+    def placed_problems(self, placed, clips):
+        """Per-item readback of what this run placed (counts are not compared: a surgical update's clone also holds
+        items the run never touched)."""
+        return [p for p in readback(placed, clips, 0, 0, self.fps, self.placement_evidence)
+                if not p.startswith(("video items", "audio items"))]
+
+    def checkpoint(self, placed, why):
+        """Read the timeline back, compare every placed item with the journal, and record a durable checkpoint
+        (clip IDs and a timeline fingerprint). The project is saved only when the run was authorized to save."""
+        self.verify_active()
+        self._clips = None
+        clips = self.actual()
+        problems = self.placed_problems(placed, clips)
+        if problems:
+            self.j.append(ev="checkpoint", why=why, ops=self.ops, placed=len(placed), verified=False, saved=False,
+                          problems=problems[:20])
+            raise BuildError("checkpoint readback disagrees with the journal: " + "; ".join(problems[:5])
+                             + (f" (+{len(problems) - 5} more)" if len(problems) > 5 else ""), 6)
+        saved = False
+        if self.a.save:
+            self.verify_lease()
+            self.verify_active()
+            self.call("save_project")
+            saved = True
+        self.j.append(ev="checkpoint", why=why, ops=self.ops, placed=len(placed), verified=True, saved=saved,
+                      fingerprint=timeline_fingerprint(clips), clipIds=sorted(str(cid) for _, cid, _ in placed))
+        self.ckpt_mark = self.ops
+
+    def boundary(self, placed):
+        """Between items (never inside a step): host check, periodic verified checkpoint, bounded run length."""
+        self.guard_host(placed)
+        if self.ckpt_every and self.ops - self.ckpt_mark >= self.ckpt_every and placed:
+            self.checkpoint(placed, "periodic")
+            self.guard_host(placed)
+        if self.max_ops and self.ops >= self.max_ops:
+            if placed and self.ops != self.ckpt_mark:
+                self.checkpoint(placed, "operation bound")
+            self.pause("operation bound", f"{self.ops} native operations sent (bound {self.max_ops}), "
+                       f"{len(placed)} items placed", placed)
+
+    def check_resume_checkpoint(self):
+        """A resume must not build on a timeline older than its last verified checkpoint (an unsaved project
+        reopened, an undo, a recycle without a save): the checkpointed clips must still be there."""
+        cp = self.j.last("checkpoint")
+        if not cp or not cp.get("verified"):
+            return
+        have = {str(c["clipId"]) for c in self.actual()}
+        gone = [cid for cid in cp.get("clipIds", []) if cid not in have]
+        if gone:
+            raise BuildError(f"checkpoint mismatch: {len(gone)} of {len(cp.get('clipIds', []))} clips recorded at the "
+                             "last verified checkpoint are not on the timeline (Premiere may have reopened an older "
+                             "saved state). Nothing was changed. Inspect the project in Premiere; if the state was lost, "
+                             "build a new version rather than resuming onto it", 2)
 
     def actual(self):
         """Premiere's real timeline of the active sequence (re-read after any mutation)."""
@@ -886,6 +981,7 @@ class Builder:
         """One batch import with its own timeout. The lease is verified first. A timeout reads back what arrived,
         journals it, and stops with exit 4: never retried automatically."""
         self.verify_lease()
+        self.guard_host()
         names = [n for n, _ in chunk]
         key = f"import:{bin_path}:" + hashlib.sha1("|".join(names).encode()).hexdigest()[:8]
         secs = float(getattr(self.a, "import_timeout", 300) or 300)
@@ -1349,7 +1445,7 @@ class Builder:
             return fn(*args)
         except (BuildError, prc.ClientError) as e:
             self.j.append(ev="halt", code=e.code, message=str(e)[:500])
-            if e.code in (4, 5, 7) and self.j.path and "--resume" not in str(e):
+            if e.code in (4, 5, 7, 8) and self.j.path and "--resume" not in str(e):
                 raise type(e)(f"{e} [journal {self.j.path}: after fixing the cause run again with --resume; it "
                               "reads Premiere's real state and never repeats a step blindly]", e.code)
             raise
@@ -1388,14 +1484,18 @@ class Builder:
             self.step("sequence-bin", {"bin": a.bin}, self.move_to_bin, safe=True)
         self.activate(sequence)
         self.setup_tracks(vt, at, nv, na)
+        if self.resume:
+            self.check_resume_checkpoint()
         placed, removed, limited = [], 0, 0
         for i in sorted(range(len(self.vids)), key=lambda index: (self.vids[index]["t0"], index)):
             v = self.vids[i]
+            self.boundary(placed)
             res = self.place_video(item_key("v", v, i), v, vmap[i])
             removed += res.get("halves_removed", 0)
             placed.append((v, res["clipId"], vmap[i]))
         for i in sorted(range(len(self.auds)), key=lambda index: (self.auds[index]["t0"], index)):
             x = self.auds[i]
+            self.boundary(placed)
             res, lim = self.place_audio(item_key("a", x, i), x, amap[i])
             removed += res.get("halves_removed", 0)
             limited += lim
@@ -1464,6 +1564,8 @@ class Builder:
         # 1. the clone (verifiable: the target either exists or it does not)
         clone = self.ensure_sequence("u:clone", lambda: self.call("clone_sequence", sequence=upd["sourceId"], newName=target))
         cur = self.activate(clone)
+        if self.resume:
+            self.check_resume_checkpoint()
         self.step("u:checkpoint", {"label": f"before surgical update {target}"},
                   lambda: self.call("create_checkpoint", label=f"before surgical update {target}") and {} or {}, safe=True)
 
@@ -1532,6 +1634,7 @@ class Builder:
         self.setup_tracks(vt, at, nv, na, first=first)
         for k in diff["removed"] + diff["changed"] + diff["moved"]:
             cid = mapping[f"{k[0]}:{k[1]}"]
+            self.guard_host()
             self.verify_active()
             self.step(f"u:rm:{k[0]}:{k[1]}", {"clipId": cid},
                       lambda cid=cid: self.call("remove_clip", clipId=cid, includeLinked=False) and {} or {},
@@ -1544,6 +1647,7 @@ class Builder:
             v = self.vids[i]
             k = ("video", v["id"])
             if k in redo:
+                self.boundary(placed)
                 res = self.place_video(f"u:v:{v['id']}", v, vmap[i])
                 removed += res.get("halves_removed", 0)
                 placed.append((v, res["clipId"], vmap[i]))
@@ -1552,6 +1656,7 @@ class Builder:
         for i in sorted(range(len(self.auds)), key=lambda index: (self.auds[index]["t0"], index)):
             x = self.auds[i]
             if ("audio", x["id"]) in redo:
+                self.boundary(placed)
                 res, lim = self.place_audio(f"u:a:{x['id']}", x, amap[i])
                 removed += res.get("halves_removed", 0)
                 limited += lim
@@ -1694,6 +1799,19 @@ def main(argv=None):
     ap.add_argument("--import-batch", type=int, default=8, metavar="N", help="files per import_media call (default 8)")
     ap.add_argument("--import-timeout", type=float, default=300.0, metavar="S",
                     help="seconds per import batch (default 300); a timeout reads back what arrived and stops with exit 4")
+    ap.add_argument("--max-ops", type=int, default=0, metavar="N",
+                    help="bound this run to N native mutations: at the next item boundary it takes a verified "
+                         "checkpoint and stops with exit 8 (paused, nothing lost); run again with --resume for the next "
+                         "batch. 0 = unbounded (default)")
+    ap.add_argument("--checkpoint-every", type=int, default=50, metavar="N",
+                    help="every N native mutations, read the timeline back, verify every placed item against the "
+                         "journal and record a checkpoint (saved too when --save is given). 0 = off (default 50)")
+    ap.add_argument("--memory-stop-gb", type=float, metavar="GB",
+                    help="pause when the Premiere process's resident size reaches GB (default 55%% of physical memory)")
+    ap.add_argument("--swap-stop-gb", type=float, default=4.0, metavar="GB",
+                    help="pause when swap use reaches GB, or grows by half that during the run (default 4)")
+    ap.add_argument("--growth-mb-per-op", type=float, metavar="MB",
+                    help="pause when Premiere's resident size grows this many MB per native mutation over a window")
     ap.add_argument("--assume-lease", nargs="?", const=True, default=False, help=argparse.SUPPRESS)   # tests against a fake server only
     storage.add_override(ap)
     a = ap.parse_args(argv)
@@ -1733,16 +1851,26 @@ def main(argv=None):
             connected, text = client.status(wait=15)
             if not connected:
                 raise prc.ClientError(prc.NOT_CONNECTED, 5)
-            b = Builder(client, plan, fps, vids, auds, a, journal=journal, lease=lease)
+            gate = host_memory.MemoryGate(host_memory.Policy(
+                app_stop_mb=a.memory_stop_gb * 1024 if a.memory_stop_gb else None,
+                swap_stop_mb=a.swap_stop_gb * 1024, swap_growth_stop_mb=a.swap_stop_gb * 512,
+                growth_mb_per_op=a.growth_mb_per_op))
+            b = Builder(client, plan, fps, vids, auds, a, journal=journal, lease=lease, gate=gate)
             try:
                 report = (b.update if a.update else b.run)(vmap, vt, nv, amap, at, na)
             except BuildError as e:
-                if e.code != 6:
+                if e.code not in (6, host_memory.EXIT_PAUSED):
                     raise
-                report = dict(sequence=target, readback_problems=[str(e)], saved=False, journal=str(journal.path))
+                report = dict(sequence=target, readback_problems=[] if isinstance(e, Paused) else [str(e)],
+                              saved=False, journal=str(journal.path))
+                if isinstance(e, Paused):
+                    report["paused"] = dict(e.info, message=str(e))
         out = Path(a.report) if a.report else Path(a.plan).resolve().parent / f"build_{target.replace(' ', '_')}.json"
         out.write_text(json.dumps(report, indent=1) + "\n")
         print(json.dumps(report, indent=1))
+        if report.get("paused"):
+            print(f"native_build: {report['paused']['message']}", file=sys.stderr)
+            return host_memory.EXIT_PAUSED
         return 6 if report["readback_problems"] else 0
     except (BuildError, prc.ClientError) as e:
         print(f"native_build: {e}", file=sys.stderr)

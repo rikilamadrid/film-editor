@@ -17,6 +17,9 @@ import os
 import tempfile
 import unittest
 os.environ.setdefault("SPLICE87_APP_BOUNDARY", "fake")   # unit tests never launch or drive real apps
+# builds in tests read a healthy synthetic host, never this machine's memory or its Adobe processes
+os.environ.setdefault("FILM_EDITOR_MEMORY_SAMPLES", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                 "fixtures", "memory-healthy.jsonl"))
 
 UNSET = object()
 

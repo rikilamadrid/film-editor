@@ -435,6 +435,17 @@ limited to explicit Lumetri values and the `bw` and `xerox` presets (saturation 
 the export, not read from Premiere. A timeout mid-build leaves a partial sequence: `--resume` reconciles it with Premiere's real state (see
 *Execution safeguards*); if no journal exists, bump the version.
 
+### Host memory and bounded batches (exit 8)
+
+A large native assembly once drove Premiere's reported memory past what the Mac could hold, and macOS paused the Adobe applications. The mechanism is **not established**; the safeguards below do not depend on it.
+
+- **Gate.** `host_memory.py` samples system memory pressure, swap use and its growth during the run, and the Premiere process's resident size (read only, never signals an app). Resident size is a lower bound of Activity Monitor's figure (compressed memory is not resident), so pressure and swap are what stop a run; the footprint ceiling (default 55 % of physical memory), `--growth-mb-per-op` and `--memory-stop-gb` add to them. An unreadable signal warns and is journaled; it never passes as healthy.
+- **Boundaries.** The gate runs between items and before each import batch, never inside a step, so a pause leaves no intent without a receipt. A stop is journaled (`pause`), nothing is retried, and the run exits 8 with a partial report. A resume on a host that is still unsafe pauses again before sending work.
+- **Bounded batches.** `--max-ops N` stops at the next boundary after a verified checkpoint; run again with `--resume` for the next batch. `--checkpoint-every N` (default 50) reads the timeline back, compares every placed item with the journal and records the clip IDs and a fingerprint; it saves the project only when `--save` was given.
+- **Checkpoint mismatch.** A resume whose timeline lacks clips recorded at the last verified checkpoint (an older saved state was reopened) stops with exit 2 before anything is sent. Inspect the project; if the state was lost, build a new version.
+- **Recycling an application** belongs to the production harness. `host_memory.recycle_blockers` lists what must hold first: director authorization, the lease, the owned project, and a verified, saved checkpoint; after reopening, run `--resume`, which re-reads the real state.
+- **What synthetic measurement established.** A build issues about two `get_timeline_clips` reads per placed item and about seven `get_active_sequence` calls per item (linear counts), but each read returns the whole timeline, so the clip rows returned grow with the square of the timeline (about 750,000 rows for a 612-item, linked-pair timeline). That amplification is real and ours to reduce; whether it, undo history, retained ExtendScript objects or media loading drives Premiere's memory is **unverified** and needs a disposable project with the designated operator.
+
 ## 6c. FFmpeg plan preview (`scripts/plan_preview.py`), only when Premiere is unavailable
 
 `plan_preview.py OUT/<name>.plan.json OUT.mp4 [--range S E] [--size WxH] [--no-label] [--replace]` renders the resolved
