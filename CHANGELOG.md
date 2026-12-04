@@ -6,6 +6,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Added
+
+- Session tasks can track phase completion evidence and worker runs by their harness identities. Phase records preserve requested and observed routing, budgets, concurrency and application ownership across a handoff.
+
 ## 1.16.1 — 2026-12-03
 
 ### Changed

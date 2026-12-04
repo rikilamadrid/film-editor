@@ -11,6 +11,7 @@ account. It never switches accounts or credentials and never kills a process.
   session.py release   --project ROOT [--premiere]
   session.py handoff   --project ROOT --to TEXT --continuations none --agents none [--acknowledge] [--note TEXT]
   session.py task      start|update|done|list|reclaim --project ROOT [--id SLUG] [--files F ...] [--note TEXT]
+                       A phase adds --criteria FILE ... . Record worker runs with dispatch and complete-worker.
   session.py link      --project ROOT [--check]
   session.py connector [--node PATH --server PATH] [--check]   where this machine's premiere-connector lives
   session.py preflight --project ROOT [--wait S] [--timeout S]  live get_status probe and denied-tool refusal check
@@ -1123,6 +1124,97 @@ def abandon_tasks(project, env, note):
     return ids
 
 
+def phase_evidence(project, files):
+    paths = []
+    for raw in dict.fromkeys(files or []):
+        path = (project / raw).resolve()
+        if not path.is_relative_to(project) or not path.is_file() or path.stat().st_size == 0:
+            raise ValueError(f"missing or empty project evidence: {raw}")
+        paths.append(path.relative_to(project).as_posix())
+    return paths
+
+
+def phase_route(a, harness):
+    if not a.routing:
+        if a.model or a.effort:
+            raise ValueError("a requested model or effort needs the harness's discovered options")
+        return {"requested_model": "unknown", "requested_effort": "unknown"}
+    routing = json.loads(Path(a.routing).read_text())
+    if not isinstance(routing, dict) or routing.get("harness") != harness or not isinstance(routing.get("models"), dict):
+        raise ValueError("routing must list model IDs and available efforts for this harness")
+    model = a.model or routing.get("default_model")
+    efforts = routing["models"].get(model) if isinstance(model, str) else None
+    if not isinstance(efforts, list):
+        raise ValueError("requested or default model is absent from the discovered options")
+    desired = {"mechanical": "low", "standard": "medium", "complex": "high"}[a.profile]
+    if a.effort and a.effort not in efforts:
+        raise ValueError("requested effort is absent from the discovered options")
+    return {"requested_model": model, "requested_effort": a.effort or (desired if desired in efforts else "unknown")}
+
+
+def phase_start(project, a, env, tasks):
+    if not a.criteria:
+        if a.max_workers is not None or a.application:
+            raise ValueError("phase worker and application settings require --criteria")
+        return None
+    criteria = []
+    for path in a.criteria:
+        expected = (project / path).resolve()
+        if not expected.is_relative_to(project) or expected == project:
+            raise ValueError(f"criteria must point to a project evidence file: {path}")
+        criteria.append(expected.relative_to(project).as_posix())
+    if a.max_workers is not None and a.max_workers < 1:
+        raise ValueError("--max-workers must be positive")
+    if a.application:
+        state, lease = lease_state(application_lease_path(a.application), env)
+        if state != "mine" or lease.get("project") != str(project):
+            raise ValueError(f"this phase requires the current {a.application} lease for the project")
+        if any(t.get("status") != "done" and (t.get("phase") or {}).get("application") == a.application
+               for t in tasks.values()):
+            raise ValueError(f"another phase still records work on {a.application}")
+    return {"criteria": list(dict.fromkeys(criteria)), "max_workers": a.max_workers or 1, "peak_workers": 0,
+            "application": a.application, "runs": {}}
+
+
+def phase_worker(project, a, env, task):
+    phase = task.get("phase")
+    if not phase or task["status"] != "running":
+        raise ValueError("worker runs require a running phase")
+    if not a.run_id or not a.worker_id:
+        raise ValueError("give the actual worker and owned run IDs")
+    runs = phase["runs"]
+    if a.action == "dispatch":
+        if a.run_id in runs or any(r["worker_id"] == a.worker_id and r["status"] == "running" for r in runs.values()):
+            raise ValueError("the run ID or a running worker with that ID is already recorded")
+        active = sum(r["status"] == "running" for r in runs.values())
+        if active >= phase["max_workers"]:
+            raise ValueError("the phase's concurrent worker limit is already reached")
+        if not a.mechanism or (a.budget_tokens is not None and a.budget_tokens < 1):
+            raise ValueError("give the worker mechanism and use a positive token budget when recording one")
+        runs[a.run_id] = {"worker_id": a.worker_id, "harness": env["harness"], "mechanism": a.mechanism,
+                         "profile": a.profile, "status": "running", "started_at": now(),
+                         "dependencies": a.dependencies or [], "outputs": a.files or [],
+                         "budget_tokens": a.budget_tokens if a.budget_tokens is not None else "unknown",
+                         **phase_route(a, env["harness"])}
+        phase["peak_workers"] = max(active + 1, phase.get("peak_workers", 0))
+    else:
+        run = runs.get(a.run_id)
+        if not run or run["worker_id"] != a.worker_id or run["status"] != "running":
+            raise ValueError("no active worker matches the supplied worker and run IDs")
+        if a.observed_tokens is not None and a.observed_tokens < 0:
+            raise ValueError("an observed token count must be nonnegative")
+        if (a.outcome == "done" and not a.evidence) or (a.outcome != "done" and not (a.note or "").strip()):
+            raise ValueError("record completion evidence or describe why the run stopped")
+        evidence = phase_evidence(project, a.evidence)
+        if a.outcome == "done" and not set(phase_evidence(project, run["outputs"])).issubset(evidence):
+            raise ValueError("completion evidence must include the worker's declared outputs")
+        over_budget = run["budget_tokens"] != "unknown" and a.observed_tokens is not None and a.observed_tokens > run["budget_tokens"]
+        run.update(status=a.outcome, finished_at=now(), evidence=evidence, note=a.note or "", over_budget=over_budget,
+                   actual_model=a.actual_model or "unknown", actual_effort=a.actual_effort or "unknown",
+                   observed_tokens=a.observed_tokens if a.observed_tokens is not None else "unknown")
+    task["updated_at"] = now()
+
+
 def cmd_task(a):
     env = environment(a.harness)
     project = project_dir(a.project)
@@ -1135,6 +1227,8 @@ def cmd_task(a):
             print(f"{t['id']}: {view}" + (f" ({why})" if why else "") + f" — owner {describe(t.get('owner'))}; "
                   f"files: {', '.join(t.get('files') or []) or 'none listed'}; updated {t.get('updated_at')}"
                   + (f"; note: {t['note']}" if t.get("note") else ""))
+            if t.get("phase"):
+                print(json.dumps(t["phase"], indent=1))
         return 0
     if not a.id or not TASK_ID.fullmatch(a.id):
         print("--id must be a slug: lower-case letters, digits, '.', '_' or '-', at most 64 characters")
@@ -1152,6 +1246,9 @@ def cmd_task(a):
         t = tasks.get(a.id)
         stamp = now()
         if a.action == "start":
+            if t and t.get("phase"):
+                print(f"BLOCKED: phase {a.id} already exists. Resume its recorded work or use a new phase ID.")
+                return 2
             if t and t.get("status") != "done" and not same_process(t.get("owner"), env):
                 view, why = task_view(t, env)
                 print(f"BLOCKED: task {a.id} is {view}, owner {describe(t.get('owner'))}"
@@ -1160,6 +1257,9 @@ def cmd_task(a):
             history = (t or {}).get("history", []) + [{"at": stamp, "event": "start", "by": me}]
             tasks[a.id] = {"id": a.id, "status": "running", "owner": me, "files": list(dict.fromkeys(a.files or [])),
                            "note": a.note or "", "started_at": stamp, "updated_at": stamp, "history": history}
+            phase = phase_start(project, a, env, tasks)
+            if phase:
+                tasks[a.id]["phase"] = phase
         else:
             if not t:
                 print(f"no task {a.id}; start it first")
@@ -1188,7 +1288,13 @@ def cmd_task(a):
             if a.note is not None:
                 t["note"] = a.note
             if a.action == "done":
+                if phase := t.get("phase"):
+                    if any(r["status"] == "running" for r in phase["runs"].values()):
+                        raise ValueError("phase still has active worker runs")
+                    phase["evidence"] = phase_evidence(project, phase["criteria"])
                 t["status"] = "done"
+            elif a.action in ("dispatch", "complete-worker"):
+                phase_worker(project, a, env, t)
             elif a.action == "update" and t.get("status") == "abandoned":
                 t["status"] = "running"
             t["updated_at"] = stamp
@@ -1555,11 +1661,28 @@ def main():
         if name == "link":
             s.add_argument("--check", action="store_true")
     s = sub.add_parser("task", help="lightweight ledger of work in progress, so abandoned work can be found and reclaimed")
-    s.add_argument("action", choices=["start", "update", "done", "list", "reclaim"])
+    s.add_argument("action", choices=["start", "update", "done", "list", "reclaim", "dispatch", "complete-worker"])
     s.add_argument("--project", required=True)
     s.add_argument("--id", help="short slug, e.g. shot-catalogue")
     s.add_argument("--files", nargs="+", help="files this task writes (added to the list)")
     s.add_argument("--note", help="what it is doing or where it stopped")
+    s.add_argument("--criteria", nargs="+", help="required project evidence files for a phase")
+    s.add_argument("--max-workers", type=int, help="maximum active worker runs for a phase (default 1)")
+    s.add_argument("--application", choices=["premiere", "after-effects", "photoshop", "media-encoder"])
+    s.add_argument("--worker-id")
+    s.add_argument("--run-id")
+    s.add_argument("--mechanism")
+    s.add_argument("--profile", choices=["mechanical", "standard", "complex"], default="standard")
+    s.add_argument("--routing", help="JSON from harness discovery with harness, models, and default_model")
+    s.add_argument("--model")
+    s.add_argument("--effort")
+    s.add_argument("--actual-model")
+    s.add_argument("--actual-effort")
+    s.add_argument("--dependencies", nargs="+")
+    s.add_argument("--budget-tokens", type=int)
+    s.add_argument("--observed-tokens", type=int)
+    s.add_argument("--evidence", nargs="+")
+    s.add_argument("--outcome", choices=["done", "failed", "cancelled"], default="done")
     s = sub.add_parser("connector", help="record or check where this machine's premiere-connector MCP server lives")
     s.add_argument("--node", help="path to the node binary that runs the server")
     s.add_argument("--server", help="path to the server entry point (prmcp: dist/server.js)")
@@ -1584,8 +1707,14 @@ def main():
     s.add_argument("--basis", required=True, help="what the director said, quoted, and when")
     s.add_argument("--scope", default="film-editor work only")
     a = p.parse_args()
+    if a.cmd == "task":
+        try:
+            return cmd_task(a)
+        except (ValueError, OSError) as e:
+            print(f"BLOCKED: {e}")
+            return 2
     return {"status": cmd_status, "authorise": cmd_authorise, "claim": cmd_claim, "check": cmd_check,
-            "release": cmd_release, "handoff": cmd_handoff, "task": cmd_task, "link": cmd_link, "connector": cmd_connector,
+            "release": cmd_release, "handoff": cmd_handoff, "link": cmd_link, "connector": cmd_connector,
             "preflight": cmd_preflight, "startup": cmd_startup}[a.cmd](a)
 
 
