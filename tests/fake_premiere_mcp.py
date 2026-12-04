@@ -369,6 +369,14 @@ def tool(name, args):
         out = [c for c in timeline_details() if args.get("trackType", "all") in ("all", c["trackType"])
                and args.get("trackIndex", c["trackIndex"]) == c["trackIndex"]]
         return text({"sequence": q["name"], "duration": round(max([c["end"] for c in clips()] or [0]), 4), "clips": out})
+    if name == "save_project":
+        # a real save rewrites the project file; FAKE_SAVE_NOOP leaves it alone, FAKE_SAVE_EMPTY truncates it
+        target = os.environ.get("FAKE_PROJECT_PATH")
+        if target and not os.environ.get("FAKE_SAVE_NOOP"):
+            with open(target, "w") as f:
+                f.write("" if os.environ.get("FAKE_SAVE_EMPTY") else json.dumps(state.get("sequences", []))[:2000] or "x")
+        state["saves"] = state.get("saves", 0) + 1
+        return text({"saved": True}, {"changes": []})
     if name in ("get_clip_volume", "set_clip_volume"):
         clip = next(c for c in clips() if c["clipId"] == args["clipId"] and c["trackType"] == "audio")
         if name == "get_clip_volume":

@@ -6,7 +6,9 @@ is read, launched or touched.
     python3 tests/test_host_resources.py
 """
 import json
+import os
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -227,6 +229,76 @@ class NativeBuildPauses(tb.Base):
         rc, out, err = self.build("--resume", "--checkpoint-every", "1")
         self.assertIn(rc, (2, 6), out + err)
         self.assertNotEqual(rc, 0)
+
+
+
+class Durability(tb.Base):
+    """A production build saves and verifies at bounded intervals whether or not --save was given."""
+
+    def prod(self, *extra, **env):
+        return self.build("--force-production", *extra, **env)
+
+    def cps(self):
+        return [r for r in self.journal("Test v01") if r["ev"] == "checkpoint"]
+
+    def test_a_production_build_saves_at_every_checkpoint_without_save(self):
+        rc, out, err = self.prod("--checkpoint-every", "6")
+        self.assertEqual(rc, 0, out + err)
+        cps = self.cps()
+        self.assertGreater(len(cps), 2)
+        self.assertEqual(cps[0]["placed"], 0, "the imports are saved before the first placement")
+        self.assertTrue(all(c["saved"] and c["save"]["bytes"] > 0 for c in cps), cps)
+        self.assertEqual(self.fake()["saves"], len(cps) + 1, "one save per checkpoint plus the final one")
+        self.assertTrue(report(out)["saved"])
+        self.assertEqual(report(out)["last_verified_save"]["path"], str(self.project / "Sandbox.prproj"))
+
+    def test_a_disposable_build_needs_its_marker_and_then_saves_only_on_request(self):
+        rc, out, err = self.build("--disposable", "--checkpoint-every", "10")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("DISPOSABLE", err)
+        (self.project / ".film-editor").mkdir(exist_ok=True)
+        (self.project / ".film-editor" / "DISPOSABLE").write_text("")
+        rc, out, err = self.build("--disposable", "--checkpoint-every", "10")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.fake().get("saves", 0), 0)
+
+    def test_production_refuses_to_run_unbounded_between_saves(self):
+        for bad in ("0", "500"):
+            rc, out, err = self.prod("--checkpoint-every", bad)
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn("at least every 200", err)
+        self.assertEqual(self.requests(), [])
+
+    def test_a_save_that_did_not_reach_the_disk_stops_the_build(self):
+        stale = self.project / "Sandbox.prproj"
+        stale.write_text("old")
+        os.utime(stale, (time.time() - 3600, time.time() - 3600))
+        rc, out, err = self.prod("--checkpoint-every", "10", FAKE_SAVE_NOOP="1")
+        self.assertIn(rc, (2, 6), out + err)
+        self.assertIn("not written by the save", err)
+        self.assertFalse([r for r in self.mutations() if r["name"] == "overwrite_clip"],
+                         "the first save is verified before anything is placed")
+
+    def test_an_empty_project_file_after_a_save_stops_the_build(self):
+        rc, out, err = self.prod("--checkpoint-every", "10", FAKE_SAVE_EMPTY="1")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("is empty", err)
+
+    def test_a_journal_that_disagrees_with_the_run_stops_the_build(self):
+        import native_build as nb
+        j = nb.Journal(self.tmp / "j.jsonl")
+        j.intent("k")
+        b = nb.Builder(None, {}, 30.0, [], [], tb.argparse.Namespace(), journal=j)
+        b.check_journal_on_disk()
+        with open(j.path, "a") as f:
+            f.write(json.dumps({"ev": "done", "key": "other"}) + "\n")        # another writer
+        with self.assertRaises(nb.BuildError) as cm:
+            b.check_journal_on_disk()
+        self.assertIn("does not match", str(cm.exception))
+
+
+def report(out):
+    return json.loads(out[out.index("\n{\n") + 1:])
 
 
 if __name__ == "__main__":

@@ -67,6 +67,7 @@ DEFAULT_TRACK_NAMES = {"background": "BACKGROUND", "picture": "PICTURE", "panel"
                        "gfx": "GFX", "spine": "SPINE", "secondary": "SECONDARY", "ambience": "AMBIENCE"}
 # Connector clip boundaries are reported to four decimal places.
 READBACK_SECONDS = 0.000101
+LEAN_FIELDS = ("clipId", "projectItemId", "trackType", "trackIndex", "start", "end", "sourceIn", "sourceOut")
 # Existing plan producers may serialize both source marks to milliseconds.
 PLAN_MARK_ROUNDING = 0.000500001
 NTSC_RATES = {23.976: 24000, 23.98: 24000, 29.97: 30000, 47.952: 48000,
@@ -652,12 +653,44 @@ class Journal:
         return next((r for r in reversed(self.records) if r.get("ev") == ev), None)
 
 
+class CallStats:
+    """What a build costs the connector: calls, clip records and bytes returned, time spent waiting."""
+
+    def __init__(self):
+        self.calls, self.rows, self.bytes, self.secs = {}, 0, 0, 0.0
+        self.by_bytes = {}
+
+    def record(self, tool, result, secs):
+        self.calls[tool] = self.calls.get(tool, 0) + 1
+        self.secs += secs
+        try:
+            size = len(json.dumps(result, default=str))
+            self.bytes += size
+            self.by_bytes[tool] = self.by_bytes.get(tool, 0) + size
+        except (TypeError, ValueError):
+            pass
+        if isinstance(result, dict):
+            for key in ("clips", "placed", "items"):
+                if isinstance(result.get(key), list):
+                    self.rows += len(result[key])
+
+    def as_dict(self):
+        return dict(calls=sum(self.calls.values()), by_tool=dict(sorted(self.calls.items())),
+                    clip_records_returned=self.rows, response_bytes=self.bytes,
+                    bytes_by_tool=dict(sorted(self.by_bytes.items(), key=lambda kv: -kv[1])[:5]), connector_seconds=round(self.secs, 3))
+
+
 # every connector tool the builder calls that changes Premiere (reads are never counted or gated)
 MUTATING = {"create_bin", "import_media", "create_sequence", "move_project_item", "set_active_sequence", "add_tracks",
             "rename_track", "overwrite_clip", "unlink_clip", "remove_clip", "set_clip_transform",
             "set_keyframe_interpolation", "apply_effect", "set_effect_property", "set_clip_volume", "fade_clip_volume",
             "add_markers", "set_track_locked", "remove_empty_tracks", "save_project", "clone_sequence",
             "create_checkpoint"}
+# calls that move, add or remove timeline clips (the others change effects, levels, markers or the project file)
+GEOMETRY = {"overwrite_clip", "unlink_clip", "remove_clip", "remove_empty_tracks", "clone_sequence",
+            "set_active_sequence", "create_sequence"}
+ID_TARGETED = {"unlink_clip", "remove_clip", "set_clip_transform", "set_keyframe_interpolation", "apply_effect",
+               "set_effect_property", "set_clip_volume", "fade_clip_volume"}
 PROJECT_MUTATIONS = {"create_bin", "import_media", "create_sequence", "move_project_item", "set_active_sequence",
                      "clone_sequence"}
 UNVERIFIED = ("the step was started, never confirmed, and its effect cannot be read back from Premiere "
@@ -678,6 +711,7 @@ class Builder:
         self.lease = lease                       # callable: raises BuildError(.., 7) when the lease is not held
         self.every = max(1, int(getattr(args, "lease_every", 10) or 10))
         self.since = 0                           # mutations since the last lease check
+        self.lean_scope = False                  # inside a lean placement: its own overwrite/unlink/remove keep the model
         self.halted = None                       # once set, nothing more is sent to Premiere
         self.resume = bool(getattr(args, "resume", False))
         self.redo = bool(getattr(args, "redo_unverified", False))
@@ -694,6 +728,16 @@ class Builder:
         self.ckpt_every = max(0, int(getattr(args, "checkpoint_every", 0) or 0))
         self.ckpt_mark = 0                       # ops at the last checkpoint
         self.last_level = None
+        self.stats = CallStats()
+        self.light_active = None                 # None until the first routine check tells whether get_project_info names the active sequence
+        self.production = bool(getattr(args, "production", False))   # a real build: verified saves are mandatory
+        self.last_save = None                    # the last verified save: {ops, placed, path, bytes, t}
+        self.active_age = 0
+        self.active_ops = -1
+        self.active_every = max(1, int(getattr(args, "active_every", 5) or 5))
+        self.lean = bool(getattr(args, "lean_reads", True))   # verify placements from single-clip reads between syncs
+        self.model = None                        # {clipId: record}: the timeline as of the last full read, kept current by lean placements
+        self.sync_ops = 0                        # ops at the last full read of the timeline
 
     def build_signature(self, vmap, amap):
         opts = [getattr(self.a, name, None) for name in ("bin", "limiter_ceiling", "remove_empty_tracks")]
@@ -711,13 +755,26 @@ class Builder:
             raise self.halted
         if tool in MUTATING:
             if tool not in PROJECT_MUTATIONS:
-                self.verify_active()
+                # position-targeted calls always re-check the active sequence; clip-ID-targeted ones at most
+                # every --active-every mutations (the ID names the clip, and each position-targeted call between them
+                # re-checks)
+                if self.active_ops == self.ops:
+                    pass                     # verified moments ago and nothing was sent since
+                elif tool not in ID_TARGETED or self.active_age >= self.active_every:
+                    self.verify_active()
+                else:
+                    self.active_age += 1
             self.tick()
             self._clips = None
+            if tool in GEOMETRY and not self.lean_scope:
+                self.model = None                # a change the local model cannot account for: the next read resyncs
         elif self.since >= self.every:
             self.verify_lease()
+        started = time.monotonic()
         try:
-            return self.s.call_json(tool, **kw)
+            result = self.s.call_json(tool, **kw)
+            self.stats.record(tool, result, time.monotonic() - started)
+            return result
         except prc.ClientError as e:
             if e.code in (4, 5):                 # Premiere or the server is not answering: send nothing more
                 self.halted = e
@@ -770,24 +827,71 @@ class Builder:
     def checkpoint(self, placed, why):
         """Read the timeline back, compare every placed item with the journal, and record a durable checkpoint
         (clip IDs and a timeline fingerprint). The project is saved only when the run was authorized to save."""
-        self.verify_active()
+        self.verify_active(strong=True)
         self._clips = None
-        clips = self.actual()
+        if self.model is not None:
+            self.resync_check("checkpoint")
+            clips = self._clips
+        else:
+            clips = self.actual()
         problems = self.placed_problems(placed, clips)
         if problems:
             self.j.append(ev="checkpoint", why=why, ops=self.ops, placed=len(placed), verified=False, saved=False,
                           problems=problems[:20])
             raise BuildError("checkpoint readback disagrees with the journal: " + "; ".join(problems[:5])
                              + (f" (+{len(problems) - 5} more)" if len(problems) > 5 else ""), 6)
-        saved = False
-        if self.a.save:
-            self.verify_lease()
-            self.verify_active()
-            self.call("save_project")
-            saved = True
-        self.j.append(ev="checkpoint", why=why, ops=self.ops, placed=len(placed), verified=True, saved=saved,
-                      fingerprint=timeline_fingerprint(clips), clipIds=sorted(str(cid) for _, cid, _ in placed))
+        saved = None
+        if self.a.save or self.production:
+            saved = self.durable_save(placed)
+        self.j.append(ev="checkpoint", why=why, ops=self.ops, placed=len(placed), verified=True, saved=bool(saved),
+                      save=saved, fingerprint=timeline_fingerprint(clips),
+                      clipIds=sorted(str(cid) for _, cid, _ in placed))
+        self.check_journal_on_disk()
         self.ckpt_mark = self.ops
+
+    def durable_save(self, placed):
+        """Save the project and verify it: the open project is still the expected one (name, path inside the
+        project root, nothing else open), the lease is still held, and the project file on disk is non-empty and
+        was written by this save. Anything else stops the build: a checkpoint that cannot be shown saved is not one."""
+        a = self.a
+        info = check_open_project(self.call, a.expect_project, a.project)
+        path = Path(info.get("path") or "")
+        started = time.time()
+        self.verify_lease()
+        self.verify_active()
+        self.call("save_project")
+        after = check_open_project(self.call, a.expect_project, a.project)
+        try:
+            st = path.stat()
+        except OSError as e:
+            st = None
+            why = f"the project file {str(path)!r} cannot be read after the save ({e.__class__.__name__})"
+        else:
+            why = None
+            if after.get("path") != info.get("path"):
+                why = "the open project changed during the save"
+            elif st.st_size <= 0:
+                why = f"the project file {str(path)!r} is empty after the save"
+            elif st.st_mtime < started - 2:
+                why = f"the project file {str(path)!r} was not written by the save (modified {time.time() - st.st_mtime:.0f}s ago)"
+        if why:
+            self.j.append(ev="checkpoint", why="save", ops=self.ops, placed=len(placed), verified=True, saved=False,
+                          problem=why)
+            raise BuildError(f"checkpoint save could not be verified: {why}. Nothing further was sent; inspect the "
+                             "project in Premiere before continuing", 2)
+        self.last_save = dict(ops=self.ops, placed=len(placed), path=str(path), bytes=st.st_size,
+                              t=time.strftime("%Y-%m-%dT%H:%M:%S"))
+        return self.last_save
+
+    def check_journal_on_disk(self):
+        """The journal on disk must say exactly what this run believes: same record count, same last record."""
+        if not self.j.path:
+            return
+        disk = Journal(self.j.path)
+        if len(disk.records) != len(self.j.records) or disk.records[-1:] != self.j.records[-1:]:
+            raise BuildError(f"the build journal {self.j.path} does not match this run ({len(disk.records)} records "
+                             f"on disk, {len(self.j.records)} in memory): another process wrote to it or the disk "
+                             "refused a write. Nothing further was sent", 2)
 
     def boundary(self, placed):
         """Between items (never inside a step): host check, periodic verified checkpoint, bounded run length."""
@@ -822,7 +926,74 @@ class Builder:
             if self.seqid is not None and snapshot.get("sequence") != self.seqname:
                 raise BuildError(f"timeline readback is for {snapshot.get('sequence')!r}, expected {self.seqname!r}", 2)
             self._clips = snapshot["clips"]
+            self.sync(self._clips)
         return self._clips
+
+    def sync(self, clips):
+        """A full read is authoritative: it becomes the model."""
+        self.model = {c["clipId"]: c for c in clips}
+        self.sync_ops = self.ops
+
+    def drift(self, live):
+        """Differences between a full read and the model the lean placements maintained (anything the builder did
+        not do itself: a clamped overwrite, a hand edit, a vanished clip)."""
+        if self.model is None:
+            return []
+        now = {c["clipId"]: c for c in live}
+        out = [f"clip {cid} is missing" for cid in self.model if cid not in now]
+        out += [f"unexpected clip {cid} ({c.get('name')} {c.get('trackType')} {c.get('trackIndex')})"
+                for cid, c in now.items() if cid not in self.model]
+        for cid, c in self.model.items():
+            if cid in now:
+                out += [f"clip {cid} ({c.get('name')}): {d}" for d in clip_differences(c, now[cid])]
+        return out
+
+    def resync_check(self, why):
+        """The bounded authoritative read: compare the whole timeline with the model, refuse on any drift."""
+        before = self.model
+        self._clips = None
+        live = self.actual() if before is None else self.call("get_timeline_clips", trackType="all")["clips"]
+        if before is not None:
+            self.model, found = before, self.drift(live)
+            if found:
+                self.j.append(ev="drift", why=why, problems=found[:20])
+                raise BuildError("the timeline no longer matches what this build placed: " + "; ".join(found[:5])
+                                 + (f" (+{len(found) - 5} more)" if len(found) > 5 else "")
+                                 + ". Inspect the timeline before continuing", 2 if self.resume else 6)
+            self._clips = live
+            self.sync(live)
+
+    def view(self, fresh_item):
+        """The clips a placement decides on: the model between bounded full reads (lean), else a full read."""
+        if not (self.lean and fresh_item):
+            return self.actual()
+        bound = self.ckpt_every or 50
+        if self.model is None:
+            return self.actual()
+        if self.ops - self.sync_ops >= bound:
+            self.resync_check("bounded verification")
+        return list(self.model.values())
+
+    def lean_arrivals(self, result, clips):
+        """After an overwrite: the model plus the clips the connector says it created, each read once by ID. Falls
+        back to a full read (and turns lean reads off) when the connector's clip record lacks a compared field."""
+        known = {c["clipId"] for c in clips}
+        fresh = []
+        for rep in result.get("placed", []):
+            cid = rep.get("clipId")
+            if cid is None or cid in known:
+                continue
+            info = self.call("get_clip_info", clipId=cid)
+            needed = (set(clips[0]) if clips else set()) | set(LEAN_FIELDS) | {"name"}
+            missing = sorted(k for k in needed if k not in info or (k in LEAN_FIELDS and info[k] is None))
+            if missing:
+                self.lean = False
+                self.j.append(ev="lean-off", reason="get_clip_info lacks " + ",".join(missing))
+                return self.actual()
+            fresh.append({k: v for k, v in info.items() if k not in ("linked", "effects")})
+        for c in fresh:
+            self.model[c["clipId"]] = c
+        return list(self.model.values())
 
     def seq_info(self):
         return self.named_sequence(self.call("get_sequences"), self.seqname)
@@ -1193,11 +1364,19 @@ class Builder:
         return receipt
 
     def place(self, key, kind, item, track):
-        self.verify_active()
         node_id = self.node(item["src"], item.get("path"), item.get("bin"))
         want = expected_clip(item, kind, track, self.fps, node_id)
         st = self.j.state.get(key, {})
-        clips = self.actual()
+        lean_item = self.lean and not st.get("intent") and not st.get("done")
+        clips = self.view(lean_item)
+        lean_item = lean_item and self.model is not None and self.lean
+        self.lean_scope = lean_item
+        try:
+            return self.place_checked(key, kind, item, track, node_id, want, st, clips, lean_item)
+        finally:
+            self.lean_scope = False
+
+    def place_checked(self, key, kind, item, track, node_id, want, st, clips, lean_item):
         intent, done = st.get("intent"), st.get("done")
         if intent and (intent.get("hash") != spec_hash(item) or intent.get("want", want) != want
                        or intent.get("sequenceId", self.seqid) != self.seqid
@@ -1230,7 +1409,6 @@ class Builder:
             if receipt is None:
                 # Check that every occupied opposite track is protected before native overwrite.
                 for idx in unlock:
-                    self.verify_active()
                     self.call("set_track_locked", trackType=other, trackIndex=idx, locked=True)
                 for idx in intent["protect"]:
                     if self.call("get_track_info", trackType=other, trackIndex=idx).get("locked") is not True:
@@ -1240,7 +1418,7 @@ class Builder:
                 result = self.call("overwrite_clip", nodeId=node_id, trackType=kind, trackIndex=track,
                                    sourceIn=want["sourceIn"], sourceOut=want["sourceOut"], time=want["start"])
                 self.j.done(f"{key}:dispatch", reported=[c["clipId"] for c in result["placed"]])
-                clips = self.actual()
+                clips = self.lean_arrivals(result, clips) if lean_item else self.actual()
                 receipt = self.placement_receipt(key, want, intent, clips)
                 if receipt is None:
                     raise self.placement_error(want, "overwrite returned without a new clip")
@@ -1268,19 +1446,23 @@ class Builder:
                                                     for c in companions):
                     raise self.placement_error(want, "a companion is now linked to an unrelated clip")
                 if links:
-                    self.verify_active()
                     self.call("unlink_clip", clipId=cid)
                 for c in companions:
-                    self.verify_active()
                     self.call("remove_clip", clipId=c["clipId"], includeLinked=False)
-                clips = self.actual()
-                self.verify_placement(want, next((c for c in clips if c["clipId"] == cid), None))
+                if lean_item and self.lean and self.model is not None:
+                    info = self.call("get_clip_info", clipId=cid)       # the one clip, read again after the cleanup
+                    self.verify_placement(want, info)
+                    for c in companions:
+                        self.model.pop(c["clipId"], None)
+                    clips = list(self.model.values())
+                else:
+                    clips = self.actual()
+                    self.verify_placement(want, next((c for c in clips if c["clipId"] == cid), None))
                 if timeline_fingerprint([c for c in clips if c["clipId"] != cid]) != intent["before"]:
                     raise self.placement_error(want, "linked cleanup did not preserve the earlier timeline")
         finally:
             if not self.halted:
                 for idx in unlock:
-                    self.verify_active()
                     self.call("set_track_locked", trackType=other, trackIndex=idx, locked=False)
         result = dict(clipId=cid, halves_removed=len(receipt["companions"]))
         self.j.done(key, **result)
@@ -1359,13 +1541,30 @@ class Builder:
             raise BuildError(f"sequence {self.seqname!r} is {cur['fps']} fps, plan is {self.fps:.8f} fps", 2)
         self.call("set_active_sequence", sequence=cur["id"])
         self.seqid = cur["id"]
-        self.verify_active()
+        self.verify_active(strong=True)
         self._clips = None
         return cur
 
-    def verify_active(self):
+    def verify_active(self, strong=False):
+        """The active sequence is the one this build owns. The routine check reads the project record (a few bytes:
+        the open project's name and its active sequence's name, unique because duplicates are refused); the strong
+        check reads the sequence itself and compares its ID. Activation and every checkpoint are strong."""
         if self.seqid is None:
             return
+        self.active_age = 0
+        self.active_ops = self.ops
+        if not strong and self.light_active is not False:
+            info = self.call("get_project_info") or {}
+            live = info.get("activeSequence")
+            live = live.get("name") if isinstance(live, dict) else live
+            if isinstance(live, str):
+                self.light_active = True
+                if live != self.seqname or (self.a.expect_project and info.get("name") != self.a.expect_project):
+                    self.halted = BuildError(f"active sequence or project changed: now {info.get('name')!r} / "
+                                             f"{live!r}, expected {self.a.expect_project!r} / {self.seqname!r}: stop", 2)
+                    raise self.halted
+                return
+            self.light_active = False                # the connector does not report it there: use the sequence call
         active = self.call("get_active_sequence") or {}
         if active.get("name") != self.seqname or str(active.get("id")) != str(self.seqid):
             self.halted = BuildError(f"active sequence changed from {self.seqname!r} ({self.seqid}) "
@@ -1409,7 +1608,11 @@ class Builder:
         a = self.a
         self.verify_active()
         self._clips = None
-        clips = self.actual()
+        if self.model is not None:
+            self.resync_check("final readback")
+            clips = self._clips
+        else:
+            clips = self.actual()
         problems = readback(placed, clips, len(self.vids), len(self.auds), self.fps, self.placement_evidence)
         if a.remove_empty_tracks and not problems:
             for kind in ("video", "audio"):
@@ -1429,15 +1632,15 @@ class Builder:
                               clipId=cid, evidence=evidence))
         self.j.append(ev="state", name=self.seqname, items=items, readback_problems=len(problems),
                       markers=normalise_markers(self.plan.get("markers") or []))
-        if a.save and not problems:
-            self.verify_lease()
-            self.verify_active()
-            self.call("save_project")
+        saved_final = None
+        if (a.save or self.production) and not problems:
+            saved_final = self.durable_save([cid for _, cid, _ in placed])
         return dict(sequence=self.seqname, plan=str(a.plan), packages=[str(p) for p in a.pkg],
                     built_at=time.strftime("%Y-%m-%dT%H:%M:%S"), video_items=len(self.vids), audio_items=len(self.auds),
                     video_tracks=nv, audio_tracks=na, limiter_ceiling_db=a.limiter_ceiling, readback_problems=problems,
-                    saved=bool(a.save and not problems), resumed=self.resume, reused_imports=self.reused,
-                    journal=str(self.j.path) if self.j.path else None, **report_extra)
+                    saved=bool(saved_final), last_verified_save=self.last_save, resumed=self.resume, reused_imports=self.reused,
+                    journal=str(self.j.path) if self.j.path else None,
+                    native_cost=dict(self.stats.as_dict(), operations=self.ops, lean_reads=self.lean), **report_extra)
 
     def guarded(self, fn, *args):
         """Journal why a run stopped, and point a stopped run at --resume."""
@@ -1486,6 +1689,8 @@ class Builder:
         self.setup_tracks(vt, at, nv, na)
         if self.resume:
             self.check_resume_checkpoint()
+        elif self.production:
+            self.checkpoint([], "imports and tracks")      # the imports are on disk before the first placement
         placed, removed, limited = [], 0, 0
         for i in sorted(range(len(self.vids)), key=lambda index: (self.vids[index]["t0"], index)):
             v = self.vids[i]
@@ -1806,12 +2011,23 @@ def main(argv=None):
     ap.add_argument("--checkpoint-every", type=int, default=50, metavar="N",
                     help="every N native mutations, read the timeline back, verify every placed item against the "
                          "journal and record a checkpoint (saved too when --save is given). 0 = off (default 50)")
+    ap.add_argument("--active-every", type=int, default=5, metavar="N",
+                    help="re-check the active sequence before clip-ID-targeted mutations at most every N of them "
+                         "(position-targeted mutations always re-check; default 5)")
+    ap.add_argument("--full-reads", dest="lean_reads", action="store_false",
+                    help="verify every placement against a full timeline read (the slower original behavior; every "
+                         "placement re-reads the whole timeline). Default: lean reads between bounded full reads")
     ap.add_argument("--memory-stop-gb", type=float, metavar="GB",
                     help="pause when the Premiere process's resident size reaches GB (default 55%% of physical memory)")
     ap.add_argument("--swap-stop-gb", type=float, default=4.0, metavar="GB",
                     help="pause when swap use reaches GB, or grows by half that during the run (default 4)")
     ap.add_argument("--growth-mb-per-op", type=float, metavar="MB",
                     help="pause when Premiere's resident size grows this many MB per native mutation over a window")
+    ap.add_argument("--disposable", action="store_true",
+                    help="this is a disposable test project (needs the marker file .film-editor/DISPOSABLE in the project "
+                         "root): checkpoints save only with --save. Without it a build is a PRODUCTION build: every "
+                         "checkpoint and the final readback save the project and verify the save")
+    ap.add_argument("--force-production", dest="production", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--assume-lease", nargs="?", const=True, default=False, help=argparse.SUPPRESS)   # tests against a fake server only
     storage.add_override(ap)
     a = ap.parse_args(argv)
@@ -1835,6 +2051,13 @@ def main(argv=None):
             return 0
         if not (a.project and a.expect_project):
             raise BuildError("a live build needs --project and --expect-project")
+        if a.disposable and not (Path(a.project) / ".film-editor" / "DISPOSABLE").is_file():
+            raise BuildError("--disposable needs the marker file .film-editor/DISPOSABLE in the project root: a "
+                             "production build never skips its verified saves", 1)
+        a.production = bool(a.production or not (a.assume_lease or a.disposable))
+        if a.production and not 1 <= a.checkpoint_every <= 200:
+            raise BuildError("a production build checkpoints (verified save) at least every 200 native operations: "
+                             f"--checkpoint-every {a.checkpoint_every} is not allowed", 1)
         generation = a.generation if a.generation is not None else read_generation(a.project)
         if a.assume_lease:
             lease = assumed_lease(a.assume_lease)
