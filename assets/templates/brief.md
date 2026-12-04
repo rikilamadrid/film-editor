@@ -10,7 +10,7 @@
 
 ## Must-have moments
 
-- 
+- <!-- Name any story detail that must stay visible (gesture, prop, sign). Note the source time and visible bounds for each version that needs a reframe. -->
 
 ## Avoid
 

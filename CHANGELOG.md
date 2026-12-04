@@ -6,6 +6,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Added
+
+- Creative review binds dated story, framing, pacing, title and sound observations to the reviewed export. Delivery checks those fingerprints, and identical copies can reuse the review. Reframe checks can flag cropped story details, and reviewers can extract short listening clips for the director.
+
 ## 1.16.1 — 2026-12-03
 
 ### Changed

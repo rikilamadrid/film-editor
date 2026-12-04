@@ -1,6 +1,6 @@
 # Creative review: {PROJECT} {DELIVERABLE} v{NN}
 
-- **Export reviewed:** <!-- file, duration -->
+- **Export reviewed:** <!-- file, duration, SHA-256 from the review fingerprint -->
 - **Reviewer:** <!-- independent of the editor; harness and date -->
 - **Brief and treatment read:** yes / no
 
@@ -35,6 +35,8 @@ Shots on screen: N (script found M; read-out lists K clips). Mean / median lengt
 | Timecode | Observation | Evidence | Suggested action | Priority |
 |---|---|---|---|---|
 | | | | | must fix / should try / optional |
+
+Record story, framing, pacing, title lifecycle and sound in the dated export record described in `references/creative-review.md`. Include source and render times for protected details and intended and observed exits for titles.
 
 ## The twelve questions
 

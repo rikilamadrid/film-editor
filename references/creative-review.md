@@ -93,6 +93,18 @@ An independent audio reviewer gets the export, the previous export, the mix plan
 - **Questions for the director** — things only the director can settle by watching and listening.
 - **No score.** Do not rate the film out of ten or produce a single number. Artistic quality is not reducible to one, and a score hides the specific notes that matter.
 
+## Record the reviewed export
+
+Use the fingerprint from `reference_fingerprint.py EXPORT OUT_DIR --review` to bind the date and observations to the reviewed bytes. An identical copy can use the same review. A new export needs its own fingerprint and review observations before delivery.
+
+Keep the prose review above and save an observations JSON file with `author`, `reviewer`, `date` (`YYYY-MM-DD`) and an `observations` list. Give each observation a `topic`, `basis` and `note`. Cover `story`, `framing`, `pacing`, `titles` and `sound`. The evidence basis is `frames`, `measurements`, `timeline`, `director` or `unavailable`. Use `unavailable` with a reason where the evidence is missing. For a finding about a particular moment, give the rendered time in seconds as `time`.
+
+- For a protected story detail, the brief names what must stay visible. `reframe.py check --protected-details DETAILS.json` checks the planned windows against `[x, y, width, height]` source-pixel boxes at stated source times. Inspect the corresponding rendered times separately. Frame observations can include `detail_box` and `visible_window` in the same pixel coordinates.
+- For an obstructed title, use `title_box` and the `occluders` list of visible boxes in export pixels. For a dangling graphic, record `intended_end` and `observed_end` in export seconds. These fields describe observed visuals supplied by the reviewer or director.
+- For listening approval, choose a few ranges and run `delivery.py listen EXPORT --start 12 --end 18 --out moment.wav`. Each extract is at most 20 seconds, with no loudness processing. Record the director's heard feedback and keep the original observation times.
+
+Run `delivery.py review EXPORT FINGERPRINT.json OBSERVATIONS.json --out REVIEW.json` for each distinct platform export. Add the relative paths of the resulting files to `creative_review.records` in the delivery package. Existing packages can keep their prose review and add records for their current exports.
+
 ## After the review
 
 The editor reads the review with the director. The director decides which notes to take. Accepted notes go into `editing/review-notes.md` and are applied on a new sequence version; rejected ones are recorded with the reason, so the next review does not raise them again. Notes about the tools or this procedure go to `~/.splice87/HANDOFF.md`.

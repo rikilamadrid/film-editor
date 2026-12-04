@@ -28,6 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from analyze_footage import probe, run, parse_metadata_print, pass_metrics, pass_audio  # noqa: E402
+from delivery import sha  # noqa: E402
 from music_analysis import short_term_loudness  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -443,6 +444,7 @@ def main():
     if not ref.is_file():  # local files only: never let ffmpeg open a URL
         sys.exit(f"not a local file: {ref}. Download the reference yourself where its terms allow, then pass the file.")
     ref = ref.resolve()   # an absolute path cannot be mistaken by ffmpeg for a protocol or an option
+    digest = sha(ref) if a.review else None
     label = re.sub(r"[^A-Za-z0-9._ -]+", "_", a.label or ref.stem).strip(". ") or "reference"
     out.mkdir(parents=True, exist_ok=True)
     out = out.resolve()
@@ -600,6 +602,11 @@ def main():
     if a.blueprint:
         own = json.loads(Path(a.music_json).read_text()) if a.music_json else None
         fp["blueprint"] = blueprint(fp, a.blueprint, own)
+
+    if digest is not None:
+        if sha(ref) != digest:
+            sys.exit("export changed during review measurements; use a stable export and measure again")
+        fp["source"]["sha256"] = digest
 
     (out / f"{label}.fingerprint.json").write_text(json.dumps(fp, indent=1))
     report(fp, out / f"{label}.fingerprint.md", a.review)

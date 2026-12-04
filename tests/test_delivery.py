@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import wave
 from pathlib import Path
 
 SKILL = Path(__file__).resolve().parents[1]
@@ -56,6 +57,79 @@ class PackageCheck(Base):
         self.assertTrue(r["ok"], text)
         self.assertTrue(any("independent creative review" in v for v in r["verified"]))
         self.assertTrue(any("safe areas kept" in v for v in r["verified"]))
+
+    def test_same_bytes_reuse_review_but_replaced_export_needs_its_own(self):
+        pkg = self.pkg()
+        export = self.root / pkg["exports"][0]["file"]
+        copied = export.with_name("Copy.mp4")
+        shutil.copyfile(export, copied)
+        pkg["exports"][0]["file"] = str(copied.relative_to(self.root))
+        self.write(pkg)
+        self.assertTrue(self.problems()[1]["ok"])
+
+        ff("-i", export, "-map", "0", "-c", "copy", "-metadata", "comment=replacement", copied)
+        text, result = self.problems()
+        self.assertFalse(result["ok"])
+        self.assertIn("no current review for exports/Copy.mp4", text)
+
+    def test_fingerprint_binds_and_records_observed_visual_problems(self):
+        pkg = self.pkg()
+        export = self.root / pkg["exports"][0]["file"]
+        report = self.tmp / "review.json"
+        notes = json.loads((self.root / pkg["creative_review"]["records"][0]).read_text())
+        notes["observations"].extend([
+            {"topic": "framing", "basis": "frames", "note": "The prop sits on the crop edge.", "time": 0.1,
+             "detail_box": [100, 50, 40, 20], "visible_window": [0, 0, 120, 100]},
+            {"topic": "titles", "basis": "frames", "note": "A graphic covers the title.", "time": 0.2,
+             "title_box": [100, 50, 40, 20], "occluders": [[120, 55, 10, 10]]},
+            {"topic": "titles", "basis": "frames", "note": "The title is still visible after the exit.",
+             "time": 0.6, "intended_end": 0.5, "observed_end": 0.8},
+        ])
+        observations = self.tmp / "notes.json"
+        observations.write_text(json.dumps(notes))
+        call = subprocess.run([sys.executable, str(SKILL / "scripts/reference_fingerprint.py"), str(export),
+                               str(self.tmp), "--review", "--label", "synthetic"], capture_output=True, text=True)
+        self.assertEqual(call.returncode, 0, call.stdout + call.stderr)
+        fingerprint = self.tmp / "synthetic.fingerprint.json"
+        findings = D.write_review(export, fingerprint, observations, report)
+        self.assertEqual(findings, ["0.1s: story detail is cropped", "0.2s: title is obstructed",
+                                    "0.6s: graphic remains visible past its intended exit"])
+        self.assertEqual(json.loads(report.read_text())["export_sha256"], D.sha(export))
+        export.write_bytes(export.read_bytes() + b"changed")
+        with self.assertRaisesRegex(D.DeliveryError, "fingerprint does not match"):
+            D.write_review(export, fingerprint, observations, self.tmp / "stale.json")
+
+    def test_listening_excerpt_extracts_only_the_requested_range(self):
+        export = self.root / self.pkg()["master"]
+        output = self.tmp / "excerpt.wav"
+        D.listening_excerpt(export, 0.1, 0.3, output)
+        with wave.open(str(output)) as audio:
+            self.assertAlmostEqual(audio.getnframes() / audio.getframerate(), 0.2, places=2)
+        original = output.read_bytes()
+        with self.assertRaises(FileExistsError):
+            D.listening_excerpt(export, 0.2, 0.4, output)
+        self.assertEqual(output.read_bytes(), original)
+        with self.assertRaisesRegex(D.DeliveryError, "inside the export"):
+            D.listening_excerpt(export, 0.9, 1.5, output)
+
+    def test_listening_excerpt_uses_the_default_stream_and_checks_its_coverage(self):
+        export = self.tmp / "short-default-audio.mp4"
+        ff("-f", "lavfi", "-i", "color=size=64x64:duration=1", "-f", "lavfi", "-i", "sine=duration=1",
+           "-f", "lavfi", "-i", "sine=duration=0.25", "-map", "0:v", "-map", "1:a", "-map", "2:a",
+           "-disposition:a:0", "0", "-disposition:a:1", "default", export)
+        with self.assertRaisesRegex(D.DeliveryError, "does not cover"):
+            D.listening_excerpt(export, 0.1, 0.9, self.tmp / "partial.wav")
+        self.assertFalse((self.tmp / "partial.wav").exists())
+
+    def test_review_findings_must_match_the_observations(self):
+        entry = self.root / self.pkg()["creative_review"]["records"][0]
+        record = json.loads(entry.read_text())
+        record["observations"].append({"topic": "titles", "basis": "frames", "note": "An overlay hides the title.",
+                                       "time": 0.2, "title_box": [20, 20, 60, 10], "occluders": [[25, 20, 10, 10]]})
+        entry.write_text(json.dumps(record))
+        text, result = self.problems()
+        self.assertFalse(result["ok"])
+        self.assertIn("recorded findings differ", text)
 
     def test_missing_package_and_template(self):
         self.pkg_path.unlink()

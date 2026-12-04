@@ -33,6 +33,8 @@ import json
 import sys
 from pathlib import Path
 
+from delivery import inside, review_box, review_time, DeliveryError
+
 PAD = 0.25            # padding around a subject box, as a share of its size per side
 HEADROOM = 0.35       # extra room above a face box, as a share of its height
 PUNCH = 1.35          # punch-in zoom factor
@@ -331,7 +333,7 @@ def windows_at(segs, t):
     return None, []
 
 
-def check(frames, segs, ids, geo, max_exclusion=4.0):
+def check(frames, segs, ids, geo, max_exclusion=4.0, details=()):
     """Per tracked subject: the longest time out of frame, and whether every exclusion starts at a cut. A subject
     is in frame when its box centre is inside a visible window. Also: no pans (each segment is static)."""
     problems, report = [], {}
@@ -343,16 +345,16 @@ def check(frames, segs, ids, geo, max_exclusion=4.0):
             b = next((x for x in f["boxes"] if x["id"] == sid), None)
             seg, wins = windows_at(segs, f["t"])
             if b is None:
-                inside = True                     # not detected in this frame: cannot be judged out of frame
+                subject_inside = True             # not detected in this frame: cannot be judged out of frame
             else:
                 cx, cy = centre(b["box"])
                 cx, cy = cx * geo.sw, cy * geo.sh
-                inside = any(w[0] <= cx <= w[0] + w[2] and w[1] <= cy <= w[1] + w[3] for w in wins)
-            if not inside and start is None:
+                subject_inside = any(w[0] <= cx <= w[0] + w[2] and w[1] <= cy <= w[1] + w[3] for w in wins)
+            if not subject_inside and start is None:
                 start = f["t"]
                 if seg is not None and not any(abs(f["t"] - c) < 1e-6 or (prev_t is not None and prev_t < c <= f["t"]) for c in cut_times):
                     drift.append(round(f["t"], 3))
-            if inside and start is not None:
+            if subject_inside and start is not None:
                 runs.append((start, f["t"]))
                 start = None
             prev_t = f["t"]
@@ -365,6 +367,17 @@ def check(frames, segs, ids, geo, max_exclusion=4.0):
         if drift:
             problems.append(f"{sid} leaves the frame without a cut at {drift[0]:.2f} s")
     pans = sum(1 for s in segs if s.get("pan"))
+    for detail in details:
+        if (not isinstance(detail, dict) or not review_time(detail.get("time"))
+                or not isinstance(detail.get("name"), str) or not detail["name"].strip()):
+            raise ReframeError("a protected detail needs a name, source time and source-pixel box")
+        t = detail["time"]
+        box = review_box(detail.get("box"))
+        segment, windows = windows_at(segs, t)
+        if segment is None:
+            problems.append(f"{detail['name']} at source {t:g} s has no visible plan window")
+        elif not any(inside(box, window) for window in windows):
+            problems.append(f"{detail['name']} is cropped at source {t:g} s")
     return {"ok": not problems, "problems": problems, "subjects": report, "pans": pans}
 
 
@@ -419,6 +432,7 @@ def main(argv=None):
     p.add_argument("--write", help="write the plan JSON here")
     c = sub.choices["check"]
     c.add_argument("--plan", required=True)
+    c.add_argument("--protected-details", help="JSON list of {name, time, box} in source seconds and pixels")
     a = ap.parse_args(argv)
     try:
         tw, th = (float(x) for x in a.target.lower().split("x"))
@@ -452,10 +466,13 @@ def main(argv=None):
         lo, hi = min(v["sourceIn"] for v in items), max(v["sourceOut"] for v in items)
         frames = assign_ids(load_detections(a.detections, a.clip, lo, hi))
         ids = tracked(frames, a.min_presence)
-        res = check(frames, segments_from_plan(plan, geo, src), ids, geo, a.max_exclusion)
+        details = json.loads(Path(a.protected_details).read_text()) if a.protected_details else []
+        if not isinstance(details, list):
+            raise ReframeError("protected details must be a JSON list")
+        res = check(frames, segments_from_plan(plan, geo, src), ids, geo, a.max_exclusion, details)
         print(json.dumps(res, indent=1) if a.json else "\n".join(res["problems"] + ["reframe     : " + ("OK" if res["ok"] else "BREAKS A RULE")]))
         return 0 if res["ok"] else 2
-    except (ReframeError, OSError, ValueError, KeyError) as e:
+    except (ReframeError, DeliveryError, OSError, ValueError, KeyError) as e:
         print(f"reframe: {e}", file=sys.stderr)
         return 1
 

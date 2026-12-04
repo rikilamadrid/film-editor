@@ -118,6 +118,7 @@ def main_testcase(module_name, main, name="ScriptMain"):
 
 def make_delivery_package(root, platforms=("youtube", "instagram")):
     """A complete, valid delivery package in <root>/exports (tiny synthetic media made with ffmpeg)."""
+    import hashlib
     import json
     import subprocess
     from pathlib import Path
@@ -137,7 +138,8 @@ def make_delivery_package(root, platforms=("youtube", "instagram")):
            "metadata": {"title": "exports/publication/title.txt", "description": "exports/publication/description.md",
                         "credits": "exports/publication/credits.md"},
            "premiere_project": next((p.name for p in root.glob("*.prproj")), "Film.prproj"),
-           "creative_review": {"file": "editing/review-notes.md", "reviewer": "independent reviewer", "author": "editor"}}
+           "creative_review": {"file": "editing/review-notes.md", "reviewer": "independent reviewer", "author": "editor",
+                               "records": []}}
     if not (root / pkg["premiere_project"]).exists():
         (root / pkg["premiere_project"]).write_bytes(b"synthetic project")
     for plat, size, key, opts in (("youtube", "1280x720", "youtube_thumbnail", ["A", "B", "C"]),
@@ -160,5 +162,14 @@ def make_delivery_package(root, platforms=("youtube", "instagram")):
     (pub / "description.md").write_text("A synthetic film.\n")
     (pub / "credits.md").write_text("## Music\nSynthetic tone, made for the test.\n\n## Rights\nNo third-party music.\n")
     (root / "editing" / "review-notes.md").write_text("Recommended: A. Verdict: ready.\n")
+    for digest in sorted({hashlib.sha256((root / e["file"]).read_bytes()).hexdigest() for e in pkg["exports"]}):
+        path = f"editing/review-{digest[:12]}.json"
+        (root / path).write_text(json.dumps({
+            "schema": 1, "kind": "film-editor/creative-review", "export_sha256": digest,
+            "author": "editor", "reviewer": "independent reviewer", "date": "2026-01-01", "findings": [],
+            "observations": [{"topic": topic, "basis": "measurements", "note": "Synthetic review"}
+                             for topic in ("story", "framing", "pacing", "titles", "sound")],
+        }))
+        pkg["creative_review"]["records"].append(path)
     (ex / "delivery.json").write_text(json.dumps(pkg, indent=1))
     return ex / "delivery.json"

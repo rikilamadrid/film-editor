@@ -110,7 +110,7 @@ run `scripts/delivery.py check --project <root>`; `lifecycle.py set approved` re
 | Title, description and caption | non-empty files |
 | Music credits and rights assessment | a credits file with Music and Rights sections |
 | Editable Premiere project | the `.prproj` |
-| Independent creative review | a review record, its reviewer named and not the author |
+| Independent creative review | a dated record matching the SHA-256 of every platform export, with an independent reviewer and observations on story, framing, pacing, titles and sound |
 
 An asset that does not apply is recorded as `{"not_applicable": "why"}`, never left out. Every asset carries its
 safe-area sidecar from `compose`; a hand-made asset needs one written by hand.

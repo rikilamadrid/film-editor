@@ -151,6 +151,15 @@ class Treatments(Base):
         res = R.check(frames, [{"t0": 0, "t1": 12.1, "treatment": "hold", "subjects": ids, "window": [0, 0, 607.5, 1080]}], ids, geo, 60)
         self.assertTrue(any("without a cut" in p for p in res["problems"]), res)
 
+    def test_check_keeps_the_whole_marked_story_detail(self):
+        frames, ids, geo, _, _ = self.plan([fixed(0.35)])
+        segs = [{"t0": 0, "t1": 12.1, "treatment": "hold", "window": [500, 0, 607.5, 1080]}]
+        detail = {"name": "Prop", "time": 6, "box": [1085, 0, 30, 20]}
+        result = R.check(frames, segs, ids, geo, details=[detail])
+        self.assertIn("Prop is cropped at source 6 s", result["problems"])
+        detail["box"][0] = 1065
+        self.assertTrue(R.check(frames, segs, ids, geo, details=[detail])["ok"])
+
     def test_cli_plan_and_check(self):
         d = dets(self.tmp / "d.jsonl", [fixed(0.02), fixed(0.47), fixed(0.92)])
         beats = self.tmp / "beats.json"

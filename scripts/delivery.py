@@ -8,6 +8,8 @@ complete and verified. Standard library plus ffmpeg/ffprobe; titles render with 
   delivery.py sheet OPTION.jpg OPTION.jpg [OPTION.jpg] --out SHEET.jpg      options side by side, full and small
   delivery.py check --project ROOT [--json]             the package in <root>/exports/delivery.json, verified
   delivery.py template --project ROOT                   print a delivery.json to fill in
+  delivery.py review EXPORT FINGERPRINT OBSERVATIONS --out REVIEW.json
+  delivery.py listen EXPORT --start SECONDS --end SECONDS --out EXCERPT.wav
 
 Package (exports/delivery.json, paths relative to the project root):
   {"schema": 1, "kind": "film-editor/delivery-package", "production": "My Film",
@@ -21,7 +23,8 @@ Package (exports/delivery.json, paths relative to the project root):
    "metadata": {"title": "exports/publication/title.txt", "description": "exports/publication/description.md",
                 "credits": "exports/publication/credits.md"},
    "premiere_project": "My Film.prproj",
-   "creative_review": {"file": "editing/review-notes.md", "reviewer": "...", "author": "..."}}
+   "creative_review": {"file": "editing/review-notes.md", "reviewer": "...", "author": "...",
+                       "records": ["editing/creative-review-v01.json"]}}
 
 `check` verifies presence, integrity (ffprobe + a full demux for video), dimensions and aspect (YouTube thumbnail
 >= 1280x720, 16:9, JPG under 2 MB; Instagram cover 1080x1920), the safe-area sidecar of every asset (key text and
@@ -42,10 +45,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import date
 from pathlib import Path
 
 SCHEMA = 1
 KIND = "film-editor/delivery-package"
+REVIEW_KIND = "film-editor/creative-review"
+REVIEW_TOPICS = {"story", "framing", "pacing", "titles", "sound"}
+REVIEW_BASES = {"frames", "measurements", "timeline", "director", "unavailable"}
 YT_MIN = (1280, 720)
 YT_MAX_BYTES = 2 * 1024 * 1024
 REEL = (1080, 1920)
@@ -71,7 +78,8 @@ def run(cmd, **kw):
 
 
 def probe(path):
-    r = run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,width,height:format=duration,format_name",
+    r = run(["ffprobe", "-v", "error", "-show_entries",
+             "stream=index,codec_type,width,height:stream_disposition=default:format=duration,format_name",
              "-of", "json", path])
     if r.returncode != 0:
         raise DeliveryError(f"{path}: ffprobe cannot read it ({r.stderr.strip()[-200:]})")
@@ -350,6 +358,119 @@ def sha(path):
     return h.hexdigest()
 
 
+def review_identity(record):
+    author, reviewer = (record.get(key) for key in ("author", "reviewer"))
+    if not all(isinstance(value, str) and value.strip() for value in (author, reviewer)):
+        raise DeliveryError("name the reviewer and the author")
+    if author.strip().casefold() == reviewer.strip().casefold():
+        raise DeliveryError("the reviewer must not be the author")
+    return author.strip().casefold(), reviewer.strip().casefold()
+
+
+def review_time(value):
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def review_box(box):
+    if (not isinstance(box, list) or len(box) != 4
+            or any(type(v) not in (int, float) or not math.isfinite(v) for v in box)
+            or box[2] <= 0 or box[3] <= 0):
+        raise DeliveryError("review boxes must be [x, y, width, height] in pixels")
+    return box
+
+
+def review_observations(record, duration):
+    if not isinstance(record, dict):
+        raise DeliveryError("review record must be an object")
+    review_identity(record)
+    day = record.get("date")
+    try:
+        if not isinstance(day, str) or date.fromisoformat(day).isoformat() != day:
+            raise ValueError(day)
+    except ValueError:
+        raise DeliveryError("give the review date as YYYY-MM-DD") from None
+
+    rows = record.get("observations")
+    if not isinstance(rows, list):
+        raise DeliveryError("give a list of review observations")
+    seen, findings = set(), []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise DeliveryError("each review observation must be an object")
+        topic, basis, note = (row.get(key) for key in ("topic", "basis", "note"))
+        if (not isinstance(topic, str) or topic not in REVIEW_TOPICS or not isinstance(basis, str)
+                or basis not in REVIEW_BASES or not isinstance(note, str) or not note.strip()):
+            raise DeliveryError("each review observation needs a topic, evidence basis and note")
+        seen.add(topic)
+        t = row.get("time")
+        if t is not None and (not review_time(t) or t >= duration):
+            raise DeliveryError(f"{topic} observation time is outside the export")
+        if any(key in row for key in ("detail_box", "visible_window", "title_box", "occluders", "intended_end", "observed_end")):
+            if t is None or basis not in ("frames", "director"):
+                raise DeliveryError("visual findings need a rendered time and frame or director evidence")
+        if "detail_box" in row or "visible_window" in row:
+            if not inside(review_box(row.get("detail_box")), review_box(row.get("visible_window"))):
+                findings.append(f"{t:g}s: story detail is cropped")
+        if "title_box" in row or "occluders" in row:
+            title = review_box(row.get("title_box"))
+            occluders = row.get("occluders", [])
+            if not isinstance(occluders, list):
+                raise DeliveryError("title occluders must be a list of boxes")
+            if any(overlaps(title, box) for box in map(review_box, occluders)):
+                findings.append(f"{t:g}s: title is obstructed")
+        if "intended_end" in row or "observed_end" in row:
+            intended, observed = (row.get(key) for key in ("intended_end", "observed_end"))
+            if not (review_time(intended) and review_time(observed) and intended <= duration and observed <= duration):
+                raise DeliveryError("graphic end times must be inside the export")
+            if observed > intended:
+                findings.append(f"{t:g}s: graphic remains visible past its intended exit")
+    if missing := REVIEW_TOPICS - seen:
+        raise DeliveryError("missing review observations for " + ", ".join(sorted(missing)))
+    return findings
+
+
+def write_review(export, fingerprint, observations, output):
+    source = json.loads(Path(fingerprint).read_text())["source"]
+    digest, duration = source.get("sha256"), source.get("duration_s")
+    if not digest or digest != sha(export) or not review_time(duration) or duration <= 0:
+        raise DeliveryError("fingerprint does not match the export; run reference_fingerprint.py --review")
+    record = json.loads(Path(observations).read_text())
+    findings = review_observations(record, duration)
+    result = dict(record, kind=REVIEW_KIND, schema=1, export_sha256=digest, findings=findings)
+    with Path(output).open("x") as out:
+        out.write(json.dumps(result, indent=2) + "\n")
+    return findings
+
+
+def listening_excerpt(export, start, end, output):
+    if not (review_time(start) and review_time(end) and 0 < end - start <= 20):
+        raise DeliveryError("give a listening range of up to 20 seconds")
+    export = Path(export).resolve(strict=True)
+    info = probe(export)
+    streams = [stream for stream in info.get("streams", []) if stream["codec_type"] == "audio"]
+    if not streams or end > float(info.get("format", {}).get("duration") or 0):
+        raise DeliveryError("listening range requires an audio stream and must be inside the export")
+    selected = next((stream for stream in streams if stream.get("disposition", {}).get("default")), streams[0])
+    output = Path(output)
+    with tempfile.TemporaryDirectory(dir=output.parent) as temp:
+        candidate = Path(temp) / "excerpt.wav"
+        r = run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-ss", str(start), "-i", export,
+                 "-t", str(end - start), "-map", f"0:{selected['index']}", "-c:a", "pcm_s16le", "-ar", "48000", candidate])
+        if r.returncode or r.stderr.strip() or not candidate.is_file() or candidate.stat().st_size <= 78:
+            raise DeliveryError(f"could not extract listening audio ({r.stderr.strip()[-180:]})")
+        measured = float(probe(candidate).get("format", {}).get("duration") or 0)
+        if abs(measured - (end - start)) > 2 / 48000:
+            raise DeliveryError("decoded audio does not cover the requested listening range")
+        with output.open("xb") as out:
+            try:
+                with candidate.open("rb") as source:
+                    shutil.copyfileobj(source, out)
+                out.flush()
+            except OSError:
+                output.unlink()
+                raise
+
+
 def template(root):
     name = Path(root).name
     return {"schema": SCHEMA, "kind": KIND, "production": name, "platforms": ["youtube", "instagram"],
@@ -365,7 +486,7 @@ def template(root):
             "metadata": {"title": "exports/publication/title.txt", "description": "exports/publication/description.md",
                          "credits": "exports/publication/credits.md"},
             "premiere_project": f"{name}.prproj",
-            "creative_review": {"file": "editing/review-notes.md", "reviewer": "", "author": ""}}
+            "creative_review": {"file": "editing/review-notes.md", "reviewer": "", "author": "", "records": []}}
 
 
 def check(root, package=None):
@@ -424,17 +545,22 @@ def check(root, package=None):
             problems.append(f"{what}: {rel} does not demux cleanly ({r.stderr.strip()[-160:]})")
             return None
         verified.append(f"{what}: {rel}")
-        return p
+        return p, float(info["format"]["duration"])
 
     video(pkg.get("master"), "final master")
     exports = pkg.get("exports") or []
+    current_exports = {}
     for plat in sorted(platforms):
         ex = [e for e in exports if e.get("platform") == plat]
         if not ex:
             problems.append(f"no platform export for {plat}")
         for e in ex:
-            if video(e.get("file"), f"{plat} export") is None:
+            checked = video(e.get("file"), f"{plat} export")
+            if checked is None:
                 continue
+            export, duration = checked
+            digest = sha(export)
+            current_exports.setdefault(digest, []).append((e["file"], duration))
             q = path(e.get("qa"), f"{plat} export technical QA")
             if q:
                 try:
@@ -451,7 +577,7 @@ def check(root, package=None):
                     problems.append(f"{plat} technical QA {e.get('qa')} records no checks")
                 else:
                     recorded = qa.get("sha256")
-                    if recorded and recorded != sha(root / e["file"]):
+                    if recorded and recorded != digest:
                         problems.append(f"{plat} technical QA {e.get('qa')} was measured on a different file "
                                         f"(SHA-256 of {e.get('file')} differs): export again")
                         continue
@@ -526,13 +652,43 @@ def check(root, package=None):
     if pj and pj.suffix != ".prproj":
         problems.append(f"editable Premiere project: {pj.name} is not a .prproj")
     cr = pkg.get("creative_review") or {}
-    if path(cr.get("file"), "independent creative review"):
-        if not (cr.get("reviewer") or "").strip() or not (cr.get("author") or "").strip():
-            problems.append("independent creative review: name the reviewer and the author")
-        elif cr["reviewer"].strip().casefold() == cr["author"].strip().casefold():
-            problems.append("independent creative review: the reviewer must not be the author")
+    if not isinstance(cr, dict):
+        problems.append("independent creative review: give a review entry")
+    elif path(cr.get("file"), "independent creative review"):
+        try:
+            identity = review_identity(cr)
+        except DeliveryError as e:
+            problems.append(f"independent creative review: {e}")
         else:
-            verified.append(f"independent creative review by {cr['reviewer']}")
+            records = cr.get("records")
+            covered = set()
+            if not isinstance(records, list) or not records:
+                problems.append("independent creative review: add the dated export records to creative_review.records")
+                records = []
+            for entry in records:
+                review_file = path(entry, "dated creative review")
+                if review_file is None:
+                    continue
+                try:
+                    record = json.loads(review_file.read_text())
+                    if (not isinstance(record, dict) or record.get("kind") != REVIEW_KIND
+                            or record.get("schema") != 1 or review_identity(record) != identity):
+                        raise DeliveryError("review record format or reviewer does not match the delivery package")
+                    digest = record.get("export_sha256")
+                    if not isinstance(digest, str) or digest not in current_exports:
+                        raise DeliveryError("reviewed export SHA-256 differs from the current exports")
+                    _, duration = current_exports[digest][0]
+                    if record.get("findings") != review_observations(record, duration):
+                        raise DeliveryError("recorded findings differ from the observations; regenerate the review record")
+                except (DeliveryError, OSError, ValueError) as e:
+                    problems.append(f"independent creative review {entry}: {e}")
+                    continue
+                covered.add(digest)
+            for digest, files in current_exports.items():
+                if digest in covered:
+                    verified.append(f"independent creative review by {cr['reviewer']} for " + ", ".join(f[0] for f in files))
+                else:
+                    problems.extend(f"independent creative review: no current review for {file}" for file, _ in files)
     return {"ok": not problems, "problems": problems, "verified": verified, "package": str(pkg_path)}
 
 
@@ -560,6 +716,16 @@ def main(argv=None):
     s.add_argument("--json", action="store_true")
     s = sub.add_parser("template")
     s.add_argument("--project", required=True)
+    s = sub.add_parser("review")
+    s.add_argument("export")
+    s.add_argument("fingerprint")
+    s.add_argument("observations")
+    s.add_argument("--out", required=True)
+    s = sub.add_parser("listen")
+    s.add_argument("export")
+    s.add_argument("--start", required=True, type=float)
+    s.add_argument("--end", required=True, type=float)
+    s.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     try:
         if a.cmd == "candidates":
@@ -586,6 +752,16 @@ def main(argv=None):
             return 0
         if a.cmd == "template":
             print(json.dumps(template(a.project), indent=1))
+            return 0
+        if a.cmd == "review":
+            findings = write_review(a.export, a.fingerprint, a.observations, a.out)
+            for finding in findings:
+                print(f"FINDING: {finding}")
+            print(a.out)
+            return 0
+        if a.cmd == "listen":
+            listening_excerpt(a.export, a.start, a.end, a.out)
+            print(a.out)
             return 0
         r = check(a.project, a.package)
         if a.json:
