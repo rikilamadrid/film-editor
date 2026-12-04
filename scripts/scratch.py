@@ -145,26 +145,37 @@ class JobDir:
             return False
 
     def open(self):
+        base = self.root.resolve()
+        while not base.exists():
+            base = base.parent
+        expected = base.stat()
         # the storage gate first: refused at a refused tier, or when the budget would leave the volume below critical
         self.gate = storage.gate(self.root, "scratch", need_gb=gib(self.budget_bytes), override=self.override,
                                  quiet=self.quiet)
+        if not base.exists() or not os.path.samestat(base.stat(), expected):
+            raise storage.StorageRefused(f"scratch: volume changed before creating a job under {self.root}")
         self.root.mkdir(parents=True, exist_ok=True)
         import resource_ledger  # the budget is claimed in the shared ledger so concurrent jobs cannot all pass the gate
         try:
             self.claim = resource_ledger.reserve('job', self.name, self.budget_bytes, str(self.root), self.io_limit,
-                                                 space_override=self.override)
+                                                 space_override=self.override, expected_device=expected.st_dev)
         except ValueError as exc:
             if not self.override or self.io_limit is not None:
                 raise storage.StorageRefused(str(exc))
             self.claim = None
         stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
         try:
+            root = self.root.stat()
+            if root.st_dev != expected.st_dev:
+                raise storage.StorageRefused(f"scratch: volume changed before creating a job under {self.root}")
             self.path = Path(tempfile.mkdtemp(prefix=f"{self.name}-{stamp}-", dir=self.root))
             self.directory = self.path.lstat()
+            if self.directory.st_dev != expected.st_dev or not os.path.samestat(root, self.root.stat()):
+                raise storage.StorageRefused(f"scratch: job created on a changed volume under {self.root}")
             (self.path / MARKER).write_text(json.dumps({
                 "name": self.name, "pid": os.getpid(), "created": dt.datetime.now().astimezone().isoformat(),
                 "budget_gib": round(gib(self.budget_bytes), 3), "keep": self.keep, "owner": self.owner}))
-        except OSError:
+        except (OSError, storage.StorageRefused):
             self.close()
             raise
         return self

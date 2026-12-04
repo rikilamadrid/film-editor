@@ -58,7 +58,7 @@ def _ledger():
         os.replace(tmp, path)
 
 
-def reserve(agent, production, nbytes, volume='/', io_limit=None, space_override=False):
+def reserve(agent, production, nbytes, volume='/', io_limit=None, space_override=False, expected_device=None):
     """Claim space on a volume before an expensive job; returns a token for release()."""
     if not (isinstance(nbytes, (int, float)) and 0 < nbytes < 1 << 50):
         raise ValueError('Reservation must be a positive number of bytes')
@@ -69,6 +69,8 @@ def reserve(agent, production, nbytes, volume='/', io_limit=None, space_override
         p = p.parent
     with _ledger() as led:
         dev = os.stat(p).st_dev       # one disk, however it is reached: claims are keyed by device, not by path text
+        if expected_device is not None and dev != expected_device:
+            raise OSError(f'The reserved path moved to a different device: {p}')
         on_device = [r for r in led['rows'] if r.get('dev') == dev]
         if io_limit is not None and sum(bool(r.get('io')) for r in on_device) >= io_limit:
             raise ValueError(f'The device already has {io_limit} I/O-intensive job(s) reserved')

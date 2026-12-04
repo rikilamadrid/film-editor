@@ -6,6 +6,7 @@ the real Trash (every apply here passes --quarantine).
     python3 tests/test_cleanup.py
 """
 import gzip
+import errno
 import hashlib
 import json
 import os
@@ -101,8 +102,40 @@ class EditionRetention(unittest.TestCase):
             self.assertEqual({Path(row["path"]).stem for row in report["retained"]},
                              {"approved", "referenced", "rollback", "latest", "reel", "stale"})
 
+            collision = superseded / "ambiguous-v04.mp4"
+            collision.write_bytes(b"competing edition")
+            jwrite(collision.with_suffix(".qa.json"), {"edition": {"format": "YouTube", "version": "v04"},
+                                                       "sha256": S.sha256_file(collision),
+                                                       "results": [{"level": "PASS", "check": "decode"}]})
+            report = SP.retention_plan(root)
+            kept = {Path(row["path"]).stem: row["reason"] for row in report["retained"]}
+            self.assertEqual(kept["referenced"], "latest or rollback edition")
+            self.assertEqual(kept["ambiguous-v04"], "conflicting content for this edition version")
+
+            package = root / "exports" / "delivery.json"
+            package.write_text("{malformed")
+            self.assertEqual(SP.retention_plan(root)["candidates"], [])
+            package.unlink()
+
+            jwrite(root / C.VERSIONS_FILE, {"kind": C.VERSIONS_KIND, "films": {"*": {"approved": "v02", "keep": ["v01"]}}})
+            self.assertEqual(SP.retention_plan(root)["candidates"], [])
+
             (root / "Synthetic.prproj").write_bytes(b"unreadable project")
             self.assertEqual(SP.retention_plan(root)["candidates"], [])
+
+    def test_no_hardlinks_publishes_by_exclusive_rename(self):
+        with tempfile.TemporaryDirectory() as temp:
+            src, dst = (Path(temp) / name for name in ("complete", "export"))
+            src.write_bytes(b"finished")
+            with mock.patch.object(SP.os, "link", side_effect=OSError(errno.ENOTSUP, "no hardlinks")):
+                SP.publish_output(src, dst)
+                self.assertEqual(dst.read_bytes(), b"finished")
+                self.assertFalse(src.exists())
+                src.write_bytes(b"other")
+                with self.assertRaises(FileExistsError):
+                    SP.publish_output(src, dst)
+                self.assertEqual(dst.read_bytes(), b"finished")
+                self.assertEqual(src.read_bytes(), b"other")
 
 
 def media(path, kind="video", payload=None, variant=0):

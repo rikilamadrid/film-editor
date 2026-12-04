@@ -16,12 +16,14 @@ Nothing is deleted here. `hold` moves superseded files into a manifest-backed ho
 volume and `restore` puts them back; emptying a holding folder is a separate, human decision.
 """
 import argparse
+import ctypes
 import errno
 import hashlib
 import json
 import os
 import shutil
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -212,11 +214,20 @@ def retention_plan(production, keep=2):
         raise ValueError('Retain at least the latest validated edition and one rollback per format')
     try:
         versions = cleanup.load_versions(root) or {}
-        ctx = cleanup.Context(root, storage.load_policy(), None, None, (), (), None, {}, versions)
+        lifecycle = cleanup.lifecycle_doc(root)
+        ctx = cleanup.Context(root, storage.load_policy(), None, None, (), (), None, lifecycle, versions)
     except cleanup.Refused as e:
         raise ValueError(str(e)) from e
     protected_versions = {cleanup.version_num(row.get(k)) for row in versions.get('films', {}).values()
                           for k in ('approved', 'final') if isinstance(row, dict)}
+    protected_versions.update(cleanup.version_num(n) for n in lifecycle.get('deliverables', []))
+    for row in versions.get('films', {}).values():
+        protected_versions.update(cleanup.version_num(n) for n in row.get('keep', []))
+    package = root / 'exports' / 'delivery.json'
+    if os.path.lexists(package):
+        doc = cleanup._load_json(package) if not package.is_symlink() else None
+        if not isinstance(doc, dict) or doc.get('kind') != 'film-editor/delivery-package':
+            ctx.blockers.append('delivery package is unreadable or has an unknown format')
     superseded = 'exports/superseded/'
     evidence, retained, releasable = {}, [], []
     for rel in sorted(ctx.files):
@@ -245,6 +256,10 @@ def retention_plan(production, keep=2):
             retained.append({'path': rel, 'reason': 'no unambiguous digest-matched edition QA'})
             continue
         fmt, version, digest = found[0]
+        attributed, sources, _ = ctx.attribution(rel)
+        if sources and attributed != version:
+            retained.append({'path': rel, 'reason': 'edition QA disagrees with production version records'})
+            continue
         row = dict(path=rel, version=version, format=fmt, sha256=digest, bytes=ctx.files[rel]['size'])
         evidence.setdefault(fmt, []).append(row)
 
@@ -253,7 +268,7 @@ def retention_plan(production, keep=2):
         versions_with_hashes = {}
         for row in rows:
             versions_with_hashes.setdefault(row['version'], set()).add(row['sha256'])
-        newest = sorted({row['version'] for row in rows}, reverse=True)[:keep]
+        newest = sorted((n for n, hashes in versions_with_hashes.items() if len(hashes) == 1), reverse=True)[:keep]
         for row in rows:
             rel = row['path']
             if row['version'] in newest:
@@ -280,21 +295,34 @@ def publish_output(src, out):
     try:
         os.link(src, out)
     except OSError as e:
-        if e.errno not in (errno.EXDEV, errno.ENOTSUP, errno.EPERM, errno.ENOSYS):
+        if e.errno == errno.EXDEV and os.stat(src).st_dev != Path(out).parent.stat().st_dev:
+            with tempfile.TemporaryDirectory(prefix='.publish-', dir=Path(out).parent) as scratch:
+                staged = Path(scratch) / 'complete'
+                with open(src, 'rb') as source, staged.open('xb') as target:
+                    shutil.copyfileobj(source, target, MiB)
+                    target.flush()
+                    os.fsync(target.fileno())
+                publish_output(staged, out)
+        elif e.errno in (errno.EXDEV, errno.ENOTSUP, errno.EPERM, errno.ENOSYS):
+            rename_exclusive(src, out)
+            return
+        else:
             raise
-        with open(src, 'rb') as source, open(out, 'xb') as target:
-            try:
-                shutil.copyfileobj(source, target, MiB)
-                target.flush()
-                os.fsync(target.fileno())
-            except OSError:
-                try:
-                    if os.path.samestat(os.fstat(target.fileno()), os.lstat(out)):
-                        os.unlink(out)
-                except FileNotFoundError:
-                    pass
-                raise
     os.unlink(src)
+
+
+def rename_exclusive(src, out):
+    """Use the OS's no-replace rename when a filesystem has no hard links."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == 'darwin' and hasattr(libc, 'renamex_np'):
+        result = libc.renamex_np(os.fsencode(src), os.fsencode(out), 4)  # RENAME_EXCL
+    elif sys.platform.startswith('linux') and hasattr(libc, 'renameat2'):
+        result = libc.renameat2(-100, os.fsencode(src), -100, os.fsencode(out), 1)  # AT_FDCWD, RENAME_NOREPLACE
+    else:
+        raise OSError(errno.ENOTSUP, 'exclusive rename is unavailable', os.fspath(out))
+    if result != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), os.fspath(out))
 
 
 def _write_manifest(manifest, entries):
