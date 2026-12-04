@@ -344,6 +344,8 @@ Lessons they encode, verified on Premiere 26.3 in production:
   precision, checks track and project item identity, and verifies clip counts before saving. It reads back the
   audio Level keys it writes, using the observed clip bounds for key placement. Use exported frames and audio
   measurements to verify the result. A fresh build with a placement mismatch exits 6 and records the problem.
+  Millisecond-rounded plan marks are normalized to their frame span. If mixed-rate Premiere snapping changes
+  a requested source boundary, inspect the source cut and adjust the plan before building a new version.
 - **Track names Premiere refuses open a modal dialog.** `\ / : * ? " < > |` in `rename_track` raise a blocking
   "Invalid Track Name" dialog, and every later call times out. The builder replaces them with `-`.
 - **A safety ceiling on every audio clip.** Each placed audio clip gets a Hard Limiter at `--limiter-ceiling`
@@ -390,7 +392,7 @@ Each rule below exists because a real production lost time or work to its absenc
   sequence, `get_timeline_clips`), reconciles it with the journal and the plan, skips every step whose effect is verifiably
   present (placement identity, track and source and timeline ranges), and continues from the first missing one.
   The connector overwrite response and timeline readback together identify the linked halves the builder may remove.
-  A lost overwrite response requires inspection of the partial sequence and a new build version. Steps that cannot be read back and are not idempotent
+  A lost overwrite or sequence creation response requires inspection and a new build version. Steps that cannot be read back and are not idempotent
   (`apply_effect`: Lumetri and Hard Limiter; `add_markers`) are never repeated blindly: a started, unconfirmed one stops
   the resume (exit 2) and names itself. Check it in Premiere, then `--resume --redo-unverified`. Idempotent steps
   (`rename_track`, transforms, keyframes, levels, locks) are simply repeated. Without a journal an existing sequence

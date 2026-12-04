@@ -66,6 +66,8 @@ DEFAULT_TRACK_NAMES = {"background": "BACKGROUND", "picture": "PICTURE", "panel"
                        "gfx": "GFX", "spine": "SPINE", "secondary": "SECONDARY", "ambience": "AMBIENCE"}
 # Connector clip boundaries are reported to four decimal places.
 READBACK_SECONDS = 0.000101
+# Existing plan producers may serialize both source marks to milliseconds.
+PLAN_MARK_ROUNDING = 0.000500001
 NTSC_RATES = {23.976: 24000, 23.98: 24000, 29.97: 30000, 47.952: 48000,
               59.94: 60000, 59.9401: 60000, 119.88: 120000, 119.8801: 120000}
 
@@ -447,8 +449,18 @@ def source_range(item, kind, fps):
     still = kind == "video" and (item.get("kind") in ("img", "photo") or item.get("still"))
     start = 0.0 if still else float(item.get("sourceIn", 0) or 0)
     frames = frame_number(item["t1"], fps) - frame_number(item["t0"], fps)
-    end = item.get("sourceOut") if not still else None
-    return start, start + frames / fps if end is None else float(end)
+    duration = frames / fps
+    explicit_end = item.get("sourceOut") if not still else None
+    end = start + duration if explicit_end is None else float(explicit_end)
+    if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end):
+        raise BuildError(f"{item['src']}: invalid source range {start}–{end}")
+    if abs(end - start - duration) > 2 * PLAN_MARK_ROUNDING:
+        raise BuildError(f"{item['src']}: source range duration {end - start:.6f}s differs from "
+                         f"the {duration:.6f}s timeline span at normal speed")
+    grid_start = snap(start, fps)
+    if abs(grid_start - start) <= PLAN_MARK_ROUNDING:
+        start = grid_start
+    return start, start + duration
 
 
 def expected_clip(item, kind, track, fps, node_id=None):
@@ -736,16 +748,12 @@ class Builder:
                 raise BuildError(f"{self.seqname!r} no longer matches the journaled sequence ID", 2)
             return current
         intent = state.get("intent")
-        before = sorted([str(q["id"]), q["name"]] for q in sequences if q is not current)
-        if intent and intent.get("before") != before:
-            raise BuildError("the sequence inventory changed since creation was attempted", 2)
+        if intent:
+            raise BuildError(f"creation of {self.seqname!r} has no connector receipt; "
+                             "review the project and build a new version", 2)
         if current:
-            if not intent:
-                raise BuildError(f"{self.seqname!r} exists without a recorded creation attempt", 2)
-            self.j.done(key, id=current["id"], reconciled=True)
-            return current
-        if not intent:
-            self.j.intent(key, name=self.seqname, before=before)
+            raise BuildError(f"{self.seqname!r} exists without a recorded creation attempt", 2)
+        self.j.intent(key, name=self.seqname)
         result = create()
         current = self.seq_info()
         if not current or str(result.get("id")) != str(current["id"]):
@@ -1144,16 +1152,25 @@ class Builder:
             primary = next((c for c in clips if c["clipId"] == cid), None)
             self.verify_placement(want, primary)
             companions = [c for c in clips if c["clipId"] in receipt["companions"]]
-            if companions:
+            if receipt["companions"]:
                 for c in companions:
                     prior = receipt["companions"][c["clipId"]]
                     if c["clipId"] in self.claimed or clip_differences(prior, c):
                         raise self.placement_error(want, "a journaled companion no longer matches its placement")
                 info = self.call("get_clip_info", clipId=cid)
-                links = sorted((c["trackType"], c["trackIndex"], c["name"]) for c in info.get("linked", []))
-                owned = sorted((c["trackType"], c["trackIndex"], c["name"]) for c in companions)
+                def link_label(clip):
+                    return clip["trackType"], clip["trackIndex"], clip["name"]
+
+                links = sorted(map(link_label, info.get("linked", [])))
+                owned = sorted(map(link_label, companions))
                 if links and links != owned:
                     raise self.placement_error(want, "the placement is now linked to an unrelated clip")
+                if self.resume and links and any(c["clipId"] not in receipt["companions"] and link_label(c) in links
+                                                 for c in clips):
+                    raise self.placement_error(want, "the linked clip readback is ambiguous")
+                if self.resume and not links and any(self.call("get_clip_info", clipId=c["clipId"]).get("linked")
+                                                    for c in companions):
+                    raise self.placement_error(want, "a companion is now linked to an unrelated clip")
                 if links:
                     self.verify_active()
                     self.call("unlink_clip", clipId=cid)
@@ -1183,26 +1200,31 @@ class Builder:
             self.step(f"{key}:fx:{cid}", {"clipId": cid}, lambda: self.lumetri(v, cid))
         return res
 
+    def audio_levels(self, item, clip):
+        gain, fin, fout, envelope = audio_automation_values(item)
+        keys = audio_volume_keys(gain, fin, fout, envelope, clip["start"], clip["end"], self.fps)
+        return gain, keys
+
+    def verify_audio_levels(self, cid, gain, keys):
+        current = self.call("get_clip_volume", clipId=cid)
+        if len(completed_volume_keys(current, keys, cid)) != len(keys):
+            raise BuildError(f"audio clip {cid}: Volume readback is missing planned keyframes", 2)
+        if not keys and not volume_db_matches(current.get("volumeDb"), gain):
+            raise BuildError(f"audio clip {cid}: static Volume differs from planned {gain} dB", 2)
+
     def place_audio(self, key, x, track):
         a = self.a
         res = self.place(key, "audio", x, track)
         cid = res["clipId"]
         self.claimed.add(cid)
 
-        gain, fin, fout, envelope = audio_automation_values(x)
+        gain, keys = self.audio_levels(x, res["actual_clip"])
         automation_step = f"{key}:ax:{cid}"
-        interrupted = bool(self.j.state.get(automation_step, {}).get("intent"))
+        state = self.j.state.get(automation_step, {})
 
         def levels_():
-            if not (gain or fin or fout or envelope):
-                return
-            keys = []
-            if fin or fout or envelope:
-                actual = res["actual_clip"]
-                keys = audio_volume_keys(gain, fin, fout, envelope, actual["start"], actual["end"], self.fps)
-
             current, completed = {}, set()
-            if self.resume or interrupted:
+            if self.resume or state.get("intent"):
                 current = self.call("get_clip_volume", clipId=cid)
                 completed = completed_volume_keys(current, keys, cid)
 
@@ -1210,14 +1232,16 @@ class Builder:
                 # Untimed writes can create a key at the playhead once the clip is animated.
                 for index, (t, db) in enumerate(keys):
                     if index not in completed:
-                        current = self.call("set_clip_volume", clipId=cid, volumeDb=db, time=t)
-                if len(completed_volume_keys(current, keys, cid)) != len(keys):
-                    raise BuildError(f"audio clip {cid}: Volume readback is missing planned keyframes", 2)
+                        self.call("set_clip_volume", clipId=cid, volumeDb=db, time=t)
             elif gain and not volume_db_matches(current.get("volumeDb"), gain):
                 self.call("set_clip_volume", clipId=cid, volumeDb=gain)
+            self.verify_audio_levels(cid, gain, keys)
             return {"volume_keyframes": len(keys)}
 
-        self.step(automation_step, {"clipId": cid}, levels_, safe=True)
+        if state.get("done") or (self.resume and not (keys or gain)):
+            self.verify_audio_levels(cid, gain, keys)
+        elif keys or gain:
+            self.step(automation_step, {"clipId": cid}, levels_, safe=True)
         limited = 0
         if a.limiter_ceiling is not None:
             def limit():
@@ -1492,6 +1516,9 @@ class Builder:
             self.verify_placement(want, live.get(cid))
             if k in diff["same"]:
                 self.placement_evidence[cid] = want
+                if k[0] == "audio":
+                    gain, keys = self.audio_levels(new[k][0], live[cid])
+                    self.verify_audio_levels(cid, gain, keys)
 
         # Refuse an unsafe surgical placement before removing anything from the clone.
         redo = set(diff["changed"] + diff["moved"] + diff["added"])
@@ -1596,13 +1623,7 @@ def validate_plan(vids, auds, plan, fps=None):
                 seen.add(label)
             if item["t0"] < 0:
                 raise BuildError(f"{item['src']}: timeline start must be nonnegative")
-            start, end = source_range(item, kind, fps)
-            if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end):
-                raise BuildError(f"{item['src']}: invalid source range {start}–{end}")
-            duration = (frame_number(item["t1"], fps) - frame_number(item["t0"], fps)) / fps
-            if abs(end - start - duration) > 0.0002:
-                raise BuildError(f"{item['src']}: source range duration {end - start:.6f}s differs from "
-                                 f"the {duration:.6f}s timeline span at normal speed")
+            source_range(item, kind, fps)
             if kind == "audio":
                 audio_automation_values(item)
     for v in vids:

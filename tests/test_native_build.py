@@ -502,6 +502,17 @@ class Build(unittest.TestCase):
         problems = json.loads(report.read_text())["readback_problems"] if report.exists() else []
         self.assertIn("B002.mov", out + err + "\n".join(problems))
 
+    def test_build_accepts_source_marks_serialized_to_milliseconds(self):
+        plan = json.loads(self.plan.read_text())
+        plan.update(video=[dict(plan["video"][0], t0=0, t1=1.033, sourceIn=10.033, sourceOut=11.067)],
+                    audio=[])
+        self.plan.write_text(json.dumps(plan))
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        args = self.calls("overwrite_clip")[0]["arguments"]
+        self.assertAlmostEqual(args["sourceIn"], 10 + 1 / 30)
+        self.assertAlmostEqual(args["sourceOut"], 11 + 2 / 30)
+
     def test_readback_rejects_a_one_frame_gap_a_source_slip_and_a_wrong_item(self):
         for i, fault in enumerate(("FAKE_SHORT", "FAKE_SLIP", "FAKE_WRONG_ITEM"), 1):
             with self.subTest(fault=fault):

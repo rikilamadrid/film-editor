@@ -72,7 +72,8 @@ class NativeFades(unittest.TestCase):
     def test_true_butt_join_uses_static_gain(self):
         host = VolumeHost()
         self.apply(host, gain=-4, fin=0, fout=0)
-        self.assertEqual(host.calls, [("set_clip_volume", {"clipId": "clip-1", "volumeDb": -4})])
+        self.assertEqual(host.calls, [("set_clip_volume", {"clipId": "clip-1", "volumeDb": -4}),
+                                      ("get_clip_volume", {"clipId": "clip-1"})])
         self.assertEqual(host.keys, [])
 
     def test_short_positive_fade_and_overlapping_fades_are_spaced(self):
@@ -111,6 +112,16 @@ class NativeFades(unittest.TestCase):
         with self.assertRaisesRegex(nb.BuildError, "existing Volume keys differ"):
             self.apply(host, resume=True, gain=-6, fin=0.5)
         self.assertFalse(any(tool == "set_clip_volume" for tool, _ in host.calls))
+
+    def test_resume_rechecks_a_completed_curve_without_rewriting_it(self):
+        host = VolumeHost()
+        audio = {"gain": -6, "fin": 0.5}
+        journal = self.apply(host, **audio)
+        host.keys.pop()
+        host.calls.clear()
+        with self.assertRaisesRegex(nb.BuildError, "missing planned keyframes"):
+            self.apply(host, journal, resume=True, **audio)
+        self.assertEqual(host.calls, [("get_clip_volume", {"clipId": "clip-1"})])
 
     def test_empty_animated_level_is_unsafe_for_an_untimed_gain_write(self):
         with self.assertRaisesRegex(nb.BuildError, "expected static Volume"):

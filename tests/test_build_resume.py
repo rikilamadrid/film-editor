@@ -402,6 +402,19 @@ class ResumeByReconcile(Base):
         rc, out, err = self.build("--resume", FAKE_SEQUENCE="Test v01")
         self.assertEqual(rc, 2, out + err)
         self.assertIn("no build journal", err)
+
+    def test_resume_does_not_adopt_an_unacknowledged_sequence(self):
+        create = self.mutating_names().index("create_sequence") + 1
+        rc, out, err = self.build("--timeout", "2", FAKE_HANG_AT=str(create))
+        self.assertEqual(rc, 4, out + err)
+        live = self.fake()
+        live["sequences"][0]["id"] = "manually-created"
+        self.state.write_text(json.dumps(live))
+
+        rc, out, err = self.build("--resume", "--save")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("creation of 'Test v01' has no connector receipt", err)
+        self.assertEqual(self.mutations(), [])
         self.assertEqual(self.mutations(), [])
 
     def test_an_unreadable_started_step_is_never_repeated_blindly(self):
@@ -512,6 +525,45 @@ class SurgicalUpdate(Base):
         self.assertFalse(any(c["name"] in ("overwrite_clip", "remove_clip", "save_project")
                              for c in self.mutations()))
 
+    def test_update_refuses_drifted_volume_on_retained_audio(self):
+        live = self.fake()
+        audio = next(c for c in live["sequences"][0]["clips"] if c["trackType"] == "audio")
+        audio.get("volumeKeys", []).clear()
+        audio["volumeDb"] = -1
+        self.state.write_text(json.dumps(live))
+
+        rc, out, err = self.update("--save")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("Volume", err)
+        self.assertFalse(any(c["name"] in ("overwrite_clip", "remove_clip", "save_project")
+                             for c in self.mutations()))
+
+    def test_resume_refuses_ambiguous_linkage_to_an_earlier_same_source_clip(self):
+        sound = {"id": "sound", "src": "A001.mov", "t0": 0, "t1": 4, "sourceIn": 10, "sourceOut": 14}
+        plan = self.write_plan("audio-only.json", video=[], audio=[sound], markers=[])
+        self.assertEqual(self.build(plan=plan, name="Audio v01")[0], 0)
+        new = self.write_plan("with-picture.json", audio=[sound], markers=[], video=[
+            dict(sound, id="picture", kind="clip", t0=4, t1=8)])
+        rc, out, err = self.update("--timeout", "2", plan=new, name="Audio v01", FAKE_HANG="unlink_clip")
+        self.assertEqual(rc, 4, out + err)
+
+        live = self.fake()
+        target = next(q for q in live["sequences"] if q["name"] == "Audio v02")
+        actual = target["clips"]
+        primary = next(c for c in actual if c["trackType"] == "video")
+        kept, companion = sorted((c for c in actual if c["trackType"] == "audio"), key=lambda c: c["start"])
+        self.assertEqual(kept["trackIndex"], companion["trackIndex"])
+        primary["linkedIds"] = [kept["clipId"]]
+        kept["linkedIds"] = [primary["clipId"]]
+        companion["linkedIds"] = []
+        self.state.write_text(json.dumps(live))
+
+        rc, out, err = self.update("--resume", "--save", plan=new, name="Audio v01")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("linked clip readback is ambiguous", err)
+        self.assertFalse(any(c["name"] in ("overwrite_clip", "unlink_clip", "remove_clip", "save_project")
+                             for c in self.mutations()))
+
     def test_only_the_changed_items_are_touched_on_a_clone(self):
         rc, out, err = self.update()
         self.assertEqual(rc, 0, out + err)
@@ -593,6 +645,10 @@ class SurgicalUpdate(Base):
                 rc, out, err = self.update()
                 self.assertIn(rc, (1, 2), out + err)
                 rc, out, err = self.update("--resume")
+                if rc == 2 and "has no connector receipt" in err:
+                    self.assertFalse(any(c["name"] in ("overwrite_clip", "unlink_clip", "remove_clip")
+                                         for c in self.mutations()))
+                    continue
                 if rc == 2:
                     self.assertIn("cannot be read back", err)
                     rc, out, err = self.update("--resume", "--redo-unverified")
