@@ -12,6 +12,11 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 - Host memory gate for native builds (`scripts/host_memory.py`, issue #47 P0). Between items and before every import batch, `native_build.py` reads system memory pressure, swap use and growth, and the Premiere process's resident size (read-only), and pauses with exit 8 when the host is unsafe. Bounded runs (`--max-ops`), verified periodic checkpoints (`--checkpoint-every`, saved only under `--save`), a resume that refuses a timeline older than the last checkpoint, and a recycle-preconditions verifier that never touches an application.
 
+- Native operation efficiency (issue #47): placements are verified from single-clip reads against a local timeline model, with a bounded full-timeline drift check (`--checkpoint-every`, default 50 operations); the routine active-sequence check reads the project record (`get_project_info`), with the sequence ID compared at activation and every checkpoint; clip-ID-targeted mutations re-check at most every `--active-every` (5). `--full-reads` keeps the old per-placement full read. Build reports carry `native_cost` (calls, clip records, response bytes, connector seconds).
+- Production builds always save and verify at checkpoints (at least every 200 operations, plus after imports and at the final readback), whether or not `--save` is given; the saved project file, the open project identity and the journal on disk are checked. `--disposable` (with a `.film-editor/DISPOSABLE` marker) is the only way to skip them.
+- `--resume --repair` re-places only journaled items whose clip is missing or wrong, refuses slots holding clips the build did not place, and saves first in production.
+- Rate-limited progress (`--progress-every`) on stderr and in `builds/<name>.progress.json`.
+
 ### Fixed
 
 - Native builds verify clip identity and timeline and source ranges at connector precision. One-frame overlaps get separate lanes. Resumes use connector receipts to reconcile linked clips, and surgical updates stop before overwrites that could damage retained clips. Fade and envelope keys share one bounded Level curve and are read back before delivery.

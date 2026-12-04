@@ -105,10 +105,21 @@ class GatePolicy(unittest.TestCase):
         self.assertEqual(v.level, "ok")
         self.assertGreater(v.trend["ops_to_ceiling"], 0)
 
-    def test_an_unreadable_signal_warns_instead_of_passing_silently(self):
-        v = self.gate(dict(pressure=None, swap_used_mb=None, physical_mb=PHYS, apps={})).observe(0)
+    def test_one_unreadable_signal_warns_and_an_unobservable_host_stops(self):
+        v = self.gate(dict(pressure=None, swap_used_mb=0, physical_mb=PHYS, apps={})).observe(0)
         self.assertEqual(v.level, "warn")
-        self.assertEqual(len(v.reasons), 2)
+        v = self.gate(dict(pressure=None, swap_used_mb=None, physical_mb=PHYS, apps={})).observe(0)
+        self.assertEqual(v.level, "stop")
+        self.assertIn("cannot be observed", v.reasons[0])
+
+    def test_canned_samples_are_honoured_only_under_the_test_boundary(self):
+        import os
+        from unittest import mock
+        path = HERE / "fixtures" / "memory-healthy.jsonl"
+        with mock.patch.dict(os.environ, {hm.SAMPLER_ENV: str(path), "SPLICE87_APP_BOUNDARY": "real"}):
+            self.assertNotIsInstance(hm.default_sampler(), hm.FileSampler)
+        with mock.patch.dict(os.environ, {hm.SAMPLER_ENV: str(path), "SPLICE87_APP_BOUNDARY": "fake"}):
+            self.assertIsInstance(hm.default_sampler(), hm.FileSampler)
 
     def test_recycle_needs_authorization_lease_project_and_a_saved_verified_checkpoint(self):
         good = {"verified": True, "saved": True}
@@ -412,6 +423,116 @@ class ProgressReporting(tb.Base):
         self.assertAlmostEqual(rec["swap_growth_gb"], 3.0, delta=0.6)
         self.assertIn("BLOCKED", err)
         self.assertLess(len([l for l in err.splitlines() if l.startswith("[build]")]), 12, "output stays concise")
+
+
+def bare_builder(responses, **over):
+    """A Builder over a scripted connector: responses maps a tool name to a callable or a value."""
+    import argparse
+    import native_build as nb
+    calls = []
+
+    def call_json(tool, **kw):
+        calls.append((tool, kw))
+        r = responses.get(tool, {})
+        return r(**kw) if callable(r) else r
+
+    client = type("C", (), {"call_json": staticmethod(call_json)})()
+    args = argparse.Namespace(expect_project="P.prproj", gfx_bin="g", stills_bin="s", media_root=None, plan="p",
+                              limiter_ceiling=None, lease_every=1000, **over)
+    b = nb.Builder(client, {"size": [1, 1]}, 30.0, [], [], args)
+    b.seqname, b.seqid = "S v01", "seq-1"
+    return b, calls
+
+
+def rec(cid, start=0.0, end=2.0, track=0, kind="video", **extra):
+    return dict(clipId=cid, projectItemId="n1", trackType=kind, trackIndex=track, start=start, end=end,
+                sourceIn=0.0, sourceOut=end - start, name="A.mov", enabled=True, disabled=False, **extra)
+
+
+class RequestOptimization(tb.Base):
+    def plan_of(self, n):
+        video = [{"kind": "clip", "id": f"c{i}", "src": "A001.mov", "t0": i * 2, "t1": i * 2 + 2,
+                  "sourceIn": i * 2, "sourceOut": i * 2 + 2} for i in range(n)]
+        return self.write_plan(f"n{n}.json", video=video, audio=[], markers=[])
+
+    def cost(self, *extra, **env):
+        rc, out, err = self.build(*extra, plan=self.plan_of(60), name="Big v01", **env)
+        return rc, out, err
+
+    def test_lean_reads_return_far_fewer_clip_records_and_build_the_same_timeline(self):
+        rc, out, err = self.cost("--full-reads")
+        self.assertEqual(rc, 0, out + err)
+        slow, slow_clips = report(out)["native_cost"], self.timeline("Big v01")
+        self.tearDown()
+        self.setUp()
+        rc, out, err = self.cost()
+        self.assertEqual(rc, 0, out + err)
+        fast = report(out)["native_cost"]
+        self.assertEqual(self.timeline("Big v01"), slow_clips)
+        self.assertLess(fast["clip_records_returned"] * 5, slow["clip_records_returned"], (fast, slow))
+        self.assertLess(fast["response_bytes"] * 2, slow["response_bytes"])
+        self.assertLessEqual(fast["by_tool"]["get_timeline_clips"], 2 + fast["operations"] // 50 + 1,
+                             "full timeline reads happen only at the bounded interval")
+        checks = fast["by_tool"].get("get_active_sequence", 0) + fast["by_tool"].get("get_project_info", 0)
+        self.assertLess(checks * 2, fast["operations"], "fewer active-sequence checks than half the mutations")
+
+    def test_lean_reads_catch_every_placement_fault_the_full_reads_caught(self):
+        for fault, item in (("FAKE_SHORT", "A001.mov"), ("FAKE_SHIFT", "A001.mov"), ("FAKE_SLIP", "A001.mov"),
+                            ("FAKE_LONG", "A001.mov"), ("FAKE_WRONG_ITEM", "A001.mov")):
+            for mode in ((), ("--full-reads",)):
+                with self.subTest(fault=fault, mode=mode):
+                    self.tearDown()
+                    self.setUp()
+                    rc, out, err = self.build(*mode, **{fault: item})
+                    self.assertNotEqual(rc, 0, f"{fault} went undetected {mode}: {out}{err}")
+
+    def test_the_bounded_full_read_finds_an_edit_the_lean_placements_could_not_see(self):
+        b, calls = bare_builder({"get_timeline_clips": lambda **kw: {"sequence": "S v01", "clips": [
+            rec("c1"), rec("c2", 2, 4, end=None) if False else dict(rec("c2", 2.0, 4.0), end=3.0)]}})
+        b.model = {"c1": rec("c1"), "c2": rec("c2", 2.0, 4.0)}
+        with self.assertRaises(tb.nb.BuildError) as cm:
+            b.resync_check("bounded verification")
+        self.assertEqual(cm.exception.code, 6)
+        self.assertIn("c2", str(cm.exception))
+        self.assertTrue([r for r in b.j.records if r["ev"] == "drift"])
+
+    def test_missing_and_unexpected_clips_are_drift_too(self):
+        b, _ = bare_builder({})
+        b.model = {"c1": rec("c1"), "c2": rec("c2", 2.0, 4.0)}
+        found = b.drift([rec("c1"), rec("c9", 8.0, 9.0)])
+        self.assertTrue(any("c2 is missing" in f for f in found))
+        self.assertTrue(any("unexpected clip c9" in f for f in found))
+        self.assertEqual(b.drift([rec("c1"), rec("c2", 2.0, 4.0)]), [])
+
+    def test_a_connector_whose_clip_record_lacks_a_compared_field_falls_back_to_full_reads(self):
+        full = [rec("c1")]
+        b, calls = bare_builder({"get_clip_info": {"clipId": "c2", "trackType": "video"},
+                                 "get_timeline_clips": {"sequence": "S v01", "clips": full}})
+        b.model = {"c1": rec("c1")}
+        got = b.lean_arrivals({"placed": [{"clipId": "c2"}]}, list(b.model.values()))
+        self.assertFalse(b.lean)
+        self.assertEqual(got, full)
+        self.assertEqual([r["ev"] for r in b.j.records], ["lean-off"])
+
+    def test_position_targeted_calls_always_recheck_the_active_sequence_and_id_targeted_ones_are_bounded(self):
+        info = {"name": "P.prproj", "activeSequence": "S v01"}
+        b, calls = bare_builder({"get_project_info": info}, active_every=4)
+        for _ in range(6):
+            b.call("overwrite_clip", nodeId="n")
+        self.assertEqual(len([c for c in calls if c[0] == "get_project_info"]), 6)
+        calls.clear()
+        for _ in range(12):
+            b.call("set_clip_transform", clipId="c1")
+        self.assertEqual(len([c for c in calls if c[0] == "get_project_info"]), 2, "once per 5 ID-targeted calls")
+
+    def test_the_routine_check_still_stops_on_a_switched_sequence_or_project(self):
+        for info in ({"name": "P.prproj", "activeSequence": "Other"}, {"name": "Elsewhere.prproj", "activeSequence": "S v01"}):
+            b, calls = bare_builder({"get_project_info": info})
+            with self.assertRaises(tb.nb.BuildError):
+                b.call("overwrite_clip", nodeId="n")
+            self.assertNotIn("overwrite_clip", [c[0] for c in calls])
+            with self.assertRaises(tb.nb.BuildError):
+                b.call("get_sequences")                      # nothing more is sent once halted
 
 
 if __name__ == "__main__":

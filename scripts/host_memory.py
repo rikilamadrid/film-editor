@@ -139,7 +139,8 @@ class FileSampler:
 
 def default_sampler(apps=DEFAULT_APPS):
     path = os.environ.get(SAMPLER_ENV)
-    return FileSampler(path) if path else (lambda: sample_host(apps))
+    # canned samples exist for tests only: a production run never reads them, even if the variable leaks in
+    return FileSampler(path) if path and os.environ.get("SPLICE87_APP_BOUNDARY") == "fake" else (lambda: sample_host(apps))
 
 
 class MemoryGate:
@@ -172,7 +173,9 @@ class MemoryGate:
                 level = new
 
         p = s.get("pressure")
-        if p is None:
+        if p is None and s.get("swap_used_mb") is None:
+            raise_to("stop", "neither memory pressure nor swap use can be read: the host cannot be observed")
+        elif p is None:
             raise_to("warn", "memory pressure could not be read")
         elif p >= pol.pressure_stop:
             raise_to("stop", f"system memory pressure is {PRESSURE_NAMES.get(p, p)}")

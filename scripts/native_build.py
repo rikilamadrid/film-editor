@@ -965,7 +965,15 @@ class Builder:
 
     def boundary(self, placed):
         """Between items (never inside a step): host check, periodic verified checkpoint, bounded run length."""
-        self.guard_host(placed)
+        try:
+            self.guard_host(placed)
+        except Paused:
+            if placed and self.ckpt_every and self.ops - self.ckpt_mark >= self.ckpt_every:
+                try:                             # best effort: do not leave a due checkpoint unsaved
+                    self.checkpoint(placed, "before pause")
+                except (BuildError, prc.ClientError):
+                    pass
+            raise
         if self.ckpt_every and self.ops - self.ckpt_mark >= self.ckpt_every and placed:
             self.checkpoint(placed, "periodic")
             self.guard_host(placed)
@@ -1060,7 +1068,7 @@ class Builder:
                 self.lean = False
                 self.j.append(ev="lean-off", reason="get_clip_info lacks " + ",".join(missing))
                 return self.actual()
-            fresh.append({k: v for k, v in info.items() if k not in ("linked", "effects")})
+            fresh.append({k: v for k, v in info.items() if k in needed})      # same keys as a timeline read
         for c in fresh:
             self.model[c["clipId"]] = c
         return list(self.model.values())
@@ -1464,6 +1472,10 @@ class Builder:
                                        f"({', '.join(str(c.get('name')) for c in slot[:3])}); nothing was changed")
         if clip is not None and any(c["clipId"] in self.claimed for c in [clip]):
             raise self.placement_error(want, "repair refused: the clip belongs to another item")
+        if self.production or self.a.save:
+            # the slot rule cannot rule out a clamped overwrite eating a neighbour: have the project saved first, so
+            # the pre-repair state is on disk and reopening it undoes any damage
+            self.durable_save([])
         n = 1 + sum(1 for r in self.j.records if r.get("ev") == "repair" and r.get("key") == key)
         self.j.append(ev="repair", key=key, was=clip and clip["clipId"], n=n,
                       problems=["missing"] if clip is None else clip_differences(want, clip))
@@ -2213,6 +2225,8 @@ def main(argv=None):
                 if isinstance(e, Paused):
                     report["paused"] = dict(e.info, message=str(e))
         out = Path(a.report) if a.report else Path(a.plan).resolve().parent / f"build_{target.replace(' ', '_')}.json"
+        if report.get("paused") and out.exists():
+            out = out.with_name(out.stem + ".paused.json")      # never clobber an earlier complete report
         out.write_text(json.dumps(report, indent=1) + "\n")
         print(json.dumps(report, indent=1))
         if report.get("paused"):
