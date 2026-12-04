@@ -117,7 +117,7 @@ class PackageCheck(Base):
 
     def test_a_review_record_must_match_the_exact_master(self):
         import story_review
-        master = self.root / "exports/Synthetic Trip master.mov"
+        master = self.root / "exports/Synthetic Trip master.mp4"
         rec = story_review.review_init(master, "Independent", "Editor")
         for c in story_review.CATEGORIES:
             rec["observations"][c].update(status="pass", at=["00:00:03"])
