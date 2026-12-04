@@ -533,6 +533,20 @@ def check(root, package=None):
             problems.append("independent creative review: the reviewer must not be the author")
         else:
             verified.append(f"independent creative review by {cr['reviewer']}")
+    if cr.get("record"):                       # a dated review record bound to the exact master (story_review.py)
+        rec_path, master = path(cr["record"], "creative review record"), path(pkg.get("master"), "final master")
+        if rec_path and master:
+            import story_review
+            try:
+                rec = json.loads(rec_path.read_text())
+            except ValueError:
+                rec = None
+                problems.append("creative review record: not valid JSON")
+            if rec is not None:
+                found = story_review.review_check(rec, master)
+                problems += [f"creative review record: {x}" for x in found]
+                if not found:
+                    verified.append("creative review record bound to the final master (sha256)")
     return {"ok": not problems, "problems": problems, "verified": verified, "package": str(pkg_path)}
 
 

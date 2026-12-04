@@ -115,6 +115,20 @@ class PackageCheck(Base):
         (self.root / "Synthetic Trip.prproj").unlink()
         self.assertIn("editable Premiere project", self.problems()[0])
 
+    def test_a_review_record_must_match_the_exact_master(self):
+        import story_review
+        master = self.root / "exports/Synthetic Trip master.mov"
+        rec = story_review.review_init(master, "Independent", "Editor")
+        for c in story_review.CATEGORIES:
+            rec["observations"][c].update(status="pass", at=["00:00:03"])
+        (self.root / "editing/review-record.json").write_text(json.dumps(rec))
+        p = self.pkg()
+        p["creative_review"]["record"] = "editing/review-record.json"
+        self.write(p)
+        self.assertEqual(self.problems(), [])
+        master.write_bytes(master.read_bytes() + b"\0")                        # re-exported after the review
+        self.assertTrue(any("stale review" in x for x in self.problems()), self.problems())
+
     def test_video_integrity_and_qa(self):
         f = self.root / "exports/Synthetic Trip youtube.mp4"
         f.write_bytes(f.read_bytes()[: f.stat().st_size // 3])                          # truncated
