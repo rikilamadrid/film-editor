@@ -26,6 +26,7 @@ Numbers only; nothing leaves the machine.
 import argparse, hashlib, json, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from delivery import sha
 
 CHEER = ('cheering', 'applause', 'crowd', 'shout', 'clapping', 'children_shouting', 'whoop', 'cheer', 'yell')
