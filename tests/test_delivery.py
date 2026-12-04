@@ -125,9 +125,9 @@ class PackageCheck(Base):
         p = self.pkg()
         p["creative_review"]["record"] = "editing/review-record.json"
         self.write(p)
-        self.assertEqual(self.problems(), [])
+        self.assertEqual(self.problems()[1]["problems"], [])
         master.write_bytes(master.read_bytes() + b"\0")                        # re-exported after the review
-        self.assertTrue(any("stale review" in x for x in self.problems()), self.problems())
+        self.assertTrue(any("stale review" in x for x in self.problems()[1]["problems"]), self.problems())
 
     def test_video_integrity_and_qa(self):
         f = self.root / "exports/Synthetic Trip youtube.mp4"
