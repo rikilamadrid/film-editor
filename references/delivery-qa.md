@@ -66,6 +66,8 @@ python3 -I "$SKILL_DIR/scripts/verify_export.py" "<project root>/exports/<file>.
 
 Exit 1 means at least one FAIL. Output goes to `qa/<stem>.qa.md` and `.qa.json`, plus six local QA JPEGs. Those JPEGs follow the same viewing rule as all personal frames: the director looks, or an agent session looks only with cloud visual review permission for this environment.
 
+For an export with audio, a failed analyzer or the absence of a single whole-stream loudness and true-peak summary is an **audio measurement FAIL**. Resolve it and remeasure the export before delivery. The report measures one primary mix, preferring the default audio stream. A complete measurement of digital silence and an export with no audio stream each raise a warning so you can confirm intent. Missing momentary samples also raise a warning because abrupt changes cannot be assessed. `native_finish.py` requires a usable measurement before applying gain and stops on digital silence. These checks are technical evidence. Record human listening approval separately using the passages that need a decision.
+
 Tested on the sandbox exports (landscape 15.5 s, portrait 9 s: PASS) and on a synthetic file with planted defects. That file was correctly failed on resolution, fps, duration, a 1 s black gap and +5.5 dBTP clipping, and warned on untagged colour, 44.1 kHz mono audio and a 1 s dropout. Limits: blackdetect needs at least 0.1 s of near-black, so a one-frame dip midpoint is not reported. Colour sampling is a mean every 2 s, so it catches drift and mismatched shots, not local problems.
 
 ### Shot-level QA from the plan

@@ -768,14 +768,33 @@ def mix_filtergraph(sources, master=None, keep=False):
 
 
 def parse_ebur128_summary(err):
-    summary = err[err.rfind("Summary:"):]
-    try:
-        i = re.search(r"I:\s+(-?[\d.]+|-inf) LUFS", summary).group(1)
-        lra = re.search(r"LRA:\s+(-?[\d.]+) LU", summary).group(1)
-        tp = re.search(r"Peak:\s+(-?[\d.]+|-inf) dBFS", summary).group(1)
-    except AttributeError:
+    """Parse the final integrated loudness and true peak, retaining -inf for digital silence."""
+    _, marker, summary = err.rpartition("Summary:")
+    if not marker:
         return None
-    return {"I": num(i), "LRA": num(lra), "TP": num(tp)}
+    level = r"(-?\d+(?:\.\d+)?|-inf)"
+    i = re.search(rf"^[ \t]*I:[ \t]+{level} LUFS[ \t]*$", summary, re.MULTILINE)
+    lra = re.search(r"^[ \t]*LRA:[ \t]+(-?\d+(?:\.\d+)?) LU[ \t]*$", summary, re.MULTILINE)
+    tp = re.search(rf"^[ \t]*True peak:[ \t]*\n[ \t]*Peak:[ \t]+{level} dBFS[ \t]*$", summary, re.MULTILINE)
+    if not i or not tp:
+        return None
+    return {"I": float(i[1]), "LRA": float(lra[1]) if lra else None, "TP": float(tp[1])}
+
+
+def audio_measurement_error(returncode, stderr):
+    """Find failures in a whole-stream FFmpeg measurement run with -loglevel level+info."""
+    # Some demuxers log errors (for example, premature Matroska EOF) and still exit 0.
+    diagnostic = re.search(r"^(?:\[[^\]\r\n]+ @ [^\]\r\n]+\] )?\[(?:error|fatal|panic)\] ([^\r\n]+)",
+                           stderr, re.MULTILINE)
+    if diagnostic:
+        return f"FFmpeg audio analysis failed (exit {returncode}). {diagnostic[1].strip()[:200]}"
+    if returncode:
+        return f"FFmpeg exited {returncode} during audio analysis"
+    summaries = re.findall(r"^(?:\[Parsed_ebur128_[^\]\r\n]+\] )?(?:\[info\] )?Summary:[ \t]*$",
+                           stderr, re.MULTILINE)
+    if len(summaries) > 1:
+        return "FFmpeg produced multiple EBU R128 summaries. No single measurement covers the full audio stream."
+    return None
 
 
 def measure_mix(sources, master=None, duration=None, keep_stems=None):
@@ -819,8 +838,11 @@ def measure_mix(sources, master=None, duration=None, keep_stems=None):
     cmd += ["-map", "[out]", *limit, "-f", "null", "-"]
     rc, _, err = sh(cmd)
     res = parse_ebur128_summary(err)
-    if rc != 0 or res is None:
+    if rc != 0 or res is None or res["LRA"] is None:
         raise RuntimeError(f"mix measurement failed (ffmpeg exit {rc}): {err.strip()[-400:]}")
+    for metric in ("I", "TP"):
+        if res[metric] == -math.inf:
+            res[metric] = -120.0
     res.update(sources=len(sources), stems=stems)
     return res
 

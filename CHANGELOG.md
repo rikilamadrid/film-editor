@@ -6,6 +6,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Fixed
+
+- Export QA fails when FFmpeg cannot complete the required loudness and true-peak measurements. Native finishing stops before gain correction or publication when it lacks a usable measurement. A successful measurement of digital silence is reported separately.
+
 ## 1.16.1 — 2026-12-03
 
 ### Changed
