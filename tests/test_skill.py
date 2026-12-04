@@ -368,7 +368,8 @@ COMPAT = ROOT / "compat" / "film-editor"
 
 @case
 def install_reinstall_uninstall_roundtrip():
-    with tempfile.TemporaryDirectory() as t:
+    # Status words can appear in the generated paths as well as in the status column.
+    with tempfile.TemporaryDirectory(prefix="install-ok-linked-") as t:
         home = Path(t)
         rc, out = install(home)
         assert rc == 0, out
@@ -380,7 +381,8 @@ def install_reinstall_uninstall_roundtrip():
         assert lagents.resolve() == COMPAT and lclaude.resolve() == COMPAT       # legacy /film-editor
         assert (lclaude / ".." / ".." / "SKILL.md").resolve() != (lclaude / "SKILL.md").resolve()
         rc, out = install(home)
-        assert rc == 0 and "linked" not in out and out.count("ok") == 4, out
+        statuses = [line.split(maxsplit=1)[0] for line in out.splitlines() if line.strip()]
+        assert rc == 0 and statuses == ["ok"] * 4, out
         alt = home / ".claude-alt/skills"
         rc, out = install(home, "--claude-dir", home / ".claude-alt")
         assert rc == 0 and (alt / "splice87").resolve() == ROOT and (alt / "film-editor").resolve() == COMPAT, out
