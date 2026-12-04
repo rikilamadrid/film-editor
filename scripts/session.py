@@ -60,6 +60,7 @@ import subprocess
 import sys
 import time
 import tomllib
+import unicodedata
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from splice_home import data_home, default_home  # noqa: E402
@@ -1124,14 +1125,47 @@ def abandon_tasks(project, env, note):
     return ids
 
 
-def phase_evidence(project, files):
+def phase_paths(project, files):
     paths = []
     for raw in dict.fromkeys(files or []):
         path = (project / raw).resolve()
-        if not path.is_relative_to(project) or not path.is_file() or path.stat().st_size == 0:
-            raise ValueError(f"missing or empty project evidence: {raw}")
+        if not path.is_relative_to(project) or path == project:
+            raise ValueError(f"evidence must be a file inside the project: {raw}")
         paths.append(path.relative_to(project).as_posix())
     return paths
+
+
+def phase_evidence(project, files, missing_ok=False):
+    result = {}
+    for rel in phase_paths(project, files):
+        path = project / rel
+        if not path.is_file() or path.stat().st_size == 0:
+            if missing_ok and (not path.exists() or path.is_file()):
+                result[rel] = None
+                continue
+            raise ValueError(f"missing or empty project evidence: {rel}")
+        before = path.stat()
+        with path.open("rb") as source:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+        after = path.stat()
+        if (not os.path.samestat(before, after) or before.st_size != after.st_size
+                or before.st_mtime_ns != after.st_mtime_ns or before.st_ctime_ns != after.st_ctime_ns):
+            raise ValueError(f"project evidence changed while it was read: {rel}")
+        result[rel] = digest
+    return result
+
+
+def phase_lease(project, env, phase, rebind=False):
+    app = phase.get("application")
+    if not app:
+        return
+    state, lease = lease_state(application_lease_path(app), env)
+    generation = (lease or {}).get("generation")
+    if state != "mine" or lease.get("project") != str(project) or type(generation) is not int:
+        raise ValueError(f"this phase requires the current {app} lease for the project")
+    if not rebind and phase.get("app_generation") != generation:
+        raise ValueError(f"the {app} lease generation changed; reclaim the phase under the current lease")
+    phase["app_generation"] = generation
 
 
 def phase_route(a, harness):
@@ -1157,26 +1191,20 @@ def phase_start(project, a, env, tasks):
         if a.max_workers is not None or a.application:
             raise ValueError("phase worker and application settings require --criteria")
         return None
-    criteria = []
-    for path in a.criteria:
-        expected = (project / path).resolve()
-        if not expected.is_relative_to(project) or expected == project:
-            raise ValueError(f"criteria must point to a project evidence file: {path}")
-        criteria.append(expected.relative_to(project).as_posix())
+    criteria = phase_paths(project, a.criteria)
     if a.max_workers is not None and a.max_workers < 1:
         raise ValueError("--max-workers must be positive")
     if a.application:
-        state, lease = lease_state(application_lease_path(a.application), env)
-        if state != "mine" or lease.get("project") != str(project):
-            raise ValueError(f"this phase requires the current {a.application} lease for the project")
         if any(t.get("status") != "done" and (t.get("phase") or {}).get("application") == a.application
                for t in tasks.values()):
             raise ValueError(f"another phase still records work on {a.application}")
-    return {"criteria": list(dict.fromkeys(criteria)), "max_workers": a.max_workers or 1, "peak_workers": 0,
-            "application": a.application, "runs": {}}
+    phase = {"criteria": criteria, "baseline": phase_evidence(project, criteria, missing_ok=True),
+             "max_workers": a.max_workers or 1, "peak_workers": 0, "application": a.application, "runs": {}}
+    phase_lease(project, env, phase, rebind=True)
+    return phase
 
 
-def phase_worker(project, a, env, task):
+def phase_worker(project, a, env, task, tasks):
     phase = task.get("phase")
     if not phase or task["status"] != "running":
         raise ValueError("worker runs require a running phase")
@@ -1184,16 +1212,24 @@ def phase_worker(project, a, env, task):
         raise ValueError("give the actual worker and owned run IDs")
     runs = phase["runs"]
     if a.action == "dispatch":
-        if a.run_id in runs or any(r["worker_id"] == a.worker_id and r["status"] == "running" for r in runs.values()):
+        all_runs = [row for t in tasks.values() for row in (t.get("phase") or {}).get("runs", {}).items()]
+        if any(run_id == a.run_id or (r["worker_id"] == a.worker_id and r["status"] == "running")
+               for run_id, r in all_runs):
             raise ValueError("the run ID or a running worker with that ID is already recorded")
         active = sum(r["status"] == "running" for r in runs.values())
         if active >= phase["max_workers"]:
             raise ValueError("the phase's concurrent worker limit is already reached")
-        if not a.mechanism or (a.budget_tokens is not None and a.budget_tokens < 1):
-            raise ValueError("give the worker mechanism and use a positive token budget when recording one")
+        if not (a.mechanism and a.files) or (a.budget_tokens is not None and a.budget_tokens < 1):
+            raise ValueError("give the worker mechanism and owned outputs, with a positive token budget when available")
+        outputs = phase_paths(project, a.files)
+        occupied = {unicodedata.normalize("NFC", p).casefold() for _, r in all_runs if r["status"] == "running"
+                    for p in r["outputs"]}
+        if any(unicodedata.normalize("NFC", p).casefold() in occupied for p in outputs):
+            raise ValueError("another active worker owns a declared output")
         runs[a.run_id] = {"worker_id": a.worker_id, "harness": env["harness"], "mechanism": a.mechanism,
                          "profile": a.profile, "status": "running", "started_at": now(),
-                         "dependencies": a.dependencies or [], "outputs": a.files or [],
+                         "dependencies": a.dependencies or [], "outputs": outputs,
+                         "baseline": phase_evidence(project, list(dict.fromkeys(outputs + phase["criteria"])), missing_ok=True),
                          "budget_tokens": a.budget_tokens if a.budget_tokens is not None else "unknown",
                          **phase_route(a, env["harness"])}
         phase["peak_workers"] = max(active + 1, phase.get("peak_workers", 0))
@@ -1206,10 +1242,13 @@ def phase_worker(project, a, env, task):
         if (a.outcome == "done" and not a.evidence) or (a.outcome != "done" and not (a.note or "").strip()):
             raise ValueError("record completion evidence or describe why the run stopped")
         evidence = phase_evidence(project, a.evidence)
-        if a.outcome == "done" and not set(phase_evidence(project, run["outputs"])).issubset(evidence):
+        if a.outcome == "done" and not set(run["outputs"]).issubset(evidence):
             raise ValueError("completion evidence must include the worker's declared outputs")
+        if a.outcome == "done" and not a.reuse_evidence and any(run["baseline"].get(p) == digest for p, digest in evidence.items()):
+            raise ValueError("worker evidence predates dispatch; record intentional reuse explicitly")
         over_budget = run["budget_tokens"] != "unknown" and a.observed_tokens is not None and a.observed_tokens > run["budget_tokens"]
-        run.update(status=a.outcome, finished_at=now(), evidence=evidence, note=a.note or "", over_budget=over_budget,
+        run.update(status=a.outcome, finished_at=now(), evidence=evidence, reuse_evidence=a.reuse_evidence,
+                   note=a.note or "", over_budget=over_budget,
                    actual_model=a.actual_model or "unknown", actual_effort=a.actual_effort or "unknown",
                    observed_tokens=a.observed_tokens if a.observed_tokens is not None else "unknown")
     task["updated_at"] = now()
@@ -1266,6 +1305,13 @@ def cmd_task(a):
                 return 1
             if a.action == "reclaim":
                 if same_process(t.get("owner"), env):
+                    if phase := t.get("phase"):
+                        if t.get("status") == "done":
+                            raise ValueError("the phase is already complete")
+                        phase_lease(project, env, phase, rebind=True)
+                        t.update(status="running", updated_at=stamp)
+                        t.setdefault("history", []).append({"at": stamp, "event": "reclaim", "by": me})
+                        save(path, data)
                     print(f"task {a.id} is already yours")
                     return 0
                 if t.get("status") == "done":
@@ -1275,6 +1321,8 @@ def cmd_task(a):
                 if not why:
                     print(f"BLOCKED: the owner of {a.id} ({describe(t.get('owner'))}) is still running or cannot be checked.")
                     return 2
+                if phase := t.get("phase"):
+                    phase_lease(project, env, phase, rebind=True)
                 t.setdefault("history", []).append({"at": stamp, "event": "reclaim", "from": t.get("owner"), "by": me, "reason": why})
                 t.update(owner=me, status="running", updated_at=stamp)
                 log_event(project, {"event": "task-reclaim", "task": a.id, "from": t["history"][-1]["from"], "by": env,
@@ -1283,6 +1331,8 @@ def cmd_task(a):
                 view, _ = task_view(t, env)
                 print(f"BLOCKED: task {a.id} belongs to {describe(t.get('owner'))} ({view}).")
                 return 2
+            elif phase := t.get("phase"):
+                phase_lease(project, env, phase)
             if a.files:
                 t["files"] = list(dict.fromkeys((t.get("files") or []) + a.files))
             if a.note is not None:
@@ -1291,10 +1341,19 @@ def cmd_task(a):
                 if phase := t.get("phase"):
                     if any(r["status"] == "running" for r in phase["runs"].values()):
                         raise ValueError("phase still has active worker runs")
-                    phase["evidence"] = phase_evidence(project, phase["criteria"])
+                    evidence = phase_evidence(project, phase["criteria"])
+                    if not a.reuse_evidence and any(phase["baseline"].get(p) == digest for p, digest in evidence.items()):
+                        raise ValueError("phase evidence predates the phase; record intentional reuse explicitly")
+                    verified = {}
+                    for run in sorted(phase["runs"].values(), key=lambda r: r.get("finished_at", "")):
+                        if run["status"] == "done":
+                            verified.update(run["evidence"])
+                    if verified and phase_evidence(project, verified) != verified:
+                        raise ValueError("worker evidence changed after completion")
+                    phase.update(evidence=evidence, reuse_evidence=a.reuse_evidence)
                 t["status"] = "done"
             elif a.action in ("dispatch", "complete-worker"):
-                phase_worker(project, a, env, t)
+                phase_worker(project, a, env, t, tasks)
             elif a.action == "update" and t.get("status") == "abandoned":
                 t["status"] = "running"
             t["updated_at"] = stamp
@@ -1668,7 +1727,7 @@ def main():
     s.add_argument("--note", help="what it is doing or where it stopped")
     s.add_argument("--criteria", nargs="+", help="required project evidence files for a phase")
     s.add_argument("--max-workers", type=int, help="maximum active worker runs for a phase (default 1)")
-    s.add_argument("--application", choices=["premiere", "after-effects", "photoshop", "media-encoder"])
+    s.add_argument("--application", choices=["premiere"])
     s.add_argument("--worker-id")
     s.add_argument("--run-id")
     s.add_argument("--mechanism")
@@ -1683,6 +1742,7 @@ def main():
     s.add_argument("--observed-tokens", type=int)
     s.add_argument("--evidence", nargs="+")
     s.add_argument("--outcome", choices=["done", "failed", "cancelled"], default="done")
+    s.add_argument("--reuse-evidence", action="store_true", help="explicitly accept existing evidence for this completion")
     s = sub.add_parser("connector", help="record or check where this machine's premiere-connector MCP server lives")
     s.add_argument("--node", help="path to the node binary that runs the server")
     s.add_argument("--server", help="path to the server entry point (prmcp: dist/server.js)")

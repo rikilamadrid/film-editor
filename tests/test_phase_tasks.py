@@ -19,7 +19,7 @@ class PhaseTasks(unittest.TestCase):
         self.project = Path(scratch.name).resolve()
         (self.project / "CLAUDE.md").write_text("Synthetic project\n")
         self.env = {"harness": "codex", "config_dir": "synthetic", "pid": 10, "pid_started": "today"}
-        self.lease = {"project": str(self.project)}
+        self.lease = {"project": str(self.project), "generation": 1}
 
     def invoke(self, action, *args, phase="picture-lock", ok=0):
         argv = ["session.py", "task", action, "--project", str(self.project), "--id", phase, *args]
@@ -51,18 +51,39 @@ class PhaseTasks(unittest.TestCase):
         record = phase["runs"]["dispatch-1"]
         self.assertEqual((record["requested_effort"], record["actual_effort"]), ("low", "unknown"))
         self.assertTrue(record["over_budget"])
-        self.assertEqual(phase["evidence"], ["final.txt"])
+        self.assertEqual(set(phase["evidence"]), {"final.txt"})
         self.invoke("complete-worker", "--run-id", "dispatch-1", "--worker-id", "worker-a", "--evidence", "final.txt", ok=2)
 
     def test_app_phase_uses_project_lease_identity_and_serializes_changes(self):
         self.lease["project"] = "/another-project"
-        self.invoke("start", "--criteria", "first.txt", "--application", "photoshop", ok=2)
+        self.invoke("start", "--criteria", "first.txt", "--application", "premiere", ok=2)
         self.lease["project"] = str(self.project)
-        self.invoke("start", "--criteria", "first.txt", "--application", "photoshop")
-        self.invoke("start", "--criteria", "next.txt", "--application", "photoshop", phase="next", ok=2)
+        self.invoke("start", "--criteria", "first.txt", "--application", "premiere")
+        self.invoke("start", "--criteria", "next.txt", "--application", "premiere", phase="next", ok=2)
         (self.project / "first.txt").write_text("checked render")
+        self.lease["generation"] = 2
+        self.invoke("done", ok=2)
+        self.invoke("reclaim")
         self.invoke("done")
-        self.invoke("start", "--criteria", "next.txt", "--application", "photoshop", phase="next")
+        self.invoke("start", "--criteria", "next.txt", "--application", "premiere", phase="next")
+
+    def test_existing_or_replaced_artifacts_do_not_satisfy_new_work_automatically(self):
+        evidence = self.project / "final.txt"
+        evidence.write_text("old")
+        self.invoke("start", "--criteria", "final.txt", "--max-workers", "2")
+        self.invoke("dispatch", "--run-id", "one", "--worker-id", "agent-1", "--mechanism", "native", "--files", "final.txt")
+        self.invoke("dispatch", "--run-id", "two", "--worker-id", "agent-2", "--mechanism", "native",
+                    "--files", "FINAL.TXT", ok=2)
+        self.invoke("start", "--criteria", "other.txt", phase="other")
+        self.invoke("dispatch", "--run-id", "one", "--worker-id", "agent-2", "--mechanism", "native",
+                    "--files", "other.txt", phase="other", ok=2)
+        self.invoke("complete-worker", "--run-id", "one", "--worker-id", "agent-1", "--evidence", "final.txt", ok=2)
+        evidence.write_text("verified")
+        self.invoke("complete-worker", "--run-id", "one", "--worker-id", "agent-1", "--evidence", "final.txt")
+        evidence.write_text("replaced")
+        self.invoke("done", ok=2)
+        evidence.write_text("verified")
+        self.invoke("done")
 
 
 if __name__ == "__main__":
