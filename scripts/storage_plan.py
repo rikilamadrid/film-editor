@@ -204,7 +204,7 @@ def report(production):
     return {'production': str(prod), 'total_bytes': total, 'by_category': rows}
 
 
-def retention_plan(production, keep=2):
+def retention_report(production, keep=2):
     """Dry run using validated editions and cleanup's existing dependency discovery."""
     import cleanup
     import storage
@@ -301,6 +301,12 @@ def retention_plan(production, keep=2):
                 continue
             retained.append(dict(row, reason=reason))
     return {'dry_run': True, 'candidates': releasable, 'retained': retained, 'dependency_blockers': ctx.blockers}
+
+
+def retention_plan(production, keep=2):
+    """List candidate paths for callers that pass them to hold."""
+    root = Path(production).resolve(strict=True)
+    return [dict(row, path=str(root / row['path'])) for row in retention_report(root, keep)['candidates']]
 
 
 def publish_output(src, out):
@@ -404,6 +410,7 @@ def main():
     p.add_argument('--size', default='1920x1080'); p.add_argument('--fps', type=float, default=30); p.add_argument('--path', default='.')
     p = sub.add_parser('report'); p.add_argument('production')
     p = sub.add_parser('retention'); p.add_argument('production'); p.add_argument('--keep', type=int, default=2)
+    p.add_argument('--report', action='store_true', help='include retained files, digest evidence and blockers')
     p = sub.add_parser('hold'); p.add_argument('--holding', required=True); p.add_argument('paths', nargs='+')
     p = sub.add_parser('restore'); p.add_argument('holding')
     sub.add_parser('volumes')
@@ -416,7 +423,7 @@ def main():
         elif a.cmd == 'report':
             out = report(a.production)
         elif a.cmd == 'retention':
-            out = retention_plan(a.production, a.keep)
+            out = (retention_report if a.report else retention_plan)(a.production, a.keep)
         elif a.cmd == 'hold':
             out = hold(a.paths, a.holding)
         elif a.cmd == 'restore':

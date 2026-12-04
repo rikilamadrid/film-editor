@@ -95,7 +95,7 @@ class EditionRetention(unittest.TestCase):
             (superseded / "stale.mp4").write_bytes(b"changed")
             prproj(root / "Synthetic.prproj", {"Synthetic v05": [superseded / "referenced.mp4"]})
             jwrite(root / C.VERSIONS_FILE, {"kind": C.VERSIONS_KIND, "films": {"*": {"approved": "v02"}}})
-            report = SP.retention_plan(root)
+            report = SP.retention_report(root)
             self.assertEqual([Path(row["path"]).stem for row in report["candidates"]], ["older"])
             self.assertTrue(report["dry_run"])
             self.assertTrue((superseded / "older.mp4").exists())
@@ -107,25 +107,25 @@ class EditionRetention(unittest.TestCase):
             jwrite(collision.with_suffix(".qa.json"), {"edition": {"format": "YouTube", "version": "v04"},
                                                        "sha256": S.sha256_file(collision),
                                                        "results": [{"level": "PASS", "check": "decode"}]})
-            report = SP.retention_plan(root)
+            report = SP.retention_report(root)
             kept = {Path(row["path"]).stem: row["reason"] for row in report["retained"]}
             self.assertEqual(kept["referenced"], "latest or rollback edition")
             self.assertEqual(kept["ambiguous-v04"], "conflicting content for this edition version")
 
             package = root / "exports" / "delivery.json"
             package.write_text("{malformed")
-            self.assertEqual(SP.retention_plan(root)["candidates"], [])
+            self.assertEqual(SP.retention_report(root)["candidates"], [])
             jwrite(package, {"kind": "film-editor/delivery-package", "master": "exports/superseded/latest.mp4",
                              "exports": [{"file": "exports/superseded/OLDER.mp4"}]})
             with mock.patch.object(C, "delivery_paths", return_value=(set(), set(), True)):
-                self.assertEqual(SP.retention_plan(root)["candidates"], [])
+                self.assertEqual(SP.retention_report(root)["candidates"], [])
             package.unlink()
 
             jwrite(root / C.VERSIONS_FILE, {"kind": C.VERSIONS_KIND, "films": {"*": {"approved": "v02", "keep": ["v01"]}}})
-            self.assertEqual(SP.retention_plan(root)["candidates"], [])
+            self.assertEqual(SP.retention_report(root)["candidates"], [])
 
             (root / "Synthetic.prproj").write_bytes(b"unreadable project")
-            self.assertEqual(SP.retention_plan(root)["candidates"], [])
+            self.assertEqual(SP.retention_report(root)["candidates"], [])
 
     def test_no_hardlinks_publishes_by_exclusive_rename(self):
         with tempfile.TemporaryDirectory() as temp:
