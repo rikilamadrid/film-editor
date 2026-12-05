@@ -5,6 +5,7 @@
 """
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -19,6 +20,8 @@ SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / "scripts"))
 from test_build_resume import PNG  # noqa: E402
 import native_build as nb  # noqa: E402
+from backends import Unsupported  # noqa: E402
+from backends import premiere_native as adapter  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fe_testkit import ModuleEnv, fake_audio_meter  # noqa: E402
 # storage gate: tests are not a low-disk production. Applied while the tests run, never at import (fe_testkit)
@@ -333,6 +336,80 @@ class Build(unittest.TestCase):
     def calls(self, tool=None):
         msgs = [json.loads(l) for l in self.log.read_text().splitlines()]
         return [m["params"] for m in msgs if m.get("method") == "tools/call" and (tool is None or m["params"]["name"] == tool)]
+
+    def test_canonical_track_identity_and_exact_span_through_fake_connector(self):
+        media = self.tmp / "photo.png"
+        media.write_bytes(PNG)
+        production = {
+            "version": 1, "width": 1920, "height": 1080,
+            "rate": {"numerator": 30000, "denominator": 1001},
+            "tracks": [{"id": "lower", "kind": "video"}, {"id": "upper", "kind": "video"}],
+            "media": [{"id": "photo", "kind": "image", "file": media.name, "sha256": hashlib.sha256(PNG).hexdigest()}],
+            "clips": [{"id": "still", "track": "upper", "media": "photo", "start_frame": 30, "duration_frames": 45}],
+        }
+        compiled = adapter.compile_plan(production, self.tmp)
+        self.assertIsInstance(compiled, dict, compiled)
+        self.assertEqual(compiled["fps"], "30000/1001")
+        self.pkg.write_text("{}")
+        self.plan.write_text(json.dumps(compiled))
+        rc, out, err = self.build("--save", "--no-limiter")
+        self.assertEqual(rc, 0, out + err)
+        report = json.loads((self.tmp / "build_Test_v01.json").read_text())
+        self.assertEqual(report["observed_clips"][0]["trackIndex"], 1)
+        self.assertTrue(adapter.verify(production, report)["ok"])
+        report["observed_clips"][0]["projectItemId"] = "wrong-item"
+        self.assertTrue(any("source identity" in c["reason"] for c in adapter.verify(production, report)["content"]))
+        report["observed_clips"][0]["projectItemId"] = report["observed_sources"]["still"]["projectItemId"]
+        report["observed_clips"][0]["start"] += 1001 / 30000
+        self.assertTrue(adapter.verify(production, report)["misplaced"])
+        production["clips"][0]["layout"] = {"test": True}
+        refusal = adapter.compile_plan(production, self.tmp)
+        self.assertIsInstance(refusal, Unsupported)
+        self.assertIn("layout", refusal.reason)
+
+    def test_canonical_compile_refuses_equal_basenames_and_preserves_a_mixed_rate_trim(self):
+        for directory in ("left", "right"):
+            folder = self.tmp / directory
+            folder.mkdir()
+            (folder / "shared.mov").write_bytes(directory.encode())
+        doc = {"version": 1, "width": 1920, "height": 1080, "fps": 30,
+               "tracks": [{"id": "V1", "kind": "video"}],
+               "media": [{"id": name, "kind": "video", "file": f"{name}/shared.mov",
+                          "rate": {"numerator": 30000, "denominator": 1001}} for name in ("left", "right")],
+               "clips": [{"id": name + "-cut", "track": "V1", "media": name, "start_frame": n * 1001,
+                           "duration_frames": 1001, "in_frame": 2, "out_frame": 1002}
+                          for n, name in enumerate(("left", "right"))]}
+        result = adapter.compile_plan(doc, self.tmp)
+        self.assertIsInstance(result, Unsupported)
+        self.assertIn("same Premiere basename", result.reason)
+        doc["clips"].pop()
+        plan = adapter.compile_plan(doc, self.tmp)
+        shot = plan["video"][0]
+        self.assertAlmostEqual(nb.source_range(shot, "video", 30)[0], 2 * 1001 / 30000)
+        self.assertNotEqual(nb.source_range(shot, "video", 30)[0], 2 / 30)
+        doc["clips"][0].update(duration_frames=1000)
+        self.assertIn("normal-speed placement", adapter.compile_plan(doc, self.tmp).reason)
+
+    def test_canonical_build_refuses_a_same_size_wrong_existing_project_item_before_mutation(self):
+        good_dir, other_dir = self.tmp / "good", self.tmp / "other"
+        good_dir.mkdir()
+        other_dir.mkdir()
+        good, wrong = good_dir / "photo.png", other_dir / "photo.png"
+        good.write_bytes(PNG)
+        wrong.write_bytes(b"x" * len(PNG))
+        plan = {"size": [1920, 1080], "fps": 30, "canonical_tracks": [{"id": "V1", "kind": "video"}],
+                "video": [{"kind": "img", "id": "still", "src": good.name, "path": str(good), "t0": 0, "t1": 1,
+                           "track_id": "V1", "source_sha256": hashlib.sha256(PNG).hexdigest()}]}
+        self.plan.write_text(json.dumps(plan))
+        self.pkg.write_text("{}")
+        state = self.tmp / "wrong-source.json"
+        state.write_text(json.dumps({"locked": [], "bins": [], "volumes": {},
+                                     "items": {"photo.png": {"name": "photo.png", "nodeId": "foreign", "type": "file",
+                                                             "mediaPath": str(wrong)}}}))
+        rc, out, err = self.build(FAKE_STATE=str(state))
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("verified path and digest", err)
+        self.assertFalse(any(self.calls(name) for name in ("import_media", "create_sequence", "overwrite_clip", "save_project")))
 
     def test_full_build_removes_linked_halves_and_reads_back_clean(self):
         state = self.tmp / "linked.json"

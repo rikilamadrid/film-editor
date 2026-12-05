@@ -413,7 +413,9 @@ class StaleLeases(Base):
             self.assertTrue(d["lease_notes"])
             self.assertIn("startup takes it over by itself", self.run_splice("status"))
             self.assertIn("note:", self.run_splice("resume"))
-            rep = json.loads(self.run_splice("doctor", "--json", project=False))
+            plain = json.loads(self.run_splice("doctor", "--json", project=False))   # runs no program: cannot see a zombie
+            self.assertTrue([b for b in plain["blockers"] if "premiere" in b and "--deep" in b], plain["blockers"])
+            rep = json.loads(self.run_splice("doctor", "--json", "--deep", project=False))
             self.assertEqual(rep["adobe"]["premiere"]["lease"], "stale")
             self.assertTrue(rep["stale_leases"])
             self.assertFalse([b for b in rep["blockers"] if "premiere" in b])

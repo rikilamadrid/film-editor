@@ -1,0 +1,244 @@
+{
+ "schema": "splice87.backend/1",
+ "id": "premiere-native",
+ "name": "Adobe Premiere Pro via the SPLICE 87 connector",
+ "kind": "editor",
+ "role": "editor",
+ "summary": "The established editable-timeline backend: native_build.py builds a native sequence through the Premiere connector; edit_build.py writes FCP7 XML.",
+ "evidence_basis": [
+  "references/capability-matrix.md (evidence keys P, X)",
+  "references/premiere.md (live validation in a disposable sandbox project)",
+  "docs/architecture.md"
+ ],
+ "dependencies": [
+  {
+   "name": "Adobe Premiere Pro",
+   "required": true,
+   "detect": {
+    "type": "app",
+    "globs": [
+     "Adobe Premiere Pro*/Adobe Premiere Pro*.app",
+     "Adobe Premiere Pro*.app"
+    ]
+   },
+   "licence": "Adobe commercial subscription, not bundled",
+   "note": "discover only finds the app; the connector, panel and lease are checked by session.py preflight/startup, which launch Premiere and are never run by discovery"
+  },
+  {
+   "name": "ffmpeg",
+   "required": true,
+   "detect": {
+    "type": "binary",
+    "names": [
+     "ffmpeg"
+    ],
+    "version_args": [
+     "-version"
+    ]
+   },
+   "licence": "LGPL/GPL by build, user-installed",
+   "note": "used by edit_build.py and verification"
+  },
+  {
+   "name": "python3 (3.11+)",
+   "required": true,
+   "detect": {
+    "type": "binary",
+    "names": [
+     "python3"
+    ],
+    "version_args": [
+     "--version"
+    ]
+   },
+   "licence": "PSF",
+   "note": ""
+  }
+ ],
+ "ops": {
+  "supported": [
+   {
+    "op": "clip",
+    "editability": "native",
+    "validation": "native-tested",
+    "evidence": [
+     "capability-matrix.md: cuts and clip timing stay editable in Premiere (evidence P)"
+    ],
+    "note": ""
+   },
+   {
+    "op": "clip.move",
+    "editability": "native",
+    "validation": "native-tested",
+    "evidence": [
+     "capability-matrix.md: static Motion transforms remain editable; edit_build.py native.json positions are applied with set_clip_transform and read back"
+    ],
+    "note": "static transforms; keyframed pan/scale is not claimed here"
+   },
+   {
+    "op": "clip.layout",
+    "editability": "native",
+    "validation": "native-tested",
+    "evidence": [
+     "capability-matrix.md row D: five original photographs placed as individual editable clips (static placement and compositing)"
+    ],
+    "note": "polaroid frames and shadows are rendered art, not native shapes"
+   },
+   {
+    "op": "transition.crossfade",
+    "editability": "native",
+    "validation": "native-tested",
+    "evidence": [
+     "capability-matrix.md evidence X: Constant Power transition imported exactly"
+    ],
+    "note": ""
+   },
+   {
+    "op": "audio.music",
+    "editability": "native",
+    "validation": "native-tested",
+    "evidence": [
+     "capability-matrix.md: volume keyframes stay editable; X: Audio Levels keyframes imported"
+    ],
+    "note": ""
+   },
+   {
+    "op": "audio.fade",
+    "editability": "native",
+    "validation": "native-tested",
+    "evidence": [
+     "capability-matrix.md evidence X: Audio Levels keyframes"
+    ],
+    "note": ""
+   },
+   {
+    "op": "audio.duck",
+    "editability": "native",
+    "validation": "implemented",
+    "evidence": [
+     "edit_build.py ducks music 13 dB under sync shots as volume keyframes (capability-matrix.md volume keyframes)"
+    ],
+    "note": "keyframes written from the plan, not detected from audio"
+   },
+   {
+    "op": "audio.sfx",
+    "editability": "native",
+    "validation": "implemented",
+    "evidence": [
+     "capability-matrix.md: SFX stems placed as audio clips"
+    ],
+    "note": "wave reports did not re-test this here"
+   }
+  ],
+  "unsupported": [
+   {
+    "op": "reframe.follow",
+    "reason": "tracked reframing is planned by reframe.py/frame_track.py; the connector applies static positions only, keyframed follow is not demonstrated"
+   },
+   {
+    "op": "matte",
+    "reason": "capability-matrix.md: tracked masks and mattes are M (manual) with no demonstrated automated route"
+   },
+   {
+    "op": "transition.mask_reveal",
+    "reason": "needs a native matte, which is manual here"
+   },
+   {
+    "op": "transition.whip_pan",
+    "reason": "no native whip in the connector workflow; use a rendered join (ffmpeg-composite)"
+   },
+   {
+    "op": "title.counter",
+    "reason": "no native text layer; a stepped counter would have to be a rendered overlay"
+   },
+   {
+    "op": "shape.polyline",
+    "reason": "no native shape layers in this connector workflow"
+   },
+   {
+    "op": "shape.ellipse",
+    "reason": "no native shape layers in this connector workflow"
+   },
+   {
+    "op": "title",
+    "reason": "no native text, shape or map layers through this connector (capability-matrix.md): an engine (kit-swift, web-render) renders it and Premiere places the overlay; editable only through the retained source JSON"
+   },
+   {
+    "op": "title.plate",
+    "reason": "no native text, shape or map layers through this connector (capability-matrix.md): an engine (kit-swift, web-render) renders it and Premiere places the overlay; editable only through the retained source JSON"
+   },
+   {
+    "op": "map",
+    "reason": "no native text, shape or map layers through this connector (capability-matrix.md): an engine (kit-swift, web-render) renders it and Premiere places the overlay; editable only through the retained source JSON"
+   }
+  ]
+ },
+ "native_editing": [
+  {
+   "capability": "cuts, clip timing, static Motion transforms",
+   "validation": "native-tested",
+   "note": "remain editable in Premiere",
+   "evidence": [
+    "capability-matrix.md (P)"
+   ]
+  },
+  {
+   "capability": "volume keyframes",
+   "validation": "native-tested",
+   "note": "editable",
+   "evidence": [
+    "capability-matrix.md (P, X)"
+   ]
+  },
+  {
+   "capability": "native text / shape layers",
+   "validation": "researched",
+   "note": "not available through this connector",
+   "evidence": [
+    "capability-matrix.md"
+   ]
+  }
+ ],
+ "rendering": [
+  {
+   "capability": "export through Premiere / Media Encoder",
+   "validation": "native-tested",
+   "note": "exports run from Premiere, one at a time",
+   "evidence": [
+    "references/premiere.md"
+   ]
+  }
+ ],
+ "manual_interventions": [
+  {
+   "op": "matte",
+   "who": "editor",
+   "doc": "references/capability-matrix.md (M: manual Premiere masking/roto)"
+  },
+  {
+   "op": "session start",
+   "who": "director",
+   "doc": "a modal dialog in Premiere blocks the connector; the director dismisses it (SKILL.md startup)"
+  }
+ ],
+ "resources": {
+  "needs_app_lease": true,
+  "concurrency": 1,
+  "needs_network": false,
+  "note": "one operator at a time holds the Premiere lease; storage tiers can refuse renders"
+ },
+ "portability": {
+  "requires_app": true,
+  "os": [
+   "macos"
+  ],
+  "note": "the sequence lives in a .prproj; FCP7 XML from edit_build.py is importable elsewhere (claimed, see resolve-import)"
+ },
+ "licence_notes": [
+  "Adobe Premiere Pro is commercial software the director licenses; SPLICE 87 bundles none of it."
+ ],
+ "validation": {
+  "overall": "native-tested",
+  "not_production_proven_here": "Wave reports exercised the independent backends; no new Premiere run was made for this manifest. Statuses restate capability-matrix.md."
+ }
+}

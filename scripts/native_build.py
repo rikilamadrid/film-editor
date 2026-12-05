@@ -52,6 +52,7 @@ import re
 import subprocess
 import sys
 import time
+import unicodedata
 from fractions import Fraction
 from pathlib import Path
 
@@ -451,8 +452,27 @@ def extract_stills(vids, plan_path, media_root=None, stills_bin="02 Photos/Still
     return vids
 
 
-def layout(vids, auds, fps):
-    """Track allocation for the whole plan: picture tiers, then graphics above them, then audio tiers."""
+def explicit_layout(items, tracks, kind, fps):
+    """Allocate declared native tracks for a canonical adapter plan."""
+    scoped = [t for t in tracks if t["kind"] == kind]
+    lanes = {t["id"]: i for i, t in enumerate(scoped)}
+    mapping, ends = {}, {}
+    for i, item in sorted(enumerate(items), key=lambda row: row[1]["t0"]):
+        track = item.get("track_id")
+        if track not in lanes:
+            raise BuildError(f"{item.get('id')}: no declared {kind} track {track!r}")
+        start = frame_number(item["t0"], fps)
+        if track in ends and start < ends[track]:
+            raise BuildError(f"{item.get('id')}: overlaps another item on explicit track {track!r}")
+        ends[track] = frame_number(item["t1"], fps)
+        mapping[i] = lanes[track]
+    return mapping, {t["id"]: (i, 1) for i, t in enumerate(scoped)}, len(scoped)
+
+
+def layout(vids, auds, fps, tracks=None):
+    """Use adapter track IDs when provided and existing tier allocation for legacy plans."""
+    if tracks is not None:
+        return (*explicit_layout(vids, tracks, "video", fps), *explicit_layout(auds, tracks, "audio", fps))
     pic = [i for i, v in enumerate(vids) if picture_tier(v) != "gfx"]
     gfx = [i for i, v in enumerate(vids) if picture_tier(v) == "gfx"]
     pmap, vt, nv = allocate([vids[i] for i in pic], PICTURE_TIERS, picture_tier, fps)
@@ -480,6 +500,8 @@ def source_range(item, kind, fps):
     if abs(end - start - duration) > 2 * PLAN_MARK_ROUNDING:
         raise BuildError(f"{item['src']}: source range duration {end - start:.6f}s differs from "
                          f"the {duration:.6f}s timeline span at normal speed")
+    if item.get("source_sha256"):
+        return start, end                      # canonical source grid, independent of the timeline rate
     grid_start = snap(start, fps)
     if abs(grid_start - start) <= PLAN_MARK_ROUNDING:
         start = grid_start
@@ -822,6 +844,9 @@ class Builder:
     def __init__(self, client, plan, fps, vids, auds, args, journal=None, lease=None, gate=None, progress=None):
         self.s, self.plan, self.fps, self.vids, self.auds, self.a = client, plan, fps, vids, auds, args
         self.nodes, self.dims, self.bins = {}, {}, set()
+        self.canonical_sources = {it["src"]: (it["path"], it["source_sha256"]) for it in (*vids, *auds)
+                                  if "source_sha256" in it}
+        self.source_digests = {}
         self.j = journal or Journal(None)
         self.lease = lease                       # callable: raises BuildError(.., 7) when the lease is not held
         self.every = max(1, int(getattr(args, "lease_every", 10) or 10))
@@ -1239,12 +1264,60 @@ class Builder:
                 self.j.done(f"bin:{sub}")
             self.bins.add(sub)
 
+    def source_digest(self, path):
+        st = os.stat(path)
+        key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        if key not in self.source_digests:
+            with open(path, "rb") as stream:
+                self.source_digests[key] = hashlib.file_digest(stream, "sha256").hexdigest()
+        return self.source_digests[key]
+
+    def canonical_source(self, src, reported_path):
+        expected, sha256 = self.canonical_sources[src]
+        if (not reported_path or os.path.realpath(reported_path) != os.path.realpath(expected)
+                or not os.path.isfile(reported_path) or self.source_digest(reported_path) != sha256):
+            raise BuildError(f"the native source for {src!r} does not match its verified path and digest", 2)
+        return {"path": os.path.realpath(reported_path), "sha256": sha256}
+
+    def verify_canonical_inputs(self):
+        for src, (path, _) in self.canonical_sources.items():
+            self.canonical_source(src, path)
+            hits = self.lookup(src, path)
+            if len(hits) > 1:
+                raise BuildError(f"the canonical source {src!r} matches multiple project items", 2)
+
+    def observed_sources(self, placed, clips):
+        """Read media identity from the project item on each actual clip."""
+        live = {clip["clipId"]: clip for clip in clips}
+        evidence, cached = {}, {}
+        for item, clip_id, _ in placed:
+            node_id = live[clip_id].get("projectItemId")
+            key = (item["src"], node_id)
+            if key not in cached:
+                if node_id is None:
+                    raise BuildError(f"native clip {item['id']!r} has no verified project item ID", 6)
+                info = self.call("get_project_item_info", nodeId=node_id)
+                if info.get("offline") or info.get("nodeId") not in (None, node_id):
+                    raise BuildError(f"native clip {item['id']!r} has an offline or incorrect project item", 6)
+                cached[key] = {"projectItemId": node_id, **self.canonical_source(item["src"], info.get("mediaPath"))}
+            evidence[item["id"]] = cached[key]
+        return evidence
+
     def lookup(self, src, path=None):
         """Project items named `src`. find_project_items reports {name, nodeId, type, bin?, mediaPath?, offline?}
         and no size. With the plan's local `path` an item is reusable when its mediaPath resolves to the same file
         (realpath), or to another file on disk of the same size. An offline item, one without a media path or whose
         file is gone is not reusable, and neither is one from a different file: stop rather than import a duplicate."""
-        hits = [h for h in self.call("find_project_items", query=src) if h["name"] == src and h.get("type") != "bin"]
+        candidates = [h for h in self.call("find_project_items", query=src) if h.get("type") != "bin"]
+        if src in self.canonical_sources:
+            key = unicodedata.normalize("NFC", src).casefold()
+            hits = [h for h in candidates if unicodedata.normalize("NFC", h["name"]).casefold() == key]
+            for hit in hits:
+                if hit.get("offline") or not hit.get("nodeId"):
+                    raise BuildError(f"the canonical source {src!r} is offline or lacks a project item ID", 2)
+                self.canonical_source(src, hit.get("mediaPath"))
+            return hits
+        hits = [h for h in candidates if h["name"] == src]
         if path:
             size = os.path.getsize(path) if os.path.isfile(path) else None
             for h in hits:
@@ -1318,6 +1391,8 @@ class Builder:
         """Reuse what the project already holds (by name, media path and size), import the rest in small batches."""
         self.preflight_facts()
         self.preflight_media()
+        for src, (path, _) in self.canonical_sources.items():
+            self.canonical_source(src, path)
         want = {}
         for it in list(self.vids) + list(self.auds):
             if it.get("path") and it["src"] not in want:
@@ -1902,6 +1977,7 @@ class Builder:
             clips = self.actual()
             problems = (readback(placed, clips, len(self.vids), len(self.auds), self.fps, self.placement_evidence)
                         + self.picture_problems(clips))
+        sources = self.observed_sources(placed, clips) if self.canonical_sources and not problems else {}
         items = []
         for item, cid, _ in placed:
             evidence = self.placement_evidence[cid]
@@ -1913,7 +1989,7 @@ class Builder:
         saved_final = None
         if (a.save or self.production) and not problems:
             saved_final = self.durable_save([cid for _, cid, _ in placed])
-        return dict(sequence=self.seqname, plan=str(a.plan), packages=[str(p) for p in a.pkg],
+        report = dict(sequence=self.seqname, plan=str(a.plan), packages=[str(p) for p in a.pkg],
                     built_at=time.strftime("%Y-%m-%dT%H:%M:%S"), video_items=len(self.vids), audio_items=len(self.auds),
                     video_tracks=nv, audio_tracks=na, limiter_ceiling_db=a.limiter_ceiling, readback_problems=problems,
                     saved=bool(saved_final), last_verified_save=self.last_save, resumed=self.resume, reused_imports=self.reused,
@@ -1921,6 +1997,13 @@ class Builder:
                     cue_audit=dict(planned=len(self.auds), differences=[r for r in media_presence.audit_cues(self.auds, clips)
                                                                        if r["status"] != "ok"]),
                     native_cost=dict(self.stats.as_dict(), operations=self.ops, lean_reads=self.lean), **report_extra)
+
+        if self.plan.get("canonical_tracks") is not None and not problems:
+            report["observed_sequence"] = self.seq_info()
+            report["observed_clips"] = clips
+            report["native_clip_ids"] = {item["id"]: cid for item, cid, _ in placed}
+            report["observed_sources"] = sources
+        return report
 
     def picture_problems(self, clips):
         """Every planned picture is on the timeline, online, enabled, and covers its whole span: a matching clip
@@ -2025,6 +2108,7 @@ class Builder:
         clone_sequence of the latest, never an edit in place), touching only the items that changed."""
         a = self.a
         check_open_project(self.call, a.expect_project, a.project)
+        self.verify_canonical_inputs()
         src_name, target = a.name, a.to or bump_name(a.name)
         explicit = int(getattr(a, "key_guard_frames", 0) or 0)
         for n in (src_name, target):
@@ -2223,6 +2307,17 @@ class Builder:
 def validate_plan(vids, auds, plan, fps=None):
     """Plan errors that must stop before Premiere is touched: effects the builder cannot apply."""
     fps = fps if fps is not None else frame_rate(plan.get("fps") or 30)
+    if plan.get("canonical_tracks") is not None:
+        identities = {}
+        for item in (*vids, *auds):
+            sha256, path, src = item.get("source_sha256"), item.get("path"), item["src"]
+            if not isinstance(sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", sha256) or not path:
+                raise BuildError(f"{src}: a canonical native item needs a source path and SHA-256")
+            key = unicodedata.normalize("NFC", src).casefold()
+            identity = (os.path.realpath(path), sha256)
+            if key in identities and identities[key] != identity:
+                raise BuildError(f"{src}: distinct canonical sources have the same Premiere basename")
+            identities[key] = identity
     for kind, items in (("video", vids), ("audio", auds)):
         seen = set()
         for item in items:
@@ -2357,7 +2452,7 @@ def main(argv=None):
             target = a.to or bump_name(a.name)
         else:
             target = a.name
-        vmap, vt, nv, amap, at, na = layout(vids, auds, fps)
+        vmap, vt, nv, amap, at, na = layout(vids, auds, fps, plan.get("canonical_tracks"))
         print(f"plan {a.plan}: {len(vids)} video items on {nv} tracks {vt}; {len(auds)} audio on {na} tracks {at}")
         if a.dry_run:
             for i, v in enumerate(vids):
@@ -2413,6 +2508,10 @@ def main(argv=None):
         if report.get("paused") and out.exists():
             out = out.with_name(out.stem + ".paused.json")      # never clobber an earlier complete report
         out.write_text(json.dumps(report, indent=1) + "\n")
+        if plan.get("canonical_tracks") is not None and report.get("native_cost"):
+            # These are observed builder calls. Reopening is a separate acceptance step.
+            events = {"tool_calls": report["native_cost"]["calls"], "save_reopen": "untested"}
+            out.with_suffix(".events.json").write_text(json.dumps(events, indent=1) + "\n")
         print(json.dumps(report, indent=1))
         if report.get("paused"):
             print(f"native_build: {report['paused']['message']}", file=sys.stderr)
