@@ -10,7 +10,7 @@
 
 Every REST and CDP call is appended to the call log (default $FC_CALLLOG or ./fablecut_calls.jsonl) so the run can be counted.
 """
-import argparse, json, os, subprocess, sys, tempfile, time, urllib.request, urllib.error
+import argparse, json, os, subprocess, sys, tempfile, time, urllib.request, urllib.error, urllib.parse
 
 LOG = os.environ.get("FC_CALLLOG", "fablecut_calls.jsonl")
 
@@ -19,11 +19,11 @@ def log(kind, **kw):
     with open(LOG, "a") as f: f.write(json.dumps({"t": round(time.time(), 2), "kind": kind, **kw}) + "\n")
 
 
-def rest(method, url, body=None, headers=None):
+def rest(method, url, body=None, headers=None, *, timeout=600):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json", **(headers or {})})
     try:
-        with urllib.request.urlopen(req, timeout=600) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             txt = r.read(); st = r.status
     except urllib.error.HTTPError as e:
         txt = e.read(); st = e.code
@@ -127,22 +127,42 @@ def subset(x, y, p, bad):
 
 
 def cmd_compare(a):
-    g, s = json.load(open(a.generated)), json.load(open(a.saved))
-    cg, cs = {c["id"]: c for c in g["clips"]}, {c["id"]: c for c in s["clips"]}
+    with open(a.generated) as generated, open(a.saved) as saved:
+        g, s = json.load(generated), json.load(saved)
+    bad = compare_projects(g, s, allow_extra_markers=a.allow_extra_markers)
+    cg = {c["id"] for c in g.get("clips", [])}
+    cs = {c["id"] for c in s.get("clips", [])}
+    print(json.dumps({"generated_clips": len(cg), "saved_clips": len(cs), "ids_equal": cg == cs,
+                      "extra_ids": sorted(cs - cg), "revision": [g.get("revision"), s.get("revision")],
+                      "tracks_saved": [t["id"] for t in s.get("tracks", [])], "semantic_diffs": len(bad)}))
+    for mismatch in bad[:40]:
+        print("  DIFF", *mismatch)
+    return 1 if bad else 0
+
+
+def compare_projects(expected, actual, *, allow_extra_markers=False):
+    """Compare persisted FableCut objects while allowing extra editor fields."""
     bad = []
-    for i, c in cg.items():
-        if i not in cs: bad.append((i, "clip", "<missing>")); continue
-        subset(c, cs[i], i, bad)
-    for k in ("width", "height", "fps", "name", "background", "delivery", "master"):
-        if k in g: subset(g[k], s.get(k), k, bad)
-    subset({m["id"]: {"src": m["src"]} for m in g["media"]}, {m["id"]: m for m in s["media"]}, "media", bad)
-    subset(g["markers"], s.get("markers", [])[:len(g["markers"])] if a.allow_extra_markers else s.get("markers"), "markers", bad)
-    extra = sorted(set(cs) - set(cg))
-    print(json.dumps({"generated_clips": len(cg), "saved_clips": len(cs), "ids_equal": set(cg) == set(cs), "extra_ids": extra,
-                      "revision": [g.get("revision"), s.get("revision")], "tracks_saved": [t["id"] for t in s.get("tracks", [])],
-                      "semantic_diffs": len(bad)}))
-    for b in bad[:40]: print("  DIFF", *b)
-    sys.exit(1 if bad else 0)
+    for field in ("media", "tracks", "clips"):
+        want = expected.get(field, [])
+        have = actual.get(field, [])
+        want_by_id = {entry["id"]: entry for entry in want}
+        have_by_id = {entry["id"]: entry for entry in have}
+        if len(want_by_id) != len(want) or len(have_by_id) != len(have):
+            bad.append((field, "unique IDs", "duplicate ID"))
+        subset(sorted(want_by_id), sorted(have_by_id), f"{field}.ids", bad)
+        # FableCut sorts track arrays on load. The native track IDs encode stack order.
+        for key in sorted(want_by_id.keys() & have_by_id.keys()):
+            subset(want_by_id[key], have_by_id[key], f"{field}.{key}", bad)
+    for field in ("width", "height", "fps", "name", "background", "delivery", "master"):
+        if field in expected:
+            subset(expected[field], actual.get(field), field, bad)
+    markers = expected.get("markers", [])
+    saved = actual.get("markers", [])
+    if allow_extra_markers:
+        saved = saved[:len(markers)]
+    subset(markers, saved, "markers", bad)
+    return bad
 
 
 def cmd_api(a):
@@ -151,21 +171,51 @@ def cmd_api(a):
     print(st, json.dumps(r)[:2000] if not isinstance(r, str) else r[:2000])
 
 
+class ExportError(RuntimeError):
+    pass
+
+
+def export_job(base, options, *, timeout=1500):
+    """Request once, then poll a bounded interval for the exact job."""
+    deadline = time.monotonic() + timeout
+    status, job = rest("POST", base + "/api/export/request", options, timeout=min(timeout, 60))
+    if status != 200 or not isinstance(job, dict) or not job.get("id"):
+        raise ExportError(f"export request failed ({status}): {job}")
+    job_id = job["id"]
+    endpoint = base + "/api/export/job?" + urllib.parse.urlencode({"id": job_id})
+    while True:
+        if job.get("status") == "done":
+            if not (job.get("src") or job.get("result")):
+                raise ExportError(f"export {job_id} finished without an output")
+            return job
+        if job.get("status") in ("failed", "cancelled"):
+            raise ExportError(f"export {job_id} {job['status']}: {job.get('error') or 'no error reported'}")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ExportError(f"export {job_id} timed out; inspect this job before retrying")
+        time.sleep(min(2, remaining))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            continue
+        status, job = rest("GET", endpoint, timeout=min(remaining, 60))
+        if status != 200 or not isinstance(job, dict) or job.get("id") != job_id:
+            raise ExportError(f"could not read back export {job_id} ({status})")
+
+
 def cmd_export(a):
     body = {"where": "headless"}
     if a.range: body["range"] = a.range
     if a.name: body["name"] = a.name
     if a.delivery: body["delivery"] = json.loads(a.delivery)
     if a.profile: body["profile"] = a.profile
-    st, r = rest("POST", a.base + "/api/export/request", body)
-    if st != 200: sys.exit(f"export request {st}: {r}")
-    jid = r["id"]; t0 = time.time()
-    while True:
-        time.sleep(2)
-        st, j = rest("GET", f"{a.base}/api/export/job?id={jid}")
-        if j.get("status") in ("done", "failed", "cancelled"): break
-        if time.time() - t0 > 1500: sys.exit("export timeout")
-    print(json.dumps({"job": jid, "wall_s": round(time.time() - t0, 1), **{k: j.get(k) for k in ("status", "src", "error", "result", "report")}}, indent=1)[:3000])
+    started = time.monotonic()
+    try:
+        job = export_job(a.base, body)
+    except (ExportError, OSError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    print(json.dumps({"job": job["id"], "wall_s": round(time.monotonic() - started, 1),
+                      **{key: job.get(key) for key in ("status", "src", "error", "result", "report")}}, indent=1))
 
 
 def main():
@@ -178,8 +228,9 @@ def main():
     c = sp.add_parser("compare"); c.add_argument("generated"); c.add_argument("saved"); c.add_argument("--allow-extra-markers", action="store_true"); c.set_defaults(f=cmd_compare)
     r = sp.add_parser("api"); r.add_argument("method"); r.add_argument("path"); r.add_argument("--body"); r.add_argument("--base", default="http://127.0.0.1:7788"); r.set_defaults(f=cmd_api)
     e = sp.add_parser("export"); e.add_argument("--base", default="http://127.0.0.1:7788"); e.add_argument("--range"); e.add_argument("--name"); e.add_argument("--delivery"); e.add_argument("--profile"); e.set_defaults(f=cmd_export)
-    a = ap.parse_args(); a.f(a)
+    a = ap.parse_args()
+    return a.f(a)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
