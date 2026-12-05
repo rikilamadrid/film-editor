@@ -408,6 +408,7 @@ def load_style(path):
 
 # ====================================================================== builder
 MIN_TEXT = 30
+BADGE_D, BADGE_TEXT = 64, 40      # numbered map badge: disc diameter and digit size (1080-short-side px)
 SCRIM_OPACITY = 0.55          # a feathered rounded rectangle hugging the text block; raised only as far as the contrast test needs
 SCRIM_GROUND_OPACITY = 0.62   # scrim "ground": the style's ground colour, for light families over dark footage
 SCRIM_PAD = (64.0, 40.0)      # padding around the measured text bounds, in 1080-short-side px
@@ -2189,9 +2190,10 @@ def map_markers(k, view, places, color, t0, step=0.32, beacon=True, number0=1):
             for ux, uy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                 seg(x + fx_(ux * 26), y + fy_(uy * 26), x + fx_(ux * 44), y + fy_(uy * 44), fi, color, 3, "xh-tick")
         elif shape == "badge":
-            ell(x, y, 48, fi, "badge", fill=color, stroke=ink, width=3)
+            ell(x, y, BADGE_D, fi, "badge", fill=color, stroke=ink, width=3)
             tcol = gnd if contrast(gnd, color) >= contrast("#ffffff", color) else "#ffffff"
-            k.text("label", str(number0 + i), y * k.hu, x=x * k.wu, size=30, align="center", color=tcol, t=fi / k.fps, reveal="none", base="badge-n",
+            tcol = ensure_contrast(tcol, color, 4.5)               # the number must read at a glance, at any output size
+            k.text("display", str(number0 + i), y * k.hu, x=x * k.wu, size=BADGE_TEXT, align="center", color=tcol, t=fi / k.fps, reveal="none", base="badge-n",
                    tracking=0, case="none", shadow={}, maxw=0.1, lines=[str(number0 + i)], extra={"sfx": {"cue": "none"}})
         else:
             raise KitError(f"marker must be dot-ring, pin, crosshair or badge (got {shape!r})")
@@ -2256,7 +2258,7 @@ def place_label_boxes(k, view, places, ls, zoom_max, route_xy=(), size_mult=1.0)
     mets = text_metrics(reqs)
     sub_m = iter(mets[len(places):])
     shape = k.kit("marker", "dot-ring")
-    taken = [((x - 30, y - 74, 60, 80) if shape == "pin" else ((x - 30, y - 30, 60, 60) if shape in ("badge", "crosshair") else (x - 26, y - 26, 52, 52))) for x, y in pts]
+    taken = [((x - 30, y - 74, 60, 80) if shape == "pin" else ((x - 38, y - 38, 76, 76) if shape == "badge" else ((x - 30, y - 30, 60, 60) if shape == "crosshair" else (x - 26, y - 26, 52, 52)))) for x, y in pts]
     out = []
     zm = zoom_max
     bx0, bx1 = k.wu * 0.5 - (k.wu * 0.5 - k.wu * (SAFE_X + 0.015)) / zm, k.wu * 0.5 + (k.wu * 0.5 - k.wu * (SAFE_X + 0.015)) / zm
@@ -2274,7 +2276,7 @@ def place_label_boxes(k, view, places, ls, zoom_max, route_xy=(), size_mult=1.0)
             w = max(w, sm["width"] + 14)
             sub_h = sm["height"] + 2
         H_ = h + sub_h
-        g = 20.0 + (14.0 if shape in ("badge", "crosshair") else 0.0) + (12.0 if shape == "pin" else 0.0)
+        g = 20.0 + (22.0 if shape == "badge" else (14.0 if shape == "crosshair" else 0.0)) + (12.0 if shape == "pin" else 0.0)
         # (name, rect x, rect y, align): rect is the whole block (name + sub), adjacent to the marker
         cands = [("right", x + g, y - h / 2, "left"), ("left", x - g - w, y - h / 2, "right"),
                  ("above", x - w / 2, y - g - H_, "center"), ("below", x - w / 2, y + g, "center"),
@@ -2507,10 +2509,12 @@ def c_route_map(k, ct, freeze_at=None):
     ctr = [(p["lon"], p["lat"]) for p in places if p["kind"] == "counter"]
     idx_t = 0
     mcol = k.pal["ink"] if k.st["map"].get("highlight_alpha", 0.3) > 0.6 and hi else k.c("subject")   # solid fills would swallow a subject-coloured marker
+    m0 = len(k.layers)
     if subj:
         map_markers(k, view, subj, mcol, T["markers"])
     if ctr:
         map_markers(k, view, ctr, k.c("counter"), T["markers"] + 0.32 * len(subj), number0=len(subj) + 1)
+    marker_layers = k.layers[m0:]
     if route_pts:
         rcol = k.c(ct["route_color"]) if ct.get("route_color") else route_color(k)
         sym = kind == "symbolic"
@@ -2539,6 +2543,8 @@ def c_route_map(k, ct, freeze_at=None):
             RL = route_layer(wd, rcol, dash, "route")
             if k.st["map"].get("glow") or rstyle == "solid-glow":
                 RL["routeGlow"] = {"color": rcol, "radius": 12, "intensity": 1.0}
+        # markers sit on top of the route line: a dash must never cut through a pin head or a badge number
+        k.layers = [x for x in k.layers if not any(x is m for m in marker_layers)] + marker_layers
     # labels last, one every half second
     halo = label_halo(k)
     lt = labels_t + 0.5 * len(area_names)

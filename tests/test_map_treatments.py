@@ -316,6 +316,22 @@ class Specs(unittest.TestCase):
 
 # ====================================================================== rendering
 @needs_render
+class Readability(unittest.TestCase):
+    def test_badges_sit_above_the_route_and_read(self):
+        st = style("clean-editorial", "contemporary-infographic")
+        st.setdefault("kit", {})["marker"] = "badge"
+        _, sp = build("route_map", ROUTE, st, (1280, 720))
+        ids = [L.get("id", "") for L in sp["layers"]]
+        route_i = max(i for i, x in enumerate(ids) if x.startswith("route"))
+        badge_i = [i for i, x in enumerate(ids) if x.startswith("badge")]
+        self.assertTrue(badge_i)
+        self.assertTrue(all(i > route_i for i in badge_i), "a route dash must never cross a badge number")
+        nums = [L for L in sp["layers"] if L.get("id", "").startswith("badge-n")]
+        self.assertTrue(nums and all(L["size"] >= 40 for L in nums))
+        disc = next(L for L in sp["layers"] if L.get("id", "").startswith("badge") and L["type"] == "ellipse")
+        self.assertGreaterEqual(mk.contrast(nums[0]["color"], disc["fill"]), 4.5)
+
+
 class Renders(unittest.TestCase):
     def test_each_treatment_renders_a_frame_in_both_orientations(self):
         for name in mt.TREATMENTS:
