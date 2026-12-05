@@ -198,7 +198,7 @@ def main(argv=None):
             connected, _ = s.status(wait=15)
             if not connected:
                 raise prc.ClientError(prc.NOT_CONNECTED, 5)
-            check_open_project(s.call_json, a.expect_project, a.project)
+            project_info = check_open_project(s.call_json, a.expect_project, a.project)
             seqs = [q for q in s.call_json("get_sequences") if q["name"] == a.sequence]
             if len(seqs) != 1:
                 raise BuildError(f"{len(seqs)} sequences named {a.sequence!r}", 1)
@@ -245,6 +245,13 @@ def main(argv=None):
                 if lease:
                     lease()
                 s.call_json("save_project")
+            current = check_open_project(s.call_json, a.expect_project, a.project)
+            same_sequence = [q for q in s.call_json("get_sequences") if q["id"] == sq["id"] and q["name"] == a.sequence]
+            native = None
+            if current.get("path") == project_info["path"] and len(same_sequence) == 1:
+                native = {"project": str(Path(project_info["path"]).resolve()), "sequence_id": sq["id"],
+                          "name": a.sequence, "width": sq.get("width"), "height": sq.get("height"),
+                          "duration": sq.get("duration"), "fps": sq.get("fps")}
         final = rounds[-1]
         deliver(Path(final["file"]), out)
         final = dict(final, file=str(out))
@@ -252,13 +259,13 @@ def main(argv=None):
         qa = dict(sequence=a.sequence, file=str(out), preset=a.preset, target_lufs=a.target, tp_max=a.tp,
                   gain_applied_db=round(applied, 2), rounds=rounds, final=final, notes=notes,
                   loudness_ok=abs(final["I"] - a.target) <= a.tol, true_peak_ok=final["TP"] <= a.tp,
-                  probe=probe(out), sha256=file_sha256(out), finished_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
+                  probe=probe(out), sha256=file_sha256(out), native_sequence=native, finished_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
                   note="Measured only. Nobody has listened: the heard verdict is the director's.")
         Path(f"{out}.qa.json").write_text(json.dumps(qa, indent=1) + "\n")
         print(json.dumps({k: qa[k] for k in ("final", "gain_applied_db", "loudness_ok", "true_peak_ok", "notes")}))
         if not (qa["loudness_ok"] and qa["true_peak_ok"]):
             return 6
-        if a.retention == "off":
+        if a.retention == "off" or native is None:
             return 0
         # the review export is verified: the validated checkpoint at which obsolete native sequences may go
         import native_retention as NR

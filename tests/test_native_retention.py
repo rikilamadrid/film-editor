@@ -87,7 +87,9 @@ class Fake(unittest.TestCase):
         self.seqs = []
         for i, spec in enumerate(specs):
             name, media, nests = (spec, None, []) if isinstance(spec, str) else (*spec, *([[]] * (3 - len(spec))))[:3]
-            self.seqs.append(dict(id=f"s{i}", name=name, videoTracks=3, audioTracks=4, clips=[],
+            fmt = NR.parse_identity(name)["format"]
+            width, height = (int(value) * 120 for value in fmt.split("x")) if fmt != "unlabelled" else (1920, 1080)
+            self.seqs.append(dict(id=f"s{i}", name=name, videoTracks=3, audioTracks=4, clips=[], width=width, height=height,
                                   media=[str(self.clip)] if media is None else [str(m) for m in media], nests=nests))
         self.state.write_text(json.dumps(dict(locked=[], bins=[], volumes={}, media={}, sequences=self.seqs, active=active)))
         self.fake_call("save_project")
@@ -111,6 +113,7 @@ class Fake(unittest.TestCase):
         for key, spec in films.items():
             spec = dict(spec)
             recs = {}
+            bind_editions = spec.pop("bind_editions", False)
             for n in spec.pop("validated", []):
                 master = self.project / "exports" / f"{key} v{n:02d}.mp4".replace("*", "x")
                 master.parent.mkdir(parents=True, exist_ok=True)
@@ -118,6 +121,14 @@ class Fake(unittest.TestCase):
                 recs[f"v{n:02d}"] = {"validated": {"at": "2026-01-01T00:00:00", "by": "test", "master": str(master),
                                                     "sha256": hashlib.sha256(master.read_bytes()).hexdigest()},
                                      "artifacts": [str(master)]}
+                if bind_editions:
+                    rec = recs[f"v{n:02d}"]
+                    rec["native_editions"] = {}
+                    for seq in self.seqs:
+                        ident = NR.parse_identity(seq["name"])
+                        if ident["version"] == n and ident["film"] == NR.words(key) and ident["kind"] == "version":
+                            rec["native_editions"][NR.native_format(seq)] = {
+                                **rec["validated"], "sequence_id": seq["id"], "name": seq["name"], "project": "Sandbox.prproj"}
             doc["films"][key] = dict(spec, versions=recs)
         if retention:
             doc["retention"] = retention
@@ -166,13 +177,21 @@ class Policy(Fake):
 
     def test_repeated_version_numbers_across_formats_are_separate_editions(self):
         self.seed([f"Alpha v0{n} 16x9" for n in (1, 2, 3, 4)] + [f"Alpha v0{n} 9x16" for n in (1, 2, 3)])
-        self.versions({"Alpha": {"validated": [1, 2, 3, 4]}})
+        self.versions({"Alpha": {"validated": [1, 2, 3, 4], "bind_editions": True}})
         rc, rep, err = self.cli("apply")
         self.assertEqual(rc, 0, err)
         # 16x9 keeps v04 + v03. 9x16's newest is v03: it keeps v03 + v02 even though the film-wide authority calls v02 superseded
         self.assertEqual(sorted(self.deleted()), ["Alpha v01 16x9", "Alpha v01 9x16", "Alpha v02 16x9"])
         self.assertIn("Alpha v02 9x16", self.remaining())
         self.assertIn("latest plus rollback per format", self.kept(rep)["Alpha v02 9x16"])
+
+    def test_landscape_masters_do_not_prove_a_portrait_rollback(self):
+        self.seed([f"Alpha {ratio} v0{n}" for ratio in ("16x9", "9x16") for n in range(1, 5)])
+        self.versions({"Alpha": {"validated": [1, 2, 3, 4]}})
+        rc, rep, err = self.cli("apply")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.deleted(), [])
+        self.assertIn("insufficient verified versions", self.kept(rep)["Alpha 9x16 v01"])
 
     def test_checkpoint_copies_follow_only_their_removed_base(self):
         cp = " · before apply_effect 10:00:00"
@@ -205,7 +224,7 @@ class Policy(Fake):
 
     def test_unvalidated_edits_cannot_displace_a_verified_edition_rollback(self):
         self.seed([f"Alpha 16x9 v0{n}" for n in range(1, 6)] + [f"Alpha 9x16 v0{n}" for n in (1, 2, 6, 7)])
-        self.versions({"Alpha": {"validated": [1, 2, 3, 4, 5]}})
+        self.versions({"Alpha": {"validated": [1, 2, 3, 4, 5], "bind_editions": True}})
         rc, rep, err = self.cli("apply")
         self.assertEqual(rc, 0, err)
         self.assertTrue({"Alpha 9x16 v01", "Alpha 9x16 v02"}.issubset(self.remaining()))
@@ -300,8 +319,8 @@ class Dependencies(Fake):
             self.fake_call("create_sequence", name=f"Alpha v0{n} 16x9")
         rc, rep, err = self.cli("plan")
         self.assertEqual(rc, 0, err)
-        self.assertEqual(sorted(r["name"] for r in rep["remove"]), ["Alpha v01", "Alpha v02", "Alpha v03"])
-        self.assertIn("not in the saved project file", self.kept(rep)["Alpha v01 16x9"])
+        self.assertEqual(rep["remove"], [])
+        self.assertIn("ambiguous", self.kept(rep)["Alpha v01 16x9"])
 
     def test_an_unreadable_saved_project_removes_nothing(self):
         self.seed([f"Alpha v0{n}" for n in range(1, 6)])
@@ -400,16 +419,38 @@ class Interrupted(Fake):
         self.assertEqual((rc, rep["remove"], len(self.deleted())), (0, [], n))
 
     def test_an_open_intent_for_a_sequence_now_protected_is_abandoned_not_deleted(self):
-        self.seed([f"Alpha v0{n}" for n in range(1, 6)], active="Alpha v01")
+        self.seed([f"Alpha v0{n}" for n in range(1, 6)])
         self.versions({"Alpha": {"validated": [1, 2, 3, 4, 5]}})
+        rc, rep, err = self.cli("apply", env={"FAKE_DELETE_FAIL": "Alpha v01"})
+        self.assertEqual(rc, 2, err)
         path = self.project / ".film-editor" / "retention" / "native.jsonl"
-        path.parent.mkdir(parents=True)
-        path.write_text(json.dumps({"ev": "intent", "key": "rm:s0", "name": "Alpha v01"}) + "\n")
-        rc, rep, err = self.cli("apply")
+        attempted = len(self.deleted())
+        rc, rep, err = self.cli("apply", "--protect", "Alpha v01")
         self.assertEqual(rc, 0, err)
-        self.assertNotIn("Alpha v01", self.deleted())
+        self.assertNotIn("Alpha v01", self.deleted()[attempted:])
         self.assertIn("Alpha v01", self.remaining())
         self.assertIn("abandoned", path.read_text())
+
+    def test_collateral_loss_is_not_saved_by_recovery(self):
+        self.seed([f"Alpha v0{n}" for n in range(1, 6)] + ["Unrelated"])
+        self.versions({"Alpha": {"validated": [1, 2, 3, 4, 5]}})
+        rc, rep, err = self.cli("apply", env={"FAKE_DELETE_COLLATERAL": "Alpha v01=Unrelated"})
+        self.assertEqual(rc, 6, err)
+        before = self.prproj.read_bytes()
+        saves = len(self.calls("save_project"))
+        rc, rep, err = self.cli("apply")
+        self.assertEqual(rc, 6, err)
+        self.assertEqual(len(self.calls("save_project")), saves)
+        self.assertEqual(self.prproj.read_bytes(), before)
+
+    def test_update_journal_protects_source_even_before_target_exists(self):
+        self.seed([f"Alpha v0{n}" for n in range(1, 6)])
+        self.versions({"Alpha": {"validated": [1, 2, 3, 4, 5]}})
+        self.build_journal("Alpha v06", [{"ev": "update", "source": "Alpha v01", "sourceId": "s0", "target": "Alpha v06"}])
+        rc, rep, err = self.cli("apply")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("interrupted build", self.kept(rep)["Alpha v01"])
+        self.assertIn("Alpha v01", self.remaining())
 
     def test_max_ops_pauses_with_exit_8_and_resumes(self):
         self.seed([f"Alpha v0{n}" for n in range(1, 8)])

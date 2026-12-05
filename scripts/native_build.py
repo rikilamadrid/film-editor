@@ -565,13 +565,15 @@ class SaveUnverified(BuildError):
         self.why = why
 
 
-def save_and_verify(call, expect_project, project_root, before=None):
+def save_and_verify(call, expect_project, project_root, before=None, require_write=False):
     """Save the open project and prove it: still the expected project (name, path inside the project root, nothing
     else open) before and after, `before()` (lease and active-sequence checks) passes, and the project file on disk is
     non-empty and was written by this save. Returns {path, bytes}; raises SaveUnverified. Shared by the build's
     checkpoints and by native_retention, so both stand on the same verified save."""
     info = check_open_project(call, expect_project, project_root)
     path = Path(info.get("path") or "")
+    if require_write:
+        previous = path.stat()
     started = time.time()
     if before:
         before()
@@ -583,6 +585,9 @@ def save_and_verify(call, expect_project, project_root, before=None):
         raise SaveUnverified(f"the project file {str(path)!r} cannot be read after the save ({e.__class__.__name__})")
     if after.get("path") != info.get("path"):
         raise SaveUnverified("the open project changed during the save")
+    if require_write and (st.st_ino, st.st_mtime_ns, st.st_size) == (
+            previous.st_ino, previous.st_mtime_ns, previous.st_size):
+        raise SaveUnverified("the project file did not change during the save")
     if st.st_size <= 0:
         raise SaveUnverified(f"the project file {str(path)!r} is empty after the save")
     if st.st_mtime < started - 2:

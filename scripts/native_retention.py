@@ -43,6 +43,7 @@ Exit codes (as native_build): 0 done or nothing to remove, 1 usage, 2 refused or
 4 Premiere timeout, 5 server/panel failure, 6 readback mismatch, 7 lease or project check failed, 8 paused (bound or host).
 """
 import argparse
+from contextlib import nullcontext
 import glob
 import hashlib
 import json
@@ -136,36 +137,45 @@ def match_film_key(name, fkeys):
 def build_evidence(root, sequences):
     """{sequence id: {'journal': 'finished'|'in-flight'|None, 'why': ..}} from <root>/.film-editor/builds, plus the ids a
     journal in flight names as source or target. Never raises: an unreadable journal counts as in flight."""
-    live = {}
-    for s in sequences:
-        live.setdefault(fold(s["name"]), []).append(s["id"])
+    by_name, by_path = {}, {}
     out = {s["id"]: {"journal": None, "why": None} for s in sequences}
-    for s in sequences:
-        path = nb.journal_path(root, s["name"])
-        if not path.is_file():
-            old = list(path.parent.glob(glob.escape(path.stem) + ".*.old")) if path.parent.is_dir() else []
-            if old:
-                out[s["id"]].update(journal="in-flight", why="only a rotated journal survives; identity is unverified")
-            continue
-        try:
-            j = nb.Journal(path)
-            why = in_flight(j)
-        except (OSError, ValueError, AttributeError) as e:
-            j, why = None, f"the build journal cannot be read ({e.__class__.__name__})"
-        identity = j.last("state") if j is not None else None
-        if identity and identity.get("sequenceId") and identity["sequenceId"] != s["id"]:
-            why = "the journal records a different native sequence ID"
-        if out[s["id"]]["journal"] != "in-flight":
-            out[s["id"]].update(journal="in-flight" if why else "finished", why=why)
-        if why and j is not None:
-            for rec in j.records:
-                for field in ("name", "source", "target"):
-                    val = rec.get(field)
-                    for sid in live.get(fold(val), []) if isinstance(val, str) else []:
-                        if out[sid]["journal"] != "in-flight":
-                            out[sid].update(journal="in-flight", why=f"named by the in-flight build journal of {s['name']!r}")
+    for seq in sequences:
+        by_name.setdefault(fold(seq["name"]), []).append(seq["id"])
+        by_path.setdefault(nb.journal_path(root, seq["name"]), []).append(seq["id"])
+    dirs = {path.parent for path in by_path}
+    for directory in dirs:
+        for path in directory.glob("*.jsonl"):
+            ids = by_path.get(path, [])
+            try:
+                j = nb.Journal(path)
+                why = in_flight(j)
+            except (OSError, ValueError, AttributeError) as exc:
+                why = f"the build journal cannot be read ({type(exc).__name__})"
+                for record in out.values():
+                    record.update(journal="in-flight", why=why)
+                continue
+            identity = j.last("state")
+            for sid in ids:
+                reason = why
+                if identity and identity.get("sequenceId") and identity["sequenceId"] != sid:
+                    reason = "the journal records a different native sequence ID"
+                if out[sid]["journal"] != "in-flight":
+                    out[sid].update(journal="in-flight" if reason else "finished", why=reason)
+            if why:
+                for rec in j.records:
+                    linked = {rec[field] for field in ("sourceId", "sequenceId", "targetId")
+                              if isinstance(rec.get(field), str) and rec[field] in out}
+                    for field in ("name", "source", "target"):
+                        val = rec.get(field)
+                        if isinstance(val, str):
+                            linked.update(by_name.get(fold(val), []))
+                    for sid in linked:
+                        out[sid].update(journal="in-flight", why=f"named by the in-flight build journal {path.name!r}")
+    for path, ids in by_path.items():
+        if not path.is_file() and any(path.parent.glob(glob.escape(path.stem) + ".*.old")):
+            for sid in ids:
+                out[sid].update(journal="in-flight", why="only a rotated journal survives; identity is unverified")
     return out
-
 
 def in_flight(j):
     """Why a build journal is not at rest (None when it is): a started step with no done, no finished state at all, or a
@@ -229,6 +239,29 @@ def named_protection(root, authority, versions):
 
 # ------------------------------------------------------------------ the decision (pure: no Premiere)
 
+def native_format(sequence):
+    width, height = sequence.get("width"), sequence.get("height")
+    if type(width) is int and type(height) is int and min(width, height) > 0:
+        divisor = gcd(width, height)
+        return f"{width // divisor}x{height // divisor}"
+    return None
+
+
+def verified_edition(root, project_file, sequence, record, only_format):
+    """Use a bound master for mixed editions; retain the old single-edition record format."""
+    editions = record.get("native_editions", {})
+    if not isinstance(editions, dict):
+        return False
+    saved = editions.get(sequence["ident"]["format"])
+    if saved is not None:
+        if not isinstance(saved, dict) or not project_file:
+            return False
+        return (saved.get("sequence_id") == sequence["id"] and saved.get("name") == sequence["name"]
+                and saved.get("project") == Path(project_file).resolve().relative_to(root).as_posix()
+                and SP._verify_master(root, {"validated": saved})[0] is True)
+    return only_format and not editions and SP._verify_master(root, record)[0] is True
+
+
 def decide(root, sequences, *, active=(), project_file=None, keep=2, film=None, protect=(), evidence=None):
     """{'remove': [...], 'keep': [...], 'blockers': [...]} for the sequences the connector lists. Every sequence gets a
     decision with its reason; `remove` holds only what passed every guard. Reads versions.json and the saved project."""
@@ -260,8 +293,15 @@ def decide(root, sequences, *, active=(), project_file=None, keep=2, film=None, 
 
     # identity
     claims = {}
-    for d in decisions.values():
+    for seq in sequences:
+        d = decisions[seq["id"]]
         i = d["ident"]
+        d["fkey"] = None
+        fmt = native_format(seq)
+        if fmt is None or i["format"] not in ("unlabelled", fmt):
+            keep_(d, "native dimensions are unavailable or disagree with the edition label")
+        elif i["format"] == "unlabelled":
+            i["format"] = fmt
         if i["kind"] == "version":
             fkey, why = match_film_key(d["name"], list(authority))
             d["fkey"], d["fkey_why"] = fkey, why
@@ -295,16 +335,20 @@ def decide(root, sequences, *, active=(), project_file=None, keep=2, film=None, 
             keep_(d, d["fkey_why"])
             continue
         groups.setdefault((d["fkey"], i["film"], i["format"]), []).append(d)
+    formats_by_film = {}
+    for d in decisions.values():
+        if d["fkey"] is not None:
+            formats_by_film.setdefault(d["fkey"], set()).add(d["ident"]["format"])
     for (fkey, ffilm, fmt), members in groups.items():
         auth = authority[fkey]
+        only_format = len(formats_by_film[fkey]) == 1
         # Two unvalidated edits must not displace the last known recoverable versions of an edition.
         records = {C.version_num(key): rec for key, rec in versions["films"][fkey]["versions"].items()
                    if isinstance(rec, dict)}
         top = set()
-        for n in sorted({m["ident"]["version"] for m in members}, reverse=True):
-            role = auth["roles"].get(n)
-            rec = records.get(n, {})
-            if role in ("current", "rollback") or role in ("superseded", "approved") and SP._verify_master(root, rec)[0]:
+        for member in sorted(members, key=lambda row: row["ident"]["version"], reverse=True):
+            n = member["ident"]["version"]
+            if verified_edition(root, project_file, member, records.get(n, {}), only_format):
                 top.add(n)
             if len(top) >= keep:
                 break
@@ -508,33 +552,84 @@ def run(conn, a):
     try:
         if lease:
             lease()
-        nb.check_open_project(conn, a.expect_project, a.project)
-        if a.apply:
-            try:
-                rep["saved"] = nb.save_and_verify(conn, a.expect_project, a.project, before=lease)
-            except nb.SaveUnverified as e:
-                raise BuildError(f"refused: the project save could not be verified ({e.why}): nothing was removed", 2)
-        seqs, active, info = snapshot(conn, a.expect_project, a.project)
-        project_file = (info or {}).get("path")
-        plan = decide(root, seqs, active=active, project_file=project_file, keep=a.keep, film=a.film, protect=a.protect)
-        rep.update(plan_id=plan["plan_id"], remove=plan["remove"], keep=plan["keep"], blockers=plan["blockers"],
-                   project_file=project_file, sequences=len(seqs), active=active)
-        jpath = retention_dir(root) / JOURNAL
-        rep["journal"] = str(jpath)
-        j = nb.Journal(jpath)
-        open_ = sorted(k for k, v in j.state.items() if "intent" in v and "done" not in v)
-        rep["interrupted_intents"] = open_
-        if a.apply and plan["blockers"]:
-            raise BuildError("; ".join(plan["blockers"]), 2)
-        if a.apply and (plan["remove"] or open_):
-            if project_file != rep["saved"]["path"]:
-                raise BuildError("the open project path changed after the verified save", 7)
-            _apply(conn, a, root, rep, j, plan, seqs, project_file, open_)
-    except (BuildError, prc.ClientError, OSError, ValueError) as e:
+        elif os.environ.get("SPLICE87_APP_BOUNDARY") != "fake":
+            raise BuildError("native retention requires verified project and Premiere leases", 7)
+        if a.keep < 2:
+            raise BuildError("native retention needs the latest version and at least one rollback", 1)
+        # Approval and validation writers use this same versions.json lock.
+        # Hold it through a bounded apply so the chosen keep set cannot change.
+        with C.versions_locked(root) if a.apply else nullcontext():
+            seqs, active, info = snapshot(conn, a.expect_project, a.project)
+            project_file = info["path"]
+            jpath = retention_dir(root) / JOURNAL
+            rep["journal"] = str(jpath)
+            j = nb.Journal(jpath)
+            open_ = sorted(k for k, v in j.state.items() if "intent" in v and "done" not in v)
+            rep["interrupted_intents"] = open_
+            previous = verify_previous_run(root, project_file, seqs, j, open_) if a.apply else None
+            plan = decide(root, seqs, active=active, project_file=project_file, keep=a.keep, film=a.film, protect=a.protect)
+            if a.apply and not plan["blockers"] and (plan["remove"] or open_ or previous):
+                try:
+                    rep["saved"] = nb.save_and_verify(conn, a.expect_project, a.project, before=lease, require_write=True)
+                except nb.SaveUnverified as e:
+                    raise BuildError(f"refused: the project save could not be verified ({e.why}): nothing was removed", 2)
+                seqs, active, info = snapshot(conn, a.expect_project, a.project)
+                if info["path"] != project_file or project_file != rep["saved"]["path"]:
+                    raise BuildError("the open project path changed after the verified save", 7)
+                if previous:
+                    recover_previous(conn, project_file, seqs, j, previous, rep)
+                plan = decide(root, seqs, active=active, project_file=project_file,
+                              keep=a.keep, film=a.film, protect=a.protect)
+            rep.update(plan_id=plan["plan_id"], remove=plan["remove"], keep=plan["keep"], blockers=plan["blockers"],
+                       project_file=project_file, sequences=len(seqs), active=active)
+            if a.apply and plan["blockers"]:
+                raise BuildError("; ".join(plan["blockers"]), 2)
+            if a.apply and (plan["remove"] or open_):
+                _apply(conn, a, root, rep, j, plan, seqs, project_file, open_)
+    except (BuildError, prc.ClientError, OSError, ValueError, KeyError, TypeError) as e:
         rep["error"], rep["exit"] = str(e), getattr(e, "code", 2)
     rep["exit"] = rep["exit"] or (8 if rep["paused"] else 0)
     write_json(retention_dir(root) / LAST, summary(rep))
     return rep
+
+
+def verify_previous_run(root, project_file, seqs, journal, pending):
+    """Refuse to save collateral damage or an unrelated project after an interrupted pass."""
+    prior = journal.last("run")
+    if prior is None:
+        if pending:
+            raise BuildError("an unfinished retention intent has no verified pre-run inventory; inspect its backup", 2)
+        return
+    concluded = journal.last("readback")
+    if concluded and concluded.get("run") == prior.get("run") and concluded.get("ok") and not pending:
+        return
+    inventory = prior.get("inventory")
+    if not isinstance(inventory, dict) or prior.get("project") != project_file:
+        raise BuildError("the interrupted retention run lacks a matching project and saved inventory", 2)
+    backup = Path(prior.get("backup") or "").resolve()
+    if not backup.is_relative_to(retention_dir(root).resolve()) or not backup.is_file():
+        raise BuildError("the interrupted retention run has no verified project copy", 2)
+    copy_manifest = json.loads((backup.parent / "manifest.json").read_text())
+    if SP.digest_file(backup) != copy_manifest.get("sha256"):
+        raise BuildError("the interrupted retention backup changed; verify recovery before saving", 2)
+    intended = {r["id"] for r in journal.records if r.get("run") == prior["run"] and r.get("ev") == "intent"}
+    now = {seq["id"]: seq["name"] for seq in seqs}
+    if any(inventory.get(sid) != name for sid, name in now.items()) or inventory.keys() - now.keys() - intended:
+        raise BuildError("the interrupted run changed sequences outside its journaled deletions; recover from the backup", 6)
+    return prior
+
+
+def recover_previous(call, project, seqs, journal, prior, rep):
+    """Verify a saved interruption against the pre-run recovery copy."""
+    before = [{"id": sid, "name": name} for sid, name in prior["inventory"].items()]
+    live = {seq["id"] for seq in seqs}
+    gone = [seq for seq in before if seq["id"] not in live]
+    pre_media = media_of(prior["backup"], [seq["name"] for seq in before])
+    result = readback(call, before, gone, project, pre_media)
+    rep.update(backup=prior["backup"], readback=result)
+    journal.append(ev="readback", run=prior["run"], ok=result["ok"], problems=result["problems"][:20])
+    if not result["ok"]:
+        raise BuildError("the recovered save differs from its pre-retention copy: " + "; ".join(result["problems"]), 6)
 
 
 def _apply(call, a, root, rep, j, plan, seqs, project_file, open_):
@@ -559,7 +654,7 @@ def _apply(call, a, root, rep, j, plan, seqs, project_file, open_):
     pre = media_of(project_file, [s["name"] for s in seqs])
     rep["backup"] = backup_project(root, project_file, run_id, plan, a.storage_override)
     j.append(ev="run", run=run_id, plan=plan["plan_id"], remove=[dict(id=r["id"], name=r["name"]) for r in plan["remove"]],
-             backup=rep["backup"])
+             backup=rep["backup"], project=project_file, inventory={seq["id"]: seq["name"] for seq in seqs})
     live = {seq["id"]: seq["name"] for seq in seqs}
     for ops, r in enumerate(plan["remove"]):
         if a.max_ops and ops >= a.max_ops:
@@ -604,13 +699,14 @@ def _apply(call, a, root, rep, j, plan, seqs, project_file, open_):
             lease()
         if nb.check_open_project(call, a.expect_project, root)["path"] != project_file:
             raise BuildError("the open project path changed before the final save", 7)
-        rep["saved_after"] = nb.save_and_verify(call, a.expect_project, a.project, before=lease)
+        rep["saved_after"] = nb.save_and_verify(call, a.expect_project, a.project, before=lease, require_write=True)
     except nb.SaveUnverified as e:
         stopped = BuildError(f"the save after the removals could not be verified ({e.why}); the pre-retention copy is "
                              f"{rep['backup']}", 2)
     rep["readback"] = readback(call, seqs, rep["removed"], (rep.get("saved_after") or {}).get("path") or project_file,
                                pre)
-    j.append(ev="readback", run=run_id, ok=rep["readback"]["ok"], problems=rep["readback"]["problems"][:20])
+    j.append(ev="readback", run=run_id, ok=rep["readback"]["ok"] and not stopped,
+             problems=rep["readback"]["problems"][:20])
     if stopped:
         raise stopped
     if not rep["readback"]["ok"]:
@@ -727,8 +823,8 @@ def main(argv=None):
             return 0
         if not a.expect_project:
             raise BuildError("--expect-project is required (the open project's name)", 1)
-        if a.keep < 1:
-            raise BuildError("--keep must be at least 1", 1)
+        if a.keep < 2:
+            raise BuildError("--keep must be at least 2", 1)
         if a.assume_lease and os.environ.get("SPLICE87_APP_BOUNDARY") != "fake":
             raise BuildError("assumed retention leases require the isolated fake-connector test boundary", 7)
         generation = a.generation if a.generation is not None else nb.read_generation(a.project)

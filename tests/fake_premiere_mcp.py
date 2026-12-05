@@ -192,7 +192,7 @@ def seq():
 
 
 def seq_summary(q):
-    return {"name": q["name"], "id": q["id"], "width": 1920, "height": 1080, "fps": round(q.get("fps", 30), 4), "duration": 0,
+    return {"name": q["name"], "id": q["id"], "width": q.get("width", 1920), "height": q.get("height", 1080), "fps": round(q.get("fps", 30), 4), "duration": 0,
             "videoTracks": q["videoTracks"], "audioTracks": q["audioTracks"]}
 
 
