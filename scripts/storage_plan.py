@@ -204,8 +204,20 @@ def report(production):
     return {'production': str(prod), 'total_bytes': total, 'by_category': rows}
 
 
-def retention_report(production, keep=2):
-    """Dry run using validated editions and cleanup's existing dependency discovery."""
+def retention_report(production, keep=2, film=None, now=None, also_scan=()):
+    """The one retention engine: what is kept and what a hold may release, as a dry run. Never touches a file.
+
+    Two kinds of evidence feed one set of candidates, both filtered by cleanup's own protected set (film-level
+    approved/final/keep, lifecycle deliverables, delivery.json, hard links, Premiere references of this and other
+    productions, inputs of retained versions):
+      * edition QA sidecars (digest-matched, per format), releasable only from exports/superseded;
+      * versions.json `validated` records (sha256 of a master that still exists and still matches): the newest
+        verified version is `current`, the `keep_rollback` before it are `rollback`, everything newer is `in-flight`,
+        approved/final/kept/deliverable versions are `approved`; the rest is `superseded` and only its derived files
+        (cleanup.category_of: exports, builds, renders) can be candidates, never a source kind.
+    Result keys: candidates, retained, dependency_blockers (as before) plus versions {film: [{version, key, role, why}]},
+    kept_versions {film: [n]}, superseded_versions {film: [n]}, masters (current/rollback, verified now),
+    protected {rel: reason}, archive_root, holding. A native sequence step reads kept_versions/superseded_versions."""
     import cleanup
     import storage
 
@@ -215,14 +227,11 @@ def retention_report(production, keep=2):
     try:
         versions = cleanup.load_versions(root) or {}
         lifecycle = cleanup.lifecycle_doc(root)
-        ctx = cleanup.Context(root, storage.load_policy(), None, None, (), (), None, lifecycle, versions)
+        pol = storage.load_policy()
+        ctx = cleanup.Context(root, pol, None, None, (), (), None, lifecycle, versions, also_scan)
     except cleanup.Refused as e:
         raise ValueError(str(e)) from e
-    protected_versions = {cleanup.version_num(row.get(k)) for row in versions.get('films', {}).values()
-                          for k in ('approved', 'final') if isinstance(row, dict)}
-    protected_versions.update(cleanup.version_num(n) for n in lifecycle.get('deliverables', []))
-    for row in versions.get('films', {}).values():
-        protected_versions.update(cleanup.version_num(n) for n in row.get('keep', []))
+    protected_versions = _protected_numbers(versions, lifecycle)
     package = root / 'exports' / 'delivery.json'
     declared_delivery = set()
     if os.path.lexists(package):
@@ -300,7 +309,491 @@ def retention_report(production, keep=2):
                 releasable.append(row)
                 continue
             retained.append(dict(row, reason=reason))
-    return {'dry_run': True, 'candidates': releasable, 'retained': retained, 'dependency_blockers': ctx.blockers}
+    for row in releasable:
+        row['source'] = 'edition-qa'
+    report = {'dry_run': True, 'candidates': releasable, 'retained': retained, 'dependency_blockers': list(ctx.blockers)}
+    _add_version_evidence(root, report, versions, lifecycle, pol, keep, film, now or time.time(), also_scan)
+    return report
+
+
+HOLDING = '.film-editor/retention-hold'          # the one reversible store: storage_plan.hold / restore
+PLANS = '.film-editor/retention-plans'           # plans written by `plan`; hold and purge refer to them by id
+RECENT_SECONDS = 15 * 60
+SOURCE_DIRS = {'footage', 'originals', 'original', 'source', 'sources', 'camera', 'raw', 'takeout', 'music', 'soundtrack',
+               'photos', 'photo', 'stills', 'assets', 'stock', 'src', 'references', 'reference'}
+DERIVED_AUDIO_DIRS = {'exports', 'renders', 'mix', 'mixes', 'bounces', 'build', 'builds'}
+UNPROTECTIVE = ('no unambiguous digest-matched edition QA', 'outside the superseded export folder')
+
+
+class Refused(Exception):
+    pass
+
+
+def _number(value):
+    import cleanup
+    if isinstance(value, bool):
+        return None
+    return cleanup.version_num(value)
+
+
+def _protected_numbers(versions, lifecycle):
+    """Version numbers cleanup protects: film-level approved/final/keep and the lifecycle deliverables."""
+    found = set()
+    for row in (versions.get('films') or {}).values():
+        if not isinstance(row, dict):
+            continue
+        found.update(_number(row.get(k)) for k in ('approved', 'final'))
+        keep = row.get('keep')
+        found.update(_number(n) for n in (keep if isinstance(keep, list) else [keep]))
+    found.update(_number(n) for n in lifecycle.get('deliverables', []) or [])
+    return {n for n in found if n is not None}
+
+
+def _verify_master(root, rec):
+    """(ok, why) for a version's validated record: the master exists, is a regular file and still has its sha256."""
+    val = rec.get('validated')
+    if not isinstance(val, dict) or not isinstance(val.get('sha256'), str) or len(val['sha256']) != 64:
+        return None, 'no validated sha256'
+    master = Path(str(val.get('master') or ''))
+    if not master.is_absolute():
+        master = Path(root) / master
+    if master.is_symlink() or not master.is_file():
+        return False, 'validated master is missing or a symlink'
+    try:
+        if digest_file(master) != val['sha256']:
+            return False, 'validated master changed since it was validated'
+    except OSError as e:
+        return False, 'validated master unreadable (%s)' % e.strerror
+    return True, str(master)
+
+
+def version_state(production, keep=2, film=None, versions=None, lifecycle=None, verify=True):
+    """Roles of every recorded version, newest first, per film key. Only reads versions.json, the lifecycle record and
+    (to verify) the current and rollback masters. Returns {roles, masters, kept, superseded}."""
+    import cleanup
+    root = Path(production).resolve(strict=True)
+    versions = cleanup.load_versions(root) if versions is None else versions
+    lifecycle = cleanup.lifecycle_doc(root) if lifecycle is None else lifecycle
+    out = {'roles': {}, 'masters': [], 'kept': {}, 'superseded': {}}
+    if not versions:
+        return out
+    protected = _protected_numbers(versions, lifecycle)
+    try:
+        rollback = int((versions.get('retention') or {}).get('keep_rollback', max(1, keep - 1)))
+    except (TypeError, ValueError):
+        rollback = max(1, keep - 1)
+    rollback = max(1, rollback)
+    for fkey, fdoc in (versions.get('films') or {}).items():
+        if film and fkey != film or not isinstance(fdoc, dict) or not isinstance(fdoc.get('versions'), dict):
+            continue
+        vs = sorted(((_number(k), k, rec if isinstance(rec, dict) else {}) for k, rec in fdoc['versions'].items()
+                     if _number(k) is not None), key=lambda t: -t[0])
+        found, unverified = [], {}
+        for n, k, rec in vs:
+            if len(found) >= 1 + rollback:
+                break
+            if not isinstance(rec.get('validated'), dict):
+                continue
+            ok, why = _verify_master(root, rec) if verify else (True, '')
+            if ok:
+                found.append(n)
+                out['masters'].append(dict(film=fkey, version=n, key=k, path=why, sha256=rec['validated']['sha256'],
+                                           role='current' if len(found) == 1 else 'rollback'))
+            elif ok is False:
+                unverified[n] = why
+        current = found[0] if found else None
+        roll = set(found[1:])
+        rows = []
+        for n, k, rec in vs:
+            if n == current:
+                role, why = 'current', 'the newest validated version (master verified)'
+            elif n in roll:
+                role, why = 'rollback', 'the validated version before the current one (master verified)'
+            elif n in unverified:
+                role, why = 'unverified', 'validated, but ' + unverified[n] + ': kept'
+            elif n in protected or rec.get('approved') is True:
+                role, why = 'approved', 'approved, final, kept or a lifecycle deliverable'
+            elif current is None or n > current:
+                role, why = 'in-flight', 'newer than the current validated version, or nothing is validated yet'
+            else:
+                role, why = 'superseded', 'older than v%02d and not its rollback' % current
+            rows.append(dict(version=n, key=k, role=role, why=why))
+        out['roles'][fkey] = rows
+        out['kept'][fkey] = sorted(r['version'] for r in rows if r['role'] != 'superseded')
+        out['superseded'][fkey] = sorted(r['version'] for r in rows if r['role'] == 'superseded')
+        out['current'] = out.get('current', {})
+        out['current'][fkey] = current
+    return out
+
+
+def _artifact_strings(rec):
+    return [a for a in (rec.get('artifacts') or []) if isinstance(a, str)]
+
+
+def kept_keys(production, state=None, versions=None, lifecycle=None):
+    """Case- and NFC-folded keys (cleanup.keys_of, realpaths included) of everything a kept version names (its validated
+    master included) and the delivery package names. Pure path arithmetic: works for files that have since been moved."""
+    import cleanup
+    root = Path(production).resolve(strict=True)
+    versions = cleanup.load_versions(root) if versions is None else versions
+    lifecycle = cleanup.lifecycle_doc(root) if lifecycle is None else lifecycle
+    state = state or version_state(root, versions=versions, lifecycle=lifecycle, verify=False)
+    keys = set()
+
+    def add(text):
+        if isinstance(text, str) and text and len(text) < 1024 and '\n' not in text:
+            keys.update(cleanup.keys_of(Path(text) if text.startswith('/') else root / text))
+    for fkey, rows in state['roles'].items():
+        recs = versions['films'][fkey]['versions']
+        for r in rows:
+            rec = recs[r['key']]
+            if r['role'] != 'superseded':
+                if isinstance(rec.get('validated'), dict):
+                    add(rec['validated'].get('master'))
+                for a in _artifact_strings(rec):
+                    add(a)
+    package = root / 'exports' / 'delivery.json'
+    if os.path.lexists(package) and not package.is_symlink():
+        for name in cleanup._json_strings(cleanup._load_json(package) or {}):
+            add(name)
+    return keys
+
+
+def _source_kind(rel):
+    import cleanup
+    p = Path(rel)
+    ext = p.suffix.casefold()
+    dirs = {x.casefold() for x in p.parts[:-1]}
+    if ext in cleanup.EDITABLE_EXT or ext in cleanup.CAMERA or ext in cleanup.ARCHIVES:
+        return 'an editable, camera or archive source'
+    if dirs & SOURCE_DIRS:
+        return 'in a source folder (%s)' % ', '.join(sorted(dirs & SOURCE_DIRS))
+    if ext in cleanup.AUDIO and not dirs & DERIVED_AUDIO_DIRS:
+        return 'audio outside an export, render or mix folder'
+    return None
+
+
+def _in_working_tree(root, p):
+    q = p.parent
+    while q != root and root in q.parents:
+        if (q / '.git').exists():
+            return True
+        q = q.parent
+    return (root / '.git').exists()
+
+
+def configured_archive(production):
+    """The configured archive-role root's folder for this production, or None. Never invented."""
+    try:
+        import production_roots
+        for r in production_roots.configured():
+            if r['role'] == 'archive':
+                return Path(r['path']) / Path(production).resolve().name
+    except Exception:
+        pass
+    return None
+
+
+def _add_version_evidence(root, report, versions, lifecycle, pol, keep, film, now, also_scan):
+    import cleanup
+    state = version_state(root, keep, film, versions, lifecycle)
+    report.update(versions=state['roles'], kept_versions=state['kept'], superseded_versions=state['superseded'],
+                  masters=state['masters'], protected={}, archive_root=str(configured_archive(root) or '') or None,
+                  holding=HOLDING)
+    cur = state.get('current') or {}
+    if not state['roles'] or not any(cur.values()):
+        return
+    wanted = {f for f, n in cur.items() if n is not None}
+    numbers = {n for f in wanted for n in state['kept'][f]} | _protected_numbers(versions, lifecycle)
+    vctx = cleanup.Context(root, pol, 'approve-version', None, numbers, (), None, lifecycle, versions, also_scan)
+    classes = vctx.classify_all()
+    blockers = list(report['dependency_blockers'])
+    blockers += [b for b in vctx.blockers if b not in blockers]
+    report['dependency_blockers'] = blockers
+    kept = kept_keys(root, state, versions, lifecycle)
+    fold_index = {}
+    for rel in vctx.files:
+        fold_index.setdefault(cleanup.fold(rel), []).append(rel)
+    candidates, retained = [], []
+    seen = set(row['path'] for row in report['candidates'])
+    for fkey in wanted:
+        recs = versions['films'][fkey]['versions']
+        for r in state['roles'][fkey]:
+            if r['role'] != 'superseded':
+                continue
+            rels = set()
+            for a in _artifact_strings(recs[r['key']]):
+                for q in cleanup._resolve_ref(a, root, root):
+                    rel = cleanup._rel_in(root, q)
+                    if rel is None:
+                        continue
+                    key = cleanup.fold(rel)
+                    for k, names in fold_index.items():
+                        if k == key or k.startswith(key + '/'):
+                            rels.update(names)
+            for rel in sorted(rels):
+                why = None
+                info, c = vctx.files[rel], classes[rel]
+                p = root / rel
+                if cleanup.keys_of(p) & kept:
+                    why = 'also an artifact of a kept version, the delivery package or a validated master'
+                elif c['class'] != cleanup.REDUNDANT or c['category'] not in cleanup.VERSION_CATS:
+                    why = 'protected by cleanup (%s: %s)' % (c['class'], c['reason'])
+                elif c['version'] != cleanup.vlabel(r['version']):
+                    why = 'attributed to %s, not to the superseded %s' % (c['version'], cleanup.vlabel(r['version']))
+                elif _source_kind(rel):
+                    why = 'never held: ' + _source_kind(rel)
+                elif info['nlink'] > 1:
+                    why = 'shared (hard-linked) asset'
+                elif _in_working_tree(root, p):
+                    why = 'inside a git working tree (engineering work)'
+                elif now - info['mtime_ns'] / 1e9 < RECENT_SECONDS:
+                    why = 'modified in the last 15 minutes'
+                elif vctx.blockers:
+                    why = 'project dependencies unavailable'
+                if why:
+                    retained.append(dict(path=rel, reason=why, version=r['version'], film=fkey, source='versions-record'))
+                    report['protected'][rel] = why
+                elif rel not in seen:
+                    seen.add(rel)
+                    candidates.append(dict(path=rel, version=r['version'], film=fkey, format=fkey, bytes=info['size'],
+                                           category=c['category'], source='versions-record', mtime_ns=info['mtime_ns']))
+    vetoed = {cleanup.fold(row['path']) for row in report['retained'] if not row['reason'].startswith(UNPROTECTIVE)}
+    protected_here = [x for x in candidates if cleanup.fold(x['path']) in vetoed]
+    for x in protected_here:
+        retained.append(dict(x, reason='kept by the edition-QA evidence'))
+        report['protected'][x['path']] = 'kept by the edition-QA evidence'
+    report['candidates'] = [x for x in report['candidates'] + candidates if cleanup.fold(x['path']) not in vetoed]
+    report['retained'] = report['retained'] + retained
+
+
+def retention_kept(production, keep=2, film=None):
+    """For a native (Premiere sequence) step: {film: {'kept': [n], 'superseded': [n], 'roles': {n: role}}}. A sequence
+    named for version n may be removed only when n is in `superseded`; anything else (including a name with no
+    version) stays. Reads versions.json and verifies the current and rollback masters; touches nothing."""
+    st = version_state(production, keep, film)
+    return {f: {'kept': st['kept'][f], 'superseded': st['superseded'][f], 'roles': {r['version']: r['role'] for r in rows}}
+            for f, rows in st['roles'].items()}
+
+
+# ---- plan, guard, hold, purge: the only code that moves or deletes ----
+
+def guard(production):
+    """Refusals that apply to anything that moves files. A lease is refused unless it is mine, free or stale; an
+    unreadable lease, a failed check and an unusable volume are refusals too."""
+    problems = []
+    try:
+        import production_roots
+        problems += production_roots.guard(str(production))
+    except Exception as e:
+        problems.append('production root check failed: %s' % e)
+    try:
+        import session
+        path = session.lease_path(production)
+        if os.path.lexists(path) and session.load(path) is None:
+            problems.append('the project lease file is unreadable: not moving anything')
+        else:
+            state, lease = session.lease_state(path, session.environment())
+            if state not in ('mine', 'free', 'stale'):
+                problems.append('another session holds this project lease (%s): %s' % (state, session.describe((lease or {}).get('holder'))))
+    except Exception as e:
+        problems.append('the lease could not be checked (%s: %s)' % (type(e).__name__, e))
+    return problems
+
+
+def make_plan(production, keep=2, film=None, now=None, also_scan=()):
+    """A hold plan from the engine's candidates, with a hash and a signature per file and the masters it relies on."""
+    root = Path(production).resolve(strict=True)
+    try:
+        rep = retention_report(root, keep, film, now, also_scan)
+    except ValueError as e:
+        raise Refused(str(e))
+    hold = []
+    for c in rep['candidates']:
+        p = root / c['path']
+        st = os.lstat(p)
+        hold.append(dict(c, path=c['path'], bytes=st.st_size, mtime_ns=st.st_mtime_ns, sha256=digest_file(p),
+                         film=c.get('film'), version=c.get('version')))
+    return dict(plan_id=time.strftime('%Y%m%dT%H%M%S-') + uuid.uuid4().hex[:8], project=str(root), keep=keep, film=film,
+                at=time.strftime('%Y-%m-%dT%H:%M:%S'), hold=hold, bytes=sum(h['bytes'] for h in hold),
+                masters=rep.get('masters', []), protected=rep.get('protected', {}),
+                versions=rep.get('versions', {}), blockers=rep['dependency_blockers'],
+                archive_root=rep.get('archive_root'))
+
+
+def _plans_dir(root):
+    return Path(root) / PLANS
+
+
+def write_plan(plan):
+    d = _plans_dir(plan['project'])
+    if d.is_symlink() or d.parent.is_symlink():
+        raise Refused('the plans folder is a symlink')
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / (plan['plan_id'] + '.json')
+    tmp = path.with_name(path.name + '.part')
+    tmp.write_text(json.dumps(plan, indent=1))
+    os.replace(tmp, path)
+    return path
+
+
+def load_plan(production, plan_id):
+    """A plan previously written by `make_plan` + `write_plan` for THIS production, by id only (never an arbitrary path)."""
+    root = Path(production).resolve(strict=True)
+    if not isinstance(plan_id, str) or not plan_id or '/' in plan_id or plan_id.startswith('.'):
+        raise Refused('a retention plan id is required (the id printed by `retention.py plan`)')
+    path = _plans_dir(root) / (plan_id + '.json')
+    if path.is_symlink() or not path.is_file():
+        raise Refused('no retention plan %s for %s: run `retention.py plan` first' % (plan_id, root.name))
+    plan = json.loads(path.read_text())
+    if plan.get('plan_id') != plan_id or os.path.realpath(plan.get('project', '')) != str(root):
+        raise Refused('plan %s does not belong to this production' % plan_id)
+    return plan, path
+
+
+def apply_hold(production, plan_id, yes=False, now=None, also_scan=()):
+    """Move a written plan's files to the holding folder. Everything is re-derived first: each file must still be a
+    candidate of the engine now, unchanged since the plan. Reversible with restore()."""
+    if not yes:
+        raise Refused('pass --yes to move the files; nothing moved')
+    import cleanup
+    root = Path(production).resolve(strict=True)
+    plan, path = load_plan(root, plan_id)
+    if problems := guard(root):
+        raise Refused('; '.join(problems))
+    fresh = {cleanup.fold(c['path']): c for c in retention_report(root, plan.get('keep', 2), plan.get('film'), now,
+                                                                   also_scan)['candidates']}
+    holding = root / HOLDING
+    if holding.is_symlink() or (holding.parent.is_symlink()):
+        raise Refused('the holding folder is a symlink')
+    paths, meta = [], {}
+    for h in plan['hold']:
+        p = root / h['path']
+        if p.is_symlink() or not p.is_file():
+            raise Refused('%s changed since the plan: make a new plan' % h['path'])
+        st = os.lstat(p)
+        if st.st_size != h['bytes'] or st.st_mtime_ns != h['mtime_ns']:
+            raise Refused('%s changed since the plan: make a new plan' % h['path'])
+        if cleanup.fold(h['path']) not in fresh:
+            raise Refused('%s is no longer a retention candidate (a version was approved or kept, or it is referenced): '
+                          'make a new plan' % h['path'])
+        if not os.path.realpath(p).startswith(os.path.realpath(root) + os.sep):
+            raise Refused('%s resolves outside the production' % h['path'])
+        paths.append(p)
+        meta[str(Path(os.path.abspath(p)))] = dict(plan_id=plan_id, sha256=h['sha256'], version=h.get('version'),
+                                                   film=h.get('film'), source=h.get('source'))
+    hold(paths, holding, meta)
+    plan['applied'] = time.strftime('%Y-%m-%dT%H:%M:%S')
+    write_plan(plan)
+    return dict(held=len(paths), bytes=sum(h['bytes'] for h in plan['hold']), holding=str(holding), plan_id=plan_id)
+
+
+def restore_held(production):
+    """Put held files back (the one recovery path), refusing any manifest entry that points outside the production."""
+    root = Path(production).resolve(strict=True)
+    return restore(root / HOLDING, within=root)
+
+
+def _device(path):
+    return os.stat(path).st_dev
+
+
+def purge(production, plan_id, archive_root=None, yes=False, device_of=_device, now=None, also_scan=()):
+    """Delete held files of one applied plan, but only those an independent copy holds identically.
+
+    Before anything is deleted: the plan and its application are on record; the lease and volume guards pass; the
+    archive is a real folder (not a symlink) outside the production; a validated current version exists and every
+    current and rollback master of the plan exists and still matches its recorded sha256. Per file: nothing is
+    deleted if a kept version or the delivery package names it now, if the held entry or any part of the archive path
+    below the archive root is a symlink, if the copy is on the production's device or inside the production or the
+    same file, or if the copy's sha256 differs from the held file's (and from the hash recorded at hold time)."""
+    import cleanup
+    root = Path(production).resolve(strict=True)
+    archive_root = Path(archive_root) if archive_root else configured_archive(root)
+    if archive_root is None:
+        raise Refused('no archive root: name one with --archive-root or configure an archive-role storage root')
+    if not yes:
+        raise Refused('pass --yes to delete; nothing deleted')
+    plan, _ = load_plan(root, plan_id)
+    if not plan.get('applied'):
+        raise Refused('plan %s was never applied (hold it first); nothing deleted' % plan_id)
+    if problems := guard(root):
+        raise Refused('; '.join(problems))
+    if archive_root.is_symlink() or not archive_root.is_dir():
+        raise Refused('archive root %s is not an available folder (a symlink is refused)' % archive_root)
+    real_archive, real_root = Path(os.path.realpath(archive_root)), Path(os.path.realpath(root))
+    if real_archive == real_root or real_root in real_archive.parents or real_archive in real_root.parents:
+        raise Refused('the archive must be outside the production')
+    if device_of(real_archive) == device_of(real_root):
+        raise Refused('the archive is on the same volume as the production: that is not an independent copy')
+    state = version_state(root, plan.get('keep', 2), plan.get('film'))
+    if not any(m['role'] == 'current' for m in state['masters']):
+        raise Refused('no verified validated current version: nothing is deleted until the film is recoverable from a '
+                      'validated master')
+    for m in plan.get('masters') or []:
+        mp = Path(m['path'])
+        if mp.is_symlink() or not mp.is_file() or digest_file(mp) != m['sha256']:
+            raise Refused('the %s master of %s no longer matches its validated sha256 (%s): nothing deleted'
+                          % (m['role'], cleanup.vlabel(m['version']), m['path']))
+    holding = root / HOLDING
+    manifest = holding / 'manifest.json'
+    if holding.is_symlink() or holding.parent.is_symlink() or not manifest.is_file():
+        return dict(deleted=0, kept=0, reason='nothing is held', skipped={})
+    kept = kept_keys(root, state)
+    entries = json.loads(manifest.read_text())
+    deleted, left, skipped = 0, [], {}
+    real_holding = os.path.realpath(holding)
+    for e in entries:
+        why = None
+        if e.get('plan_id') != plan_id:
+            left.append(e)
+            continue
+        name = Path(str(e['held'])).name
+        held = holding / name
+        original = Path(e['original'])
+        try:
+            rel = original.relative_to(real_root) if original.is_absolute() else None
+        except ValueError:
+            rel = None
+        role = next((r['role'] for r in state['roles'].get(e.get('film') or '*', []) if r['version'] == e.get('version')), None)
+        copy = (real_archive / rel) if rel is not None else None
+        if held.is_symlink() or not held.is_file() or os.path.realpath(held) != os.path.join(real_holding, name):
+            why = 'held entry is missing, not a regular file, or a symlink'
+        elif rel is None:
+            why = 'the recorded original is outside the production'
+        elif role != 'superseded':
+            why = 'its version is no longer superseded (%s)' % role
+        elif cleanup.keys_of(original) & kept:
+            why = 'a kept version or the delivery package names it now'
+        elif any(os.path.islink(real_archive.joinpath(*rel.parts[:i + 1])) for i in range(len(rel.parts))):
+            why = 'a symlink on the archive path'
+        elif not copy.is_file() or copy.is_symlink():
+            why = 'no archive copy'
+        elif not str(Path(os.path.realpath(copy))).startswith(str(real_archive) + os.sep) or \
+                real_root in Path(os.path.realpath(copy)).parents:
+            why = 'the archive copy resolves outside the archive or inside the production'
+        elif device_of(copy) == device_of(real_root):
+            why = 'the archive copy is on the production volume'
+        elif os.path.samefile(copy, held):
+            why = 'the archive copy is the held file itself'
+        elif copy.stat().st_size != held.stat().st_size:
+            why = 'the archive copy differs in size'
+        else:
+            digest = digest_file(held)
+            if e.get('sha256') and digest != e['sha256']:
+                why = 'the held file changed since it was held'
+            elif digest_file(copy) != digest:
+                why = 'the archive copy differs in content'
+        if why:
+            skipped[str(rel) if rel is not None else name] = why
+            left.append(e)
+            continue
+        held.unlink()
+        deleted += 1
+        _write_manifest(manifest, left + entries[entries.index(e) + 1:])
+    _write_manifest(manifest, left)
+    return dict(deleted=deleted, kept=len(skipped), skipped=skipped,
+                reason='kept files have no verified independent copy or are protected now' if skipped else '')
 
 
 def retention_plan(production, keep=2):
@@ -350,7 +843,7 @@ def _write_manifest(manifest, entries):
     os.replace(tmp, manifest)
 
 
-def hold(paths, holding):
+def hold(paths, holding, meta=None):
     """Move files into a manifest-backed holding folder on the same volume. Fully reversible.
 
     Every path is validated before anything moves; the manifest is rewritten after each move, so a failure
@@ -376,12 +869,13 @@ def hold(paths, holding):
     for p in todo:
         target = holding / ('%s-%s-%s' % (hashlib.sha256(str(p).encode()).hexdigest()[:8], uuid.uuid4().hex[:8], p.name))
         os.rename(p, target)
-        entries.append({'original': str(p), 'held': target.name, 'bytes': target.stat().st_size, 'at': int(time.time())})
+        entries.append(dict((meta or {}).get(str(p), {}), original=str(p), held=target.name, bytes=target.stat().st_size,
+                            at=int(time.time())))
         _write_manifest(manifest, entries)
     return entries
 
 
-def restore(holding):
+def restore(holding, within=None):
     """Put held files back. Never overwrites; each entry succeeds or stays listed, independently."""
     holding = Path(holding).resolve()
     manifest = holding / 'manifest.json'
@@ -389,7 +883,8 @@ def restore(holding):
     left, done = [], 0
     for e in entries:
         src, dst = holding / Path(str(e['held'])).name, Path(e['original'])
-        if not dst.is_absolute() or os.path.lexists(dst) or src.is_symlink() or not src.is_file():
+        if not dst.is_absolute() or os.path.lexists(dst) or src.is_symlink() or not src.is_file() or (
+                within is not None and not str(os.path.realpath(dst.parent)).startswith(str(Path(within).resolve()) + os.sep)):
             left.append(e)
             continue
         try:

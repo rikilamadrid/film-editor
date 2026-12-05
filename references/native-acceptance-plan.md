@@ -30,7 +30,7 @@ Plan with: 12 clips of one moving source (2 of them with Volume curves reaching 
 | 11 | Export and verification | export; `verify_export.py`, `media_presence.py frames`, `audio_qa.py`, `story_review.py qa` on the plan, `delivery.py check` at stage `review` | all pass; frame sampling finds no black spans | exported-frame check against a real export |
 | 12 | Caches | `cache_watch.py report` and `gate` with the application running a build | the Adobe cache locations listed are the ones this workstation really uses (note any extra); `gate` exit 8 when the configured floor is raised above free space | cache locations; storage monitor |
 | 13 | Portability | copy the disposable production to another folder, `portability.py audit`, `relink-plan --new-root`, `vault.py relink` on a copy, reopen the copy in Premiere | zero offline media after reopening; the plan never guessed an ambiguous file | **relinked project reopens** |
-| 14 | Retention | validate v01 and v02 masters, create v03; `retention.py plan`, `hold`, `restore` | only superseded files held, restore returns them byte-identical, a file referenced by the project is protected | retention on a real project's references |
+| 14 | Retention | validate v01 and v02 masters, create v03; `retention.py plan`, `hold --plan ID --yes`, `restore` | only superseded files held, restore returns them byte-identical, a file referenced by the project is protected | retention on a real project's references |
 
 ## 3. After the run
 

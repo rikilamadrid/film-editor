@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Automatic superseded-version retention on a synthetic production: classification, protection, reversible hold,
-purge only against a verified independent copy. No Adobe application.
+"""The one retention engine (storage_plan.py) and its command line (retention.py) on synthetic productions: cleanup's
+protected set (film-level approved/final/keep), case and Unicode folding, source kinds, the lease guard, reversible hold,
+and purge against a verified independent copy. Temp folders and an isolated data home only; no Adobe application.
 
     python3 tests/test_retention.py
+
+The purge tests reach the cross-device check with `device_of` replaced (a second volume is not available to a test);
+every refusal test runs the real check, and `test_purge_refuses_an_archive_on_the_same_device` uses the real devices.
 """
 import json
 import os
@@ -11,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -18,11 +23,16 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
 sys.path.insert(0, str(HERE))
 import retention as R  # noqa: E402
+import storage_plan as SP  # noqa: E402
 from fe_testkit import ModuleEnv  # noqa: E402
 
-ENV = ModuleEnv.temp_home()
+_policy_dir = tempfile.mkdtemp(prefix="fe-ret-policy-")
+Path(_policy_dir, "policy.json").write_text(json.dumps({"production_roots": []}))
+ENV = ModuleEnv.temp_home(prefix="fe-ret-home-", FILM_EDITOR_STORAGE_POLICY=str(Path(_policy_dir) / "policy.json"),
+                          SPLICE87_STORAGE_ROOTS=None)
 ENV.install(globals())
 OLD = time.time() - 3 * 3600
+OTHER_DEVICE = lambda p: 1 if "archive" in str(p) else 2   # noqa: E731  (only where a second volume is needed)
 
 
 def master(path):
@@ -48,117 +58,119 @@ class Base(unittest.TestCase):
         for n in (3, 4):
             R.validate(self.root, "*", f"v{n:02d}", self.root / "exports" / f"Film v{n:02d}.mp4", "tester")
 
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
     def reload(self):
         self.doc = json.loads((self.root / ".film-editor" / "versions.json").read_text())
 
     def save(self):
         (self.root / ".film-editor" / "versions.json").write_text(json.dumps(self.doc))
 
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
+    def versions(self):
+        return self.doc["films"]["*"]["versions"]
 
     def roles(self):
-        rows = R.classify(self.root, R.load(self.root))["*"]
-        return {r["version"]: r["role"] for r in rows}
+        return {r["version"]: r["role"] for r in R.status(self.root)["versions"]["*"]}
+
+    def held_names(self):
+        return sorted(Path(h["path"]).name for h in R.make_plan(self.root)["hold"])
+
+    def write(self, rel, data=b"derived", old=True):
+        p = self.root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+        if old:
+            os.utime(p, (OLD, OLD))
+        return p
+
+    def hold_all(self):
+        plan = R.make_plan(self.root)
+        SP.write_plan(plan)
+        SP.apply_hold(self.root, plan["plan_id"], yes=True)
+        return plan
+
+    def archive_copy(self, plan, names=None):
+        archive = self.tmp / "archive"
+        for h in plan["hold"]:
+            dst = archive / h["path"]
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(self.root / SP.HOLDING / next(
+                e["held"] for e in json.loads((self.root / SP.HOLDING / "manifest.json").read_text())
+                if Path(e["original"]).name == Path(h["path"]).name), dst)
+        return archive
+
+    def purge(self, plan, archive=None, **kw):
+        return SP.purge(self.root, plan["plan_id"], archive or self.tmp / "archive", yes=True, device_of=OTHER_DEVICE, **kw)
+
+    def manifest(self):
+        return json.loads((self.root / SP.HOLDING / "manifest.json").read_text())
 
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg")
-class Retention(Base):
+class Classification(Base):
     def test_latest_validated_plus_one_rollback_and_the_rest_superseded(self):
         self.assertEqual(self.roles(), {5: "in-flight", 4: "current", 3: "rollback", 2: "superseded", 1: "superseded"})
 
     def test_nothing_validated_means_nothing_superseded(self):
         self.reload()
-        for v in self.doc["films"]["*"]["versions"].values():
+        for v in self.versions().values():
             v.pop("validated", None)
-        (self.root / ".film-editor" / "versions.json").write_text(json.dumps(self.doc))
+        self.save()
         self.assertEqual(set(self.roles().values()), {"in-flight"})
-        self.assertEqual(R.build_plan(self.root)["hold"], [])
+        self.assertEqual(R.make_plan(self.root)["hold"], [])
+
+    def test_a_validated_master_that_changed_is_not_evidence_and_stays_kept(self):
+        (self.root / "exports" / "Film v04.mp4").write_bytes(b"re-exported after validation")
+        os.utime(self.root / "exports" / "Film v04.mp4", (OLD, OLD))
+        roles = self.roles()
+        self.assertEqual(roles[4], "unverified")
+        self.assertEqual(roles[3], "current")
+        self.assertEqual(roles[1], "superseded")
+        self.assertNotIn("Film v04.mp4", self.held_names())
 
     def test_the_plan_holds_only_superseded_files_and_changes_nothing(self):
-        plan = R.build_plan(self.root)
-        self.assertEqual(sorted(h["path"] for h in plan["hold"]), ["exports/Film v01.mp4", "exports/Film v02.mp4"])
+        self.assertEqual(self.held_names(), ["Film v01.mp4", "Film v02.mp4"])
         self.assertTrue((self.root / "exports" / "Film v01.mp4").exists())
 
-    def test_a_file_shared_with_a_kept_version_recent_files_and_symlinks_are_protected(self):
+    def test_a_file_shared_with_a_kept_version_and_recent_files_are_protected(self):
         self.reload()
-        v = self.doc["films"]["*"]["versions"]
-        v["v04"]["artifacts"].append("exports/Film v01.mp4")                # shared with the current version
+        self.versions()["v04"]["artifacts"].append("exports/Film v01.mp4")
         self.save()
-        os.utime(self.root / "exports" / "Film v02.mp4", None)               # touched just now
-        plan = R.build_plan(self.root)
+        os.utime(self.root / "exports" / "Film v02.mp4", None)
+        plan = R.make_plan(self.root)
         self.assertEqual(plan["hold"], [])
         self.assertIn("kept version", plan["protected"]["exports/Film v01.mp4"])
         self.assertIn("15 minutes", plan["protected"]["exports/Film v02.mp4"])
 
-    def test_hold_is_reversible_and_rechecked_at_apply_time(self):
-        plan = R.build_plan(self.root)
-        with self.assertRaises(R.Refused):
-            R.apply_hold(plan, yes=False)
-        (self.root / "exports" / "Film v01.mp4").write_bytes(b"changed after the plan")
-        with self.assertRaisesRegex(R.Refused, "changed since the plan"):
-            R.apply_hold(plan, yes=True)
-        self.assertTrue((self.root / "exports" / "Film v02.mp4").exists(), "a refused apply moves nothing")
-        plan = R.build_plan(self.root)
-        os.utime(self.root / "exports" / "Film v01.mp4", (OLD, OLD))
-        plan = R.build_plan(self.root)
-        got = R.apply_hold(plan, yes=True)
-        self.assertEqual(got["held"], 2)
-        self.assertFalse((self.root / "exports" / "Film v02.mp4").exists())
-        self.assertTrue((self.root / "exports" / "Film v04.mp4").exists())
-        self.assertEqual(R.gate(self.root)["ok"], True)
-        import storage_plan
-        self.assertEqual(storage_plan.restore(self.root / R.HOLDING)["restored"], 2)
-        self.assertTrue((self.root / "exports" / "Film v02.mp4").exists())
+    def test_files_inside_a_git_working_tree_are_never_held(self):
+        (self.root / "exports" / ".git").mkdir()
+        plan = R.make_plan(self.root)
+        self.assertEqual(plan["hold"], [])
+        self.assertIn("git working tree", plan["protected"]["exports/Film v01.mp4"])
 
-    def test_purge_deletes_only_what_an_independent_copy_holds_identically(self):
-        R.apply_hold(R.build_plan(self.root), yes=True)
-        archive = self.tmp / "archive"
-        (archive / "exports").mkdir(parents=True)
-        (archive / "exports" / "Film v01.mp4").write_bytes(b"not the same file")
-        held = {Path(e["original"]).name: e for e in json.loads((self.root / R.HOLDING / "manifest.json").read_text())}
-        shutil.copy(self.root / R.HOLDING / held["Film v02.mp4"]["held"], archive / "exports" / "Film v02.mp4")   # identical
-        got = R.purge(self.root, archive, yes=True, same_volume=lambda a, b: False)
-        self.assertEqual((got["deleted"], got["kept"]), (1, 1))
-        left = json.loads((self.root / R.HOLDING / "manifest.json").read_text())
-        self.assertEqual([Path(e["original"]).name for e in left], ["Film v01.mp4"])
+    def test_a_hard_linked_file_is_never_held(self):
+        os.link(self.root / "exports" / "Film v01.mp4", self.tmp / "elsewhere.mp4")
+        self.assertEqual(self.held_names(), ["Film v02.mp4"])
 
-    def test_purge_refuses_an_archive_on_the_same_volume(self):
-        R.apply_hold(R.build_plan(self.root), yes=True)
-        same = self.tmp / "copy"
-        same.mkdir()
-        with self.assertRaisesRegex(R.Refused, "same volume"):
-            R.purge(self.root, same, yes=True)
-
-    def test_a_file_another_production_depends_on_is_never_held(self):
-        shared = os.path.realpath(self.root / "exports" / "Film v02.mp4")
-        plan = R.build_plan(self.root, others={shared: "Other Film"})
-        self.assertIn("referenced by another production (Other Film)", plan["protected"]["exports/Film v02.mp4"])
-        self.assertNotIn("exports/Film v02.mp4", [h["path"] for h in plan["hold"]])
-
-    def test_other_productions_are_found_under_the_active_roots_and_their_projects_are_read(self):
-        active = self.tmp / "active"
-        other = active / "Other Film"
+    def test_a_file_another_production_references_is_never_held(self):
+        other = self.tmp / "Other Film"
         (other / ".film-editor").mkdir(parents=True)
         victim = os.path.realpath(self.root / "exports" / "Film v02.mp4")
         (other / "Other.prproj").write_text(f"<Project><FilePath>{victim}</FilePath></Project>")
-        got = R.other_production_refs(self.root, active_roots=[str(active)])
-        self.assertEqual(got.get(victim), "Other Film")
-        (other / "Broken.prproj").write_bytes(b"\x1f\x8b not gzip at all")
-        self.assertIsInstance(R.other_production_refs(self.root, active_roots=[str(active)]), dict)
+        names = sorted(Path(h["path"]).name for h in R.make_plan(self.root, also_scan=[other])["hold"])
+        self.assertEqual(names, ["Film v01.mp4"])
 
-    def test_purge_needs_a_validated_current_version_and_a_named_or_configured_archive(self):
-        R.apply_hold(R.build_plan(self.root), yes=True)
-        with self.assertRaisesRegex(R.Refused, "no archive root"):
-            R.purge(self.root, None, yes=True)
+    def test_a_production_without_records_is_refused(self):
+        os.remove(self.root / ".film-editor" / "versions.json")
+        with self.assertRaises(R.Refused):
+            R.status(self.root)
+
+    def test_validate_needs_a_real_master_and_records_its_hash(self):
+        with self.assertRaises(R.Refused):
+            R.validate(self.root, "*", "v05", self.root / "exports" / "Film v05.mp4", "x")
         self.reload()
-        for v in self.doc["films"]["*"]["versions"].values():
-            v.pop("validated", None)
-        self.save()
-        archive = self.tmp / "archive"
-        archive.mkdir()
-        with self.assertRaisesRegex(R.Refused, "no validated current version"):
-            R.purge(self.root, archive, yes=True, same_volume=lambda a, b: False)
+        self.assertEqual(len(self.versions()["v04"]["validated"]["sha256"]), 64)
 
     def test_the_default_archive_comes_from_the_configured_archive_role_root(self):
         cfg = self.tmp / "roots.json"
@@ -166,34 +178,235 @@ class Retention(Base):
         old = os.environ.get("SPLICE87_STORAGE_ROOTS")
         try:
             os.environ["SPLICE87_STORAGE_ROOTS"] = str(cfg)
-            got = R.configured_archive(self.root)
+            self.assertEqual(SP.configured_archive(self.root), self.tmp / "arch" / "Film")
+            self.assertEqual(R.status(self.root)["archive_root"], str(self.tmp / "arch" / "Film"))
         finally:
             if old is None:
                 os.environ.pop("SPLICE87_STORAGE_ROOTS", None)
             else:
                 os.environ["SPLICE87_STORAGE_ROOTS"] = old
-        self.assertEqual(got, self.tmp / "arch" / "Film")
 
-    def test_an_approved_version_and_a_production_without_records(self):
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg")
+class ClevelApproval(Base):
+    """Item 1: cleanup writes film-level approved/final/keep; the engine must keep exactly what cleanup keeps."""
+
+    def test_film_level_approved_and_keep_are_both_kept_and_nothing_is_planned(self):
         self.reload()
-        self.doc["films"]["*"]["versions"]["v02"]["approved"] = True
+        self.doc["films"]["*"]["approved"] = "v01"
+        self.doc["films"]["*"]["keep"] = ["v02"]
+        self.save()
+        roles = self.roles()
+        self.assertEqual((roles[1], roles[2]), ("approved", "approved"))
+        self.assertEqual(R.make_plan(self.root)["hold"], [])
+        self.assertTrue(R.gate(self.root)["ok"])
+
+    def test_final_is_kept_too(self):
+        self.reload()
+        self.doc["films"]["*"]["final"] = "v02"
+        self.save()
+        self.assertEqual(self.held_names(), ["Film v01.mp4"])
+
+    def test_a_version_approved_after_it_was_held_is_never_purged(self):
+        plan = self.hold_all()
+        archive = self.archive_copy(plan)
+        self.reload()
+        self.doc["films"]["*"]["approved"] = "v01"
+        self.doc["films"]["*"]["keep"] = ["v02"]
+        self.save()
+        got = self.purge(plan, archive)
+        self.assertEqual(got["deleted"], 0, got)
+        self.assertEqual(len(self.manifest()), 2)
+        self.assertEqual(SP.restore_held(self.root)["restored"], 2)
+
+    def test_hold_refuses_a_plan_made_before_the_approval(self):
+        plan = R.make_plan(self.root)
+        SP.write_plan(plan)
+        self.reload()
+        self.doc["films"]["*"]["approved"] = "v01"
+        self.save()
+        with self.assertRaisesRegex(R.Refused, "no longer a retention candidate"):
+            SP.apply_hold(self.root, plan["plan_id"], yes=True)
+        self.assertTrue((self.root / "exports" / "Film v01.mp4").exists())
+
+    def test_an_approved_version_record_and_lifecycle_deliverables(self):
+        self.reload()
+        self.versions()["v02"]["approved"] = True
         self.save()
         self.assertEqual(self.roles()[2], "approved")
-        os.remove(self.root / ".film-editor" / "versions.json")
-        with self.assertRaises(R.Refused):
-            R.load(self.root)
 
-    def test_validate_needs_a_real_master_and_records_its_hash(self):
-        with self.assertRaises(R.Refused):
-            R.validate(self.root, "*", "v05", self.root / "exports" / "Film v05.mp4", "x")      # not media
-        rec = json.loads((self.root / ".film-editor" / "versions.json").read_text())["films"]["*"]["versions"]["v04"]
-        self.assertEqual(len(rec["validated"]["sha256"]), 64)
 
-    def test_files_inside_a_git_working_tree_are_never_held(self):
-        (self.root / "exports" / ".git").mkdir()
-        plan = R.build_plan(self.root)
-        self.assertEqual(plan["hold"], [])
-        self.assertIn("git working tree", plan["protected"]["exports/Film v01.mp4"])
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg")
+class Folding(Base):
+    """Item 4: case and Unicode NFC folding on realpaths."""
+
+    def test_a_kept_version_naming_a_file_in_another_case_keeps_it(self):
+        self.reload()
+        self.versions()["v04"]["artifacts"].append("exports/FILM V01.MP4")
+        self.save()
+        self.assertEqual(self.held_names(), ["Film v02.mp4"])
+
+    def test_a_superseded_record_spelled_in_another_case_is_never_held_twice_or_as_another_file(self):
+        self.reload()
+        self.versions()["v02"]["artifacts"] = ["exports/FILM V02.MP4", "exports/Film v02.mp4"]
+        self.save()
+        names = [h["path"] for h in R.make_plan(self.root)["hold"]]
+        self.assertEqual(len(names), len(set(n.casefold() for n in names)), names)
+        self.assertTrue(set(names) <= {"exports/Film v01.mp4", "exports/Film v02.mp4"})
+
+    def test_the_delivery_package_protects_a_file_whatever_its_spelling(self):
+        (self.root / "exports" / "delivery.json").write_text(json.dumps(
+            {"kind": "film-editor/delivery-package", "master": "exports/FILM V01.MP4",
+             "exports": [{"file": "exports/FILM V01.MP4"}]}))
+        self.assertNotIn("Film v01.mp4", self.held_names())
+
+    def test_unicode_normalisation_forms_are_one_name(self):
+        nfd = unicodedata.normalize("NFD", "exports/Café v01.mp4")
+        nfc = unicodedata.normalize("NFC", "exports/Café v01.mp4")
+        self.assertNotEqual(nfd, nfc)
+        self.write(nfd, b"d")
+        self.reload()
+        self.versions()["v01"]["artifacts"].append(nfd)
+        self.versions()["v04"]["artifacts"].append(nfc)        # a kept version names it in the other form
+        self.save()
+        self.assertNotIn(unicodedata.normalize("NFC", "Café v01.mp4"),
+                         [unicodedata.normalize("NFC", n) for n in self.held_names()])
+
+    def test_a_case_variant_of_a_held_file_is_not_purged_when_a_kept_version_names_it(self):
+        plan = self.hold_all()
+        archive = self.archive_copy(plan)
+        self.reload()
+        self.versions()["v04"]["artifacts"].append("exports/FILM V01.MP4")
+        self.save()
+        got = self.purge(plan, archive)
+        self.assertEqual(got["deleted"], 1)
+        self.assertIn("a kept version", list(got["skipped"].values())[0])
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg")
+class SourceKinds(Base):
+    """Item 5: only cleanup's derived categories are ever held."""
+
+    def test_sources_of_a_superseded_version_are_never_held(self):
+        sources = ["music/theme.wav", "photos/portrait.png", "graphics/sources/title.png", "originals/clip.mov",
+                   "Film.prproj", "graphics/title.psd", "footage/A001.mov", "camera/IMG_1.dng", "assets/logo.png"]
+        for rel in sources:
+            self.write(rel, b"<Project></Project>" if rel.endswith(".prproj") else b"derived")
+        self.reload()
+        self.versions()["v01"]["artifacts"] += sources
+        self.write("exports/Film v01.srt")
+        self.save()
+        names = [h["path"] for h in R.make_plan(self.root)["hold"]]
+        for rel in sources:
+            self.assertNotIn(rel, names)
+        self.assertIn("exports/Film v01.mp4", names)
+        self.hold_all()
+        for rel in sources:
+            self.assertTrue((self.root / rel).exists(), rel)
+
+    def test_a_derived_render_and_build_output_of_a_superseded_version_can_be_held(self):
+        self.write("exports/mix v02.wav")
+        self.write("graphics/renders/title v02.mov")
+        self.reload()
+        self.versions()["v02"]["artifacts"] += ["exports/mix v02.wav", "graphics/renders/title v02.mov"]
+        self.save()
+        names = [h["path"] for h in R.make_plan(self.root)["hold"]]
+        self.assertIn("exports/mix v02.wav", names)
+        self.assertIn("graphics/renders/title v02.mov", names)
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg")
+class Guard(Base):
+    """Item 2: the lease guard uses session.lease_state and refuses on anything not mine, free or stale."""
+
+    def lease(self, text):
+        p = self.root / ".film-editor" / "lease.json"
+        p.write_text(text)
+        return p
+
+    def live_holder(self):
+        import session
+        return {"holder": {"pid": os.getpid(), "pid_started": session.proc(os.getpid())[1], "harness": "other"}}
+
+    def plan(self):
+        plan = R.make_plan(self.root)
+        SP.write_plan(plan)
+        return plan
+
+    def test_no_lease_and_a_stale_lease_allow_the_hold(self):
+        self.assertEqual(SP.guard(self.root), [])
+        self.lease(json.dumps({"holder": {"pid": 2 ** 22 + 12345, "pid_started": "gone"}}))
+        self.assertEqual(SP.guard(self.root), [])
+
+    def test_a_live_lease_of_another_session_refuses_and_moves_nothing(self):
+        self.lease(json.dumps(self.live_holder()))
+        self.assertTrue(SP.guard(self.root))
+        plan = self.plan()
+        with self.assertRaisesRegex(R.Refused, "another session holds"):
+            SP.apply_hold(self.root, plan["plan_id"], yes=True)
+        self.assertTrue((self.root / "exports" / "Film v01.mp4").exists())
+
+    def test_an_unreadable_or_corrupt_lease_is_a_refusal_not_a_pass(self):
+        p = self.lease("{not json")
+        self.assertTrue(SP.guard(self.root))
+        p.write_text(json.dumps({"holder": {}}))
+        p.chmod(0)
+        try:
+            if os.access(p, os.R_OK):
+                self.skipTest("running as a user that can read mode 000 files")
+            self.assertTrue(SP.guard(self.root))
+        finally:
+            p.chmod(0o600)
+
+    def test_purge_is_refused_while_another_session_holds_the_lease(self):
+        plan = self.hold_all()
+        archive = self.archive_copy(plan)
+        self.lease(json.dumps(self.live_holder()))
+        with self.assertRaisesRegex(R.Refused, "another session holds"):
+            self.purge(plan, archive)
+        self.assertEqual(len(self.manifest()), 2)
+
+    def test_an_unmounted_volume_refuses_as_well(self):
+        cfg = self.tmp / "roots.json"
+        cfg.write_text(json.dumps({"roots": [{"path": str(self.tmp), "kind": "external", "role": "active-productions",
+                                              "volume_uuid": "00000000-0000-0000-0000-000000000000"}]}))
+        os.environ["SPLICE87_STORAGE_ROOTS"] = str(cfg)
+        self.addCleanup(os.environ.pop, "SPLICE87_STORAGE_ROOTS", None)
+        self.assertTrue(SP.guard(self.root))
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg")
+class Hold(Base):
+    def test_hold_needs_yes_a_written_plan_and_is_rechecked_at_apply_time(self):
+        plan = R.make_plan(self.root)
+        with self.assertRaises(R.Refused):
+            SP.apply_hold(self.root, plan["plan_id"], yes=True)          # never written by `plan`
+        SP.write_plan(plan)
+        with self.assertRaises(R.Refused):
+            SP.apply_hold(self.root, plan["plan_id"], yes=False)
+        with self.assertRaises(R.Refused):
+            SP.apply_hold(self.root, "../etc/passwd", yes=True)
+        (self.root / "exports" / "Film v01.mp4").write_bytes(b"changed after the plan")
+        with self.assertRaisesRegex(R.Refused, "changed since the plan"):
+            SP.apply_hold(self.root, plan["plan_id"], yes=True)
+        self.assertTrue((self.root / "exports" / "Film v02.mp4").exists(), "a refused apply moves nothing")
+
+    def test_hold_is_reversible_through_the_one_store(self):
+        plan = self.hold_all()
+        self.assertFalse((self.root / "exports" / "Film v02.mp4").exists())
+        self.assertTrue((self.root / "exports" / "Film v04.mp4").exists())
+        self.assertTrue(R.gate(self.root)["ok"])
+        self.assertTrue(all(e["plan_id"] == plan["plan_id"] and len(e["sha256"]) == 64 for e in self.manifest()))
+        self.assertEqual(SP.restore_held(self.root)["restored"], 2)
+        self.assertTrue((self.root / "exports" / "Film v02.mp4").exists())
+
+    def test_restore_refuses_a_manifest_entry_pointing_outside_the_production(self):
+        self.hold_all()
+        entries = self.manifest()
+        entries[0]["original"] = str(self.tmp / "outside.mp4")
+        (self.root / SP.HOLDING / "manifest.json").write_text(json.dumps(entries))
+        self.assertEqual(SP.restore_held(self.root)["restored"], 1)
+        self.assertFalse((self.tmp / "outside.mp4").exists())
 
     def test_auto_hold_on_validation_is_reversible_and_survives_a_refusal(self):
         self.reload()
@@ -203,25 +416,197 @@ class Retention(Base):
         os.utime(self.root / "exports" / "Film v05.mp4", (OLD, OLD))
         rec = R.validate(self.root, "*", "v05", self.root / "exports" / "Film v05.mp4", "tester")
         self.assertEqual(rec["auto"]["held"], 3, "v05 current, v04 rollback: v01, v02 and v03 are superseded")
-        self.assertEqual(self.roles()[5], "current")
-        orig = R.guard
-        R.guard = lambda root: ["the drive is not mounted"]
-        self.addCleanup(setattr, R, "guard", orig)
         master(self.root / "exports" / "Film v06.mp4")
         os.utime(self.root / "exports" / "Film v06.mp4", (OLD, OLD))
         self.reload()
-        self.doc["films"]["*"]["versions"]["v06"] = {"artifacts": ["exports/Film v06.mp4"]}
+        self.versions()["v06"] = {"artifacts": ["exports/Film v06.mp4"]}
         self.save()
+        lease = self.root / ".film-editor" / "lease.json"
+        import session
+        lease.write_text(json.dumps({"holder": {"pid": os.getpid(), "pid_started": session.proc(os.getpid())[1]}}))
         rec = R.validate(self.root, "*", "v06", self.root / "exports" / "Film v06.mp4", "tester")
         self.assertEqual(rec["auto"]["held"], 0)
-        self.assertIn("not mounted", rec["auto"]["refused"])
+        self.assertIn("another session holds", rec["auto"]["refused"])
         self.assertTrue((self.root / "exports" / "Film v04.mp4").exists(), "a refused hold moves nothing")
 
-    def test_cli_gate_exit_codes(self):
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg")
+class Purge(Base):
+    def test_purge_deletes_only_what_an_independent_copy_holds_identically(self):
+        plan = self.hold_all()
+        archive = self.archive_copy(plan)
+        (archive / "exports" / "Film v01.mp4").write_bytes(b"not the same file")
+        got = self.purge(plan, archive)
+        self.assertEqual((got["deleted"], got["kept"]), (1, 1))
+        self.assertEqual([Path(e["original"]).name for e in self.manifest()], ["Film v01.mp4"])
+
+    def test_purge_refuses_an_archive_on_the_same_device(self):
+        plan = self.hold_all()
+        same = self.tmp / "copy"
+        same.mkdir()
+        with self.assertRaisesRegex(R.Refused, "same volume"):
+            SP.purge(self.root, plan["plan_id"], same, yes=True)        # real devices, nothing stubbed
+        self.assertEqual(len(self.manifest()), 2)
+
+    def test_purge_needs_a_plan_id_yes_an_applied_plan_and_an_archive(self):
+        plan = self.hold_all()
+        archive = self.archive_copy(plan)
+        with self.assertRaisesRegex(R.Refused, "no archive root"):
+            SP.purge(self.root, plan["plan_id"], None, yes=True)
+        with self.assertRaises(R.Refused):
+            SP.purge(self.root, plan["plan_id"], archive, yes=False, device_of=OTHER_DEVICE)
+        for bad in (None, "", "nonexistent-plan", "../x"):
+            with self.assertRaises(R.Refused):
+                SP.purge(self.root, bad, archive, yes=True, device_of=OTHER_DEVICE)
+        unapplied = R.make_plan(self.root)
+        SP.write_plan(unapplied)
+        with self.assertRaisesRegex(R.Refused, "never applied"):
+            SP.purge(self.root, unapplied["plan_id"], archive, yes=True, device_of=OTHER_DEVICE)
+        self.assertEqual(len(self.manifest()), 2)
+
+    def test_the_cli_requires_a_plan_id(self):
         run = lambda *a: subprocess.run([sys.executable, str(HERE.parent / "scripts/retention.py"), *a], capture_output=True, text=True)  # noqa: E731
-        self.assertEqual(run("gate", "--project", str(self.root)).returncode, 2)
-        R.apply_hold(R.build_plan(self.root), yes=True)
-        self.assertEqual(run("gate", "--project", str(self.root)).returncode, 0)
+        self.assertEqual(run("purge", "--project", str(self.root), "--archive-root", str(self.tmp), "--yes").returncode, 2)
+
+    def test_a_file_held_by_another_plan_is_not_purged_by_this_one(self):
+        plan = self.hold_all()
+        archive = self.archive_copy(plan)
+        entries = self.manifest()
+        entries[0]["plan_id"] = "some-other-plan"
+        (self.root / SP.HOLDING / "manifest.json").write_text(json.dumps(entries))
+        self.assertEqual(self.purge(plan, archive)["deleted"], 1)
+
+    def test_an_archive_entry_that_is_a_symlink_into_the_hold_is_not_a_copy(self):
+        plan = self.hold_all()
+        archive = self.tmp / "archive"
+        for e in self.manifest():
+            dst = archive / "exports" / Path(e["original"]).name
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(self.root / SP.HOLDING / e["held"], dst)
+        got = self.purge(plan, archive)
+        self.assertEqual(got["deleted"], 0, got)
+        self.assertEqual(len(self.manifest()), 2)
+        for e in self.manifest():
+            self.assertTrue((self.root / SP.HOLDING / e["held"]).is_file(), "the only copy is still there")
+
+    def test_a_symlinked_folder_on_the_archive_path_is_refused(self):
+        plan = self.hold_all()
+        archive = self.archive_copy(plan)
+        real = self.tmp / "elsewhere"
+        shutil.move(str(archive / "exports"), str(real))
+        os.symlink(real, archive / "exports")
+        got = self.purge(plan, archive)
+        self.assertEqual(got["deleted"], 0, got)
+        self.assertTrue(all("symlink" in w for w in got["skipped"].values()))
+
+    def test_a_symlinked_archive_root_is_refused(self):
+        plan = self.hold_all()
+        archive = self.archive_copy(plan)
+        link = self.tmp / "archive-link"
+        os.symlink(archive, link)
+        with self.assertRaisesRegex(R.Refused, "symlink"):
+            self.purge(plan, link)
+        self.assertEqual(len(self.manifest()), 2)
+
+    def test_an_archive_that_resolves_inside_the_production_is_refused(self):
+        plan = self.hold_all()
+        inside = self.root / "archive"
+        inside.mkdir()
+        with self.assertRaisesRegex(R.Refused, "outside the production"):
+            self.purge(plan, inside)
+
+    def test_a_symlinked_held_entry_is_not_deleted_or_followed(self):
+        plan = self.hold_all()
+        archive = self.archive_copy(plan)
+        e = self.manifest()[0]
+        held = self.root / SP.HOLDING / e["held"]
+        target = self.tmp / "precious.mp4"
+        shutil.move(str(held), str(target))
+        os.symlink(target, held)
+        got = self.purge(plan, archive)
+        self.assertEqual(got["deleted"], 1)
+        self.assertTrue(target.exists())
+        self.assertTrue(held.is_symlink())
+
+    def test_a_held_file_changed_since_it_was_held_is_not_deleted(self):
+        plan = self.hold_all()
+        archive = self.archive_copy(plan)
+        for e in self.manifest():
+            (self.root / SP.HOLDING / e["held"]).write_bytes(b"tampered")
+            (archive / "exports" / Path(e["original"]).name).write_bytes(b"tampered")
+        self.assertEqual(self.purge(plan, archive)["deleted"], 0)
+
+    def test_purge_re_hashes_the_current_and_rollback_masters_first(self):
+        plan = self.hold_all()
+        archive = self.archive_copy(plan)
+        (self.root / "exports" / "Film v03.mp4").write_bytes(b"the rollback master was damaged")
+        with self.assertRaisesRegex(R.Refused, "rollback master"):
+            self.purge(plan, archive)
+        self.assertEqual(len(self.manifest()), 2)
+        os.remove(self.root / "exports" / "Film v04.mp4")
+        with self.assertRaises(R.Refused):
+            self.purge(plan, archive)                                   # the current master is gone
+        self.assertEqual(len(self.manifest()), 2)
+
+    def test_purge_needs_a_validated_current_version_to_remain(self):
+        plan = self.hold_all()
+        archive = self.archive_copy(plan)
+        self.reload()
+        for v in self.versions().values():
+            v.pop("validated", None)
+        self.save()
+        with self.assertRaises(R.Refused):
+            self.purge(plan, archive)
+        self.assertEqual(len(self.manifest()), 2)
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg")
+class StatusAndGateAgree(Base):
+    """One engine: the report `splice.py status` reads, `retention.py gate` and the plan are the same candidates."""
+
+    def run_cli(self, *a):
+        return subprocess.run([sys.executable, str(HERE.parent / "scripts" / a[0]), *a[1:]], capture_output=True, text=True,
+                              env=dict(os.environ))
+
+    def test_gate_status_and_plan_name_the_same_files_before_and_after_a_hold(self):
+        for step in range(2):
+            report = SP.retention_report(self.root)
+            gate = R.gate(self.root)
+            plan = R.make_plan(self.root)
+            names = sorted(c["path"] for c in report["candidates"])
+            self.assertEqual(names, sorted(h["path"] for h in plan["hold"]))
+            self.assertEqual(gate["outstanding_files"], len(names))
+            self.assertEqual(gate["ok"], not names)
+            rc = self.run_cli("retention.py", "gate", "--project", str(self.root)).returncode
+            self.assertEqual(rc, 0 if gate["ok"] else 2)
+            cli = json.loads(self.run_cli("storage_plan.py", "retention", str(self.root), "--report").stdout)
+            self.assertEqual(sorted(c["path"] for c in cli["candidates"]), names)
+            if step == 0:
+                self.assertEqual(len(names), 2)
+                self.hold_all()
+        self.assertEqual(R.gate(self.root)["outstanding_files"], 0)
+
+    def test_agreement_with_film_level_approval_keep(self):
+        self.reload()
+        self.doc["films"]["*"]["approved"] = "v01"
+        self.doc["films"]["*"]["keep"] = ["v02"]
+        self.save()
+        self.assertEqual(SP.retention_report(self.root)["candidates"], [])
+        self.assertEqual(R.gate(self.root)["ok"], True)
+        self.assertEqual(self.run_cli("retention.py", "gate", "--project", str(self.root)).returncode, 0)
+
+    @unittest.skipUnless((HERE.parent / "scripts" / "splice.py").is_file(), "splice.py is on main, not on this branch yet")
+    def test_splice_status_reads_the_same_candidates(self):
+        import splice
+        got = splice.retention_of(self.root)
+        self.assertEqual(got["candidates"], R.gate(self.root)["outstanding_files"])
+
+    def test_the_engine_exposes_the_kept_set_for_a_native_sequence_step(self):
+        kept = SP.retention_kept(self.root)["*"]
+        self.assertEqual(kept["kept"], [3, 4, 5])
+        self.assertEqual(kept["superseded"], [1, 2])
+        self.assertEqual(kept["roles"][4], "current")
+        self.assertEqual(SP.retention_report(self.root)["kept_versions"]["*"], [3, 4, 5])
 
 
 if __name__ == "__main__":

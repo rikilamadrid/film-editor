@@ -19,7 +19,9 @@ class SequenceSwitch(tb.Base):
     def test_a_switch_to_another_sequence_halts_the_build_and_the_other_sequence_is_never_touched(self):
         for n, at in enumerate((5, 8, 12)):
             with self.subTest(switch_after=at):
-                self.setUp() if n else None
+                if n:                                    # a fresh project and fake server for each switch point
+                    self.tearDown()
+                    self.setUp()
                 rc, out, err = self.build("--active-every", "1", FAKE_SWITCH_AT=str(at))
                 self.assertNotEqual(rc, 0, out + err)
                 self.assertRegex(out + err, "Other \\(switched to\\)|active sequence")

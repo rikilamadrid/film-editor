@@ -14,7 +14,8 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - A Volume key rejected at a clip boundary is recovered automatically in a normal build (guard of one frame plus targeted repair of that clip, journaled as `key-guard-auto`); `--no-auto-guard` restores the stop-and-recipe behaviour.
 - The removal loop of a surgical update now honours `--max-ops` and the host gate; a fake that switches the active sequence mid-build (`FAKE_SWITCH_AT`) proves a build halts without writing to the other sequence.
 - Background and under-picture items are checked for presence like any other picture.
-- Retention protects files another production depends on, takes the archive from the configured archive-role root, and refuses to purge unless a validated current version remains.
+- Retention is one engine, `storage_plan.retention_report` (read by `splice.py status`, `retention.py` and any native sequence step through `retention_kept`); `retention.py` is its command line. It adds `validated.sha256` evidence, current/rollback/in-flight roles, cross-production references, recency and the configured archive root to cleanup's protected set, so film-level `approved`/`final`/`keep` are honoured and only derived files of superseded versions are ever held. One reversible store (`.film-editor/retention-hold`), hold and purge by plan id, lease guard through `session.lease_state`, case/NFC-folded path comparison, symlink refusal on the archive and hold paths, cross-device and hash checks, and master re-hash before any deletion.
+- `--resume --repair` restores the automatic key guard from the journal (`key-guard-auto`), so a guarded audio clip is no longer removed and re-placed.
 - `story_review.py qa` uses Creative Lab's `motion_lifecycle.reading_time`; `--min-dwell-wps` is an explicit override only.
 - `references/native-acceptance-plan.md`: one consolidated native acceptance run for a disposable production.
 
