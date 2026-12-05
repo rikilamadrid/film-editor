@@ -379,13 +379,17 @@ def volume_candidates():
     return sorted(out, key=lambda v: -v["free_gib"])
 
 
-def storage_report():
+def storage_report(deep=False):
     import production_roots as pr
     import storage as S
     import storage_plan as SP
     internal = S.disk(Path.home())
     tier = S.tier_of(internal["free_gb"], S.tiers(policy=S.load_policy()))
-    checked, err = bounded(pr.check_all)
+    class FilesystemProbe(pr.Probe):
+        def identity(self, path):
+            raise pr.Unavailable("run doctor --deep to verify the configured volume identity")
+
+    checked, err = bounded(lambda: pr.check_all(probe=pr.Probe() if deep else FilesystemProbe()))
     roots = ([{"name": r["name"], "path": r["path"], "available": r["available"], "free_gib": r["free_gib"],
                "problems": r["problems"]} for r in checked] if err is None
              else [{"name": "storage roots", "path": None, "available": False, "free_gib": None, "problems": [err]}])
@@ -411,9 +415,16 @@ def storage_report():
             "proposal": proposal}
 
 
-def install_report():
+def install_report(deep=True):
     try:
         import install_currency as ic
+        if not deep:
+            version, _ = ic.frontmatter(ic.skill_dir_default())
+            cached = ic.read_cache()
+            release = f"; cached release {cached['latest']}" if cached else ""
+            return {"version": version, "verdict": "unknown", "update_command": None,
+                    "lines": [f"installed {version or 'unknown'}{release}; run splice.py update to verify currency"],
+                    "cached_release": cached["latest"] if cached else None}
         r = ic.check()
         return {"version": r["version"], "verdict": r["verdict"], "update_command": r["update_command"],
                 "lines": ic.summary_lines(r)}
@@ -430,7 +441,7 @@ def doctor(deep=False):
         web["probed_browser"] = deep
     except Exception as e:                                   # noqa: BLE001
         web = {"ok": False, "problems": [str(e)]}
-    store = storage_report()
+    store = storage_report(deep)
     try:
         import backend_plan
         plan_backends = backend_plan.strategy(backend_plan.discover(versions=deep))   # no program runs unless --deep
@@ -446,7 +457,7 @@ def doctor(deep=False):
     blockers = [f"{app} is held by another session ({row['held_by']}): work read-only on it until it is released"
                 for app, row in adobe.items() if row["lease"] == "held"]
     return {"first_run": first_run(), "host": {"name": host, "basis": basis, "commands": syntax(host)},
-            "skill": install_report(), "tools": tools, "adobe": adobe, "backends": {"web_render": web},
+            "skill": install_report(deep), "tools": tools, "adobe": adobe, "backends": {"web_render": web},
             "editing_backends": plan_backends, "storage": store, "missing": missing, "blockers": blockers}
 
 

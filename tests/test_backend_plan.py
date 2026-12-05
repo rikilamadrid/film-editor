@@ -379,16 +379,24 @@ class NoProgramRuns(Fake):
     def test_plain_doctor_runs_nothing(self):
         sys.path.insert(0, str(SKILL / "scripts"))
         import splice
-        with mock.patch.dict(os.environ, self.env | {"FILM_EDITOR_HOME": str(self.tmp / "data")}), self.patched():
+        self.tool("git")
+        self.tool("gh")
+        roots = self.tmp / "pinned-roots.json"
+        roots.write_text(json.dumps({"roots": [{"path": str(self.tmp), "kind": "internal", "volume_uuid": "test"}]}))
+        env = self.env | {"FILM_EDITOR_HOME": str(self.tmp / "data"), "SPLICE87_STORAGE_ROOTS": str(roots)}
+        with mock.patch.dict(os.environ, env), self.patched():
             seen = []
             real = bp._run_version
             with mock.patch.object(bp, "_run_version", lambda *a: seen.append(a[0]) or "v"):
                 try:
-                    splice.doctor(deep=False)
+                    result = splice.doctor(deep=False)
                 except AssertionError:
                     self.fail("plain doctor executed a program: %r" % self.calls)
             self.assertEqual(seen, [])
             self.assertEqual(self.calls, [])
+            self.assertTrue(result["skill"]["version"])
+            self.assertFalse(result["storage"]["roots"][0]["available"])
+            self.assertIn("doctor --deep", result["storage"]["roots"][0]["problems"][0])
 
     def test_versions_are_cached_per_resolved_path_and_skip_usr_bin_shims(self):
         n = []
