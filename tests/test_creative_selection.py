@@ -111,7 +111,7 @@ class Features(unittest.TestCase):
     def setUpClass(cls):
         cls.td = Path(tempfile.mkdtemp())
         tex = cls.td / "tex.png"
-        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "cellauto=s=1920x720:rule=110:r=1,format=gray",
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "cellauto=s=1920x720:rule=110:r=1:seed=87,format=gray",
                         "-frames:v", "1", str(tex)], check=True)
         for name, x in (("right", "t*300"), ("left", "900-t*300"), ("still", "400")):
             subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-loop", "1", "-i", str(tex), "-t", "2", "-r", "30",
