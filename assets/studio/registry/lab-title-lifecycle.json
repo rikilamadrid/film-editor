@@ -1,0 +1,18 @@
+{
+  "id": "lab-title-lifecycle",
+  "section": "titles",
+  "app": "none",
+  "status": "working",
+  "title": "Title lifecycle: entrance, hold and exit",
+  "summary": "**Achieves:** every title, lower third and chapter card leaves in a way that answers its entrance — mirror (rise → drop, type → unwrite), pass-through (rise → lift), soft fade or a deliberate hard out — chosen by the film's tone, choreographed layer by layer and varied across the film. **Use when:** always; it is the kit's default. **Not when:** a film wants the old uniform fade (`\"exit\": \"legacy\"`). **Customise:** tone, exit or relation, graphic index.",
+  "requires": [
+    "swiftc",
+    "ffmpeg"
+  ],
+  "command": "python3 scripts/motion_lifecycle.py choose --enter rise --tone calm --words 4 --hold-s 3",
+  "evidence": "K: tests/test_motion_lifecycle.py (vocabulary, choice, choreography, audit, variety, kit integration, rendered staggered exit clears to transparent). No production or native After Effects use yet.",
+  "preview": {
+    "kind": "none"
+  },
+  "editable_source": "spec.json"
+}

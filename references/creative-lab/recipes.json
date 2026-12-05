@@ -1,0 +1,1189 @@
+{
+ "about": "SPLICE 87 Creative Lab selection index: one record per creative recipe, pointing at the implementations (kit components, Studio registry capabilities, technique cards, scripts). Query it with scripts/creative_recipes.py; never load it whole into a production context.",
+ "status_meaning": {
+  "verified": "used natively or in a production with recorded evidence",
+  "working": "implemented and tested (kit or synthetic); no native or production proof unless stated",
+  "experimental": "partly implemented, or implemented but not run in its native application",
+  "reference": "documented technique only",
+  "planned": "not built"
+ },
+ "recipes": [
+  {
+   "id": "title.lifecycle",
+   "category": "typography",
+   "title": "Title with a chosen entrance, hold and exit",
+   "purpose": "A title that arrives, is read and leaves in a way that matches the film's tone, instead of fading like every other title.",
+   "fit": {
+    "intents": [
+     "introduce",
+     "place-change",
+     "time-jump",
+     "reveal"
+    ],
+    "tones": [
+     "calm",
+     "nostalgic",
+     "neutral",
+     "energetic",
+     "comedic",
+     "tense"
+    ]
+   },
+   "needs": [],
+   "avoid": "The opening already works on picture and sound alone (ST1).",
+   "source_conditions": "A clean area of frame or a ground; reading time 1.0 s + 0.3 s a word.",
+   "parameters": {
+    "tone": "calm|nostalgic|neutral|energetic|comedic|tense",
+    "exit": "mirror|pass-through|soft|hard|<exit name>",
+    "index": "graphic number in the film"
+   },
+   "routes": {
+    "kit": "motion_kit.py render title (content tone/exit/index)",
+    "native": "After Effects text animators: planned",
+    "independent": "motion_render.swift exitX/exitY/exitOpacity"
+   },
+   "implements": [
+    "motion.title",
+    "lab-title-lifecycle",
+    "card:GR7",
+    "card:MO1",
+    "script:scripts/motion_lifecycle.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Text layers and rules only; photo and map layers still fade.",
+   "licensing": "original implementation; no third-party assets",
+   "references": [
+    "references/motion-kit.md#lifecycle-entrance-hold-exit-scriptsmotion_lifecyclepy"
+   ],
+   "validation": "K: tests/test_motion_lifecycle.py and rendered frames; no production yet; no native AE equivalent.",
+   "status": "working"
+  },
+  {
+   "id": "type.kinetic-words",
+   "category": "typography",
+   "title": "Kinetic words timed to speech or beat",
+   "purpose": "Key words of a line appear as they are said or on the beat, so the phrase lands with the voice or music.",
+   "fit": {
+    "intents": [
+     "rhythm",
+     "reveal",
+     "introduce"
+    ],
+    "tones": [
+     "energetic",
+     "comedic",
+     "neutral"
+    ]
+   },
+   "needs": [
+    "dialogue|music"
+   ],
+   "avoid": "Long sentences, solemn or intimate moments, anything already subtitled.",
+   "source_conditions": "A transcript with word times (transcribe.py) or music beats (music_analysis.py); at most one phrase on screen.",
+   "parameters": {
+    "reveal": "words",
+    "stagger_f": "3-6 per word",
+    "exit": "pass-through (lift) on energetic films"
+   },
+   "routes": {
+    "kit": "motion_kit.py render title reveal stagger-words",
+    "native": "AE text animator range selector by words: planned",
+    "independent": "motion_render.swift staggerBy word"
+   },
+   "implements": [
+    "motion.title",
+    "card:GR2",
+    "card:SD2"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Word timing must be supplied by hand.",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "validation": "Words reveal is K-tested; timing to transcript words is manual: no word-aligned automation yet.",
+   "status": "experimental"
+  },
+  {
+   "id": "lower-third.character",
+   "category": "typography",
+   "title": "Character introduction (name, relation)",
+   "purpose": "Introduce a person once, the first time they matter, with how they relate to the story.",
+   "fit": {
+    "intents": [
+     "introduce"
+    ],
+    "tones": [
+     "calm",
+     "nostalgic",
+     "neutral",
+     "energetic",
+     "comedic"
+    ]
+   },
+   "needs": [
+    "subject"
+   ],
+   "avoid": "People already known to every viewer; more than one introduction on screen at once.",
+   "source_conditions": "A shot where the person is clearly visible and not speaking a key line; side opposite their face.",
+   "parameters": {
+    "side": "left|right (away from the face)",
+    "hold_s": "3-5",
+    "relation": "one short line"
+   },
+   "routes": {
+    "kit": "motion_kit.py render lower_third",
+    "native": "Premiere graphics track; AE lower_third_reveal (experimental)",
+    "independent": "motion_kit"
+   },
+   "implements": [
+    "motion.lower_third",
+    "ae-lower-third-reveal",
+    "card:GR2",
+    "script:scripts/reframe.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Names and relations must be confirmed by the director; unknown identities stay unknown.",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "validation": "K: kit tests; AE variant experimental (not run natively).",
+   "status": "working"
+  },
+  {
+   "id": "intro.freeze-frame",
+   "category": "editorial",
+   "title": "Freeze-frame introduction",
+   "purpose": "Stop the action on a person or place and name them: playful, confident, energetic.",
+   "fit": {
+    "intents": [
+     "introduce",
+     "comic"
+    ],
+    "tones": [
+     "energetic",
+     "comedic"
+    ]
+   },
+   "needs": [
+    "video",
+    "subject"
+   ],
+   "avoid": "Calm, grieving or intimate films; a person mid-blink or blurred.",
+   "source_conditions": "Incoming video with a sharp, readable frame of the subject (subject_qa.py).",
+   "parameters": {
+    "hold_s": "1.5-2.5",
+    "sound": "record-scratch or tape-stop only on comedic films"
+   },
+   "routes": {
+    "kit": "lower_third over a held frame",
+    "native": "Premiere Frame Hold segment (manual) + graphic",
+    "independent": "render frame hold"
+   },
+   "implements": [
+    "card:MO3",
+    "motion.lower_third",
+    "script:scripts/transition_select.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Native Frame Hold is not automated through the connector.",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "validation": "Selection is tested (transition_select); the native held-frame route is unproved (capability matrix: freeze frames D rendered / M native).",
+   "status": "experimental"
+  },
+  {
+   "id": "chapter.card",
+   "category": "typography",
+   "title": "Chapter card",
+   "purpose": "Mark a change of time, place or movement in the story with the film's own type.",
+   "fit": {
+    "intents": [
+     "time-jump",
+     "place-change",
+     "introduce"
+    ],
+    "tones": [
+     "calm",
+     "nostalgic",
+     "neutral",
+     "tense"
+    ]
+   },
+   "needs": [],
+   "avoid": "Short films under 3 minutes; reels.",
+   "source_conditions": "A natural break in story and music.",
+   "parameters": {
+    "hold_s": "2.5-4",
+    "eyebrow": "date or place",
+    "exit": "mirror"
+   },
+   "routes": {
+    "kit": "motion_kit.py render chapter",
+    "native": "AE title from the same style: planned",
+    "independent": "motion_kit"
+   },
+   "implements": [
+    "motion.chapter",
+    "card:ST7",
+    "card:GR7"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "validation": "K: kit tests.",
+   "status": "working"
+  },
+  {
+   "id": "location.stamp",
+   "category": "typography",
+   "title": "Place and date stamp",
+   "purpose": "Tell the viewer where and when, factually, without a map.",
+   "fit": {
+    "intents": [
+     "place-change",
+     "time-jump"
+    ],
+    "tones": [
+     "calm",
+     "nostalgic",
+     "neutral",
+     "energetic"
+    ]
+   },
+   "needs": [
+    "place"
+   ],
+   "avoid": "The place is unknown or inferred: never stamp an inferred place.",
+   "source_conditions": "A verified place (photo metadata, director) for the media under the stamp.",
+   "parameters": {
+    "style": "block|inline-rule|plate|stamp"
+   },
+   "routes": {
+    "kit": "motion_kit.py render location",
+    "native": "Premiere graphics track",
+    "independent": "motion_kit"
+   },
+   "implements": [
+    "motion.location",
+    "card:ST7"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Factual integrity: the stamp must match the media under it.",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "validation": "K: kit tests.",
+   "status": "working"
+  },
+  {
+   "id": "photo.hold-breathe",
+   "category": "photography",
+   "title": "Photograph that holds and breathes",
+   "purpose": "Give a single photograph the time to be looked at, with a subject-aware slow push rather than a Ken Burns pan.",
+   "fit": {
+    "intents": [
+     "memory",
+     "emotion"
+    ],
+    "tones": [
+     "calm",
+     "nostalgic",
+     "neutral"
+    ]
+   },
+   "needs": [
+    "photo"
+   ],
+   "avoid": "Energetic montages; a photograph with no single point of interest.",
+   "source_conditions": "Faces or the subject located (reframe.py / subject_qa.py) so the push ends on them and never crops them.",
+   "parameters": {
+    "push": "3-8 %",
+    "hold_s": "4-7"
+   },
+   "routes": {
+    "kit": "motion_kit.py render photo_card (focus)",
+    "native": "Premiere Motion scale/position keyframes",
+    "independent": "motion_kit"
+   },
+   "implements": [
+    "motion.photo_card",
+    "card:PH2",
+    "card:PH1",
+    "script:scripts/reframe.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "validation": "K: kit tests; subject-aware focus from reframe.py.",
+   "status": "working"
+  },
+  {
+   "id": "photo.accumulate",
+   "category": "photography",
+   "title": "Accumulating photographs (stack, grid, strip, fan)",
+   "purpose": "Many photographs of one tradition or trip build up into a whole, instead of a slideshow.",
+   "fit": {
+    "intents": [
+     "memory",
+     "rhythm",
+     "time-jump"
+    ],
+    "tones": [
+     "nostalgic",
+     "neutral",
+     "energetic"
+    ]
+   },
+   "needs": [
+    "photos>=3"
+   ],
+   "avoid": "Fewer than three photographs; photographs that each carry their own beat.",
+   "source_conditions": "Three to twelve photographs with a shared subject or event; varied orientation helps.",
+   "parameters": {
+    "layout": "pile|grid|strip|fan",
+    "index": "film order, so stacks vary"
+   },
+   "routes": {
+    "kit": "motion_kit.py render photo_stack",
+    "native": "Photoshop ps-masked-collage / ps-smart-object-layout (experimental)",
+    "independent": "motion_kit"
+   },
+   "implements": [
+    "motion.photo_stack",
+    "ps-masked-collage",
+    "ps-smart-object-layout",
+    "card:PH4"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Consecutive stills must not share one treatment.",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "validation": "K: kit tests; Photoshop layouts experimental.",
+   "status": "working"
+  },
+  {
+   "id": "photo.contact-sheet",
+   "category": "photography",
+   "title": "Animated contact sheet",
+   "purpose": "Show a whole roll or day at once, then pick the frame that matters.",
+   "fit": {
+    "intents": [
+     "memory",
+     "reveal",
+     "time-jump"
+    ],
+    "tones": [
+     "nostalgic",
+     "neutral",
+     "calm"
+    ]
+   },
+   "needs": [
+    "photos>=6"
+   ],
+   "avoid": "When the chosen frame is not meaningfully better than its neighbours.",
+   "source_conditions": "Six or more photographs from one event, in order.",
+   "parameters": {
+    "layout": "grid",
+    "focus": "the chosen frame lifts over a dimmed ground"
+   },
+   "routes": {
+    "kit": "motion_kit.py render photo_stack layout grid with focus",
+    "native": "Photoshop layout: planned",
+    "independent": "contact_sheet.swift (static)"
+   },
+   "implements": [
+    "motion.photo_stack",
+    "card:PH4",
+    "script:scripts/contact_sheet.swift"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "validation": "K: kit tests (focus card).",
+   "status": "working"
+  },
+  {
+   "id": "photo.cutout-depth",
+   "category": "photography",
+   "title": "Cut-out restaging and layered depth",
+   "purpose": "Separate a subject from its photograph and move it against its background for depth or to put type behind it.",
+   "fit": {
+    "intents": [
+     "reveal",
+     "memory",
+     "introduce"
+    ],
+    "tones": [
+     "nostalgic",
+     "neutral",
+     "energetic"
+    ]
+   },
+   "needs": [
+    "photo",
+    "subject"
+   ],
+   "avoid": "Group photographs with overlapping people; low-resolution scans where the cut-out edge shows.",
+   "source_conditions": "A clean subject edge (ps-subject-isolate) and enough background to fill behind it.",
+   "parameters": {
+    "parallax_px": "20-60",
+    "type_behind": "optional"
+   },
+   "routes": {
+    "kit": "none",
+    "native": "Photoshop ps-subject-isolate + AE ae-parallax-depth (experimental)",
+    "independent": "planned (macOS Vision subject mask)"
+   },
+   "implements": [
+    "ps-subject-isolate",
+    "ae-parallax-depth",
+    "card:PH6"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Needs native validation.",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "validation": "Offline tests only; not run natively in Photoshop or After Effects.",
+   "status": "experimental"
+  },
+  {
+   "id": "photo.video-match",
+   "category": "editorial",
+   "title": "Photograph ↔ footage match",
+   "purpose": "A photograph comes alive into footage of the same moment or place, or footage is kept as a print.",
+   "fit": {
+    "intents": [
+     "memory",
+     "time-jump"
+    ],
+    "tones": [
+     "nostalgic",
+     "calm",
+     "neutral"
+    ]
+   },
+   "needs": [
+    "photo",
+    "video",
+    "place|subject"
+   ],
+   "avoid": "The photo and footage are not of the same place or subject.",
+   "source_conditions": "Same place or subject, positions within a quarter of the frame.",
+   "parameters": {
+    "dissolve_f": "6-12",
+    "register": "scale/position the photo onto the footage subject"
+   },
+   "routes": {
+    "kit": "photo_card + xfade",
+    "native": "Premiere frame hold + Cross Dissolve",
+    "independent": "ffmpeg xfade"
+   },
+   "implements": [
+    "card:PH5",
+    "script:scripts/transition_select.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "validation": "Selection tested (transition_select); registration is manual.",
+   "status": "experimental"
+  },
+  {
+   "id": "annotate.evidence",
+   "category": "graphics",
+   "title": "Annotation marks on evidence",
+   "purpose": "Point at the thing that matters in a frame, document or map: arrow, circle, underline, bracket.",
+   "fit": {
+    "intents": [
+     "reveal",
+     "contrast"
+    ],
+    "tones": [
+     "neutral",
+     "energetic",
+     "comedic",
+     "tense"
+    ]
+   },
+   "needs": [],
+   "avoid": "Decorating a frame that already reads; more than two marks at once.",
+   "source_conditions": "A clear target in the frame.",
+   "parameters": {
+    "style": "pen|clean|marker"
+   },
+   "routes": {
+    "kit": "motion_kit.py render annotate",
+    "native": "AE shape layers: planned",
+    "independent": "motion_kit"
+   },
+   "implements": [
+    "motion.annotate",
+    "card:GR4",
+    "card:MO2"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "validation": "K: kit tests.",
+   "status": "working"
+  },
+  {
+   "id": "document.read-along",
+   "category": "graphics",
+   "title": "Document read-along",
+   "purpose": "Let the viewer read the sentence that matters in a letter, ticket or article.",
+   "fit": {
+    "intents": [
+     "reveal",
+     "time-jump"
+    ],
+    "tones": [
+     "neutral",
+     "tense",
+     "nostalgic"
+    ]
+   },
+   "needs": [
+    "archive"
+   ],
+   "avoid": "Documents with nothing specific to read.",
+   "source_conditions": "A scan of the document with readable text (ocr_frames.swift).",
+   "parameters": {
+    "zoom_s": "~1",
+    "highlight": "flat bars"
+   },
+   "routes": {
+    "kit": "motion_kit.py render document",
+    "native": "none",
+    "independent": "motion_kit"
+   },
+   "implements": [
+    "motion.document",
+    "card:GR5"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "validation": "K: kit tests.",
+   "status": "working"
+  },
+  {
+   "id": "counter.progress",
+   "category": "graphics",
+   "title": "Counter or progress indicator",
+   "purpose": "Make a number felt: days, kilometres, years.",
+   "fit": {
+    "intents": [
+     "time-jump",
+     "rhythm",
+     "reveal"
+    ],
+    "tones": [
+     "neutral",
+     "energetic",
+     "comedic"
+    ]
+   },
+   "needs": [],
+   "avoid": "A number that is not true or not important.",
+   "source_conditions": "A verified number.",
+   "parameters": {
+    "roll_s": "1-2"
+   },
+   "routes": {
+    "kit": "motion_kit.py render counter / date_ticker",
+    "native": "none",
+    "independent": "motion_kit"
+   },
+   "implements": [
+    "motion.counter",
+    "motion.date_ticker"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "validation": "K: kit tests.",
+   "status": "working"
+  },
+  {
+   "id": "map.globe-to-place",
+   "category": "cartography",
+   "title": "Globe to place",
+   "purpose": "Start from the world and arrive at a verified place: scale and orientation.",
+   "fit": {
+    "intents": [
+     "place-change",
+     "introduce"
+    ],
+    "tones": [
+     "neutral",
+     "energetic",
+     "calm",
+     "tense"
+    ]
+   },
+   "needs": [
+    "place"
+   ],
+   "avoid": "Places the audience already knows well; a film with many such arrivals (use once).",
+   "source_conditions": "Verified coordinates (Natural Earth lookup or supplied).",
+   "parameters": {
+    "family": "art-direction map family"
+   },
+   "routes": {
+    "kit": "motion_kit.py render globe_zoom",
+    "native": "none",
+    "independent": "motion_kit (Natural Earth)"
+   },
+   "implements": [
+    "motion.globe_zoom",
+    "maps.globe_zoom",
+    "card:MP7",
+    "card:ST3"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Natural Earth scale only; no street-level detail.",
+   "licensing": "Natural Earth: public domain",
+   "references": [],
+   "validation": "K: kit tests.",
+   "status": "working"
+  },
+  {
+   "id": "map.route",
+   "category": "cartography",
+   "title": "Route between verified places",
+   "purpose": "Show the journey: actual only when the path is known, otherwise a symbolic dashed arc.",
+   "fit": {
+    "intents": [
+     "place-change",
+     "time-jump"
+    ],
+    "tones": [
+     "neutral",
+     "energetic",
+     "calm",
+     "nostalgic"
+    ]
+   },
+   "needs": [
+    "places>=2"
+   ],
+   "avoid": "An invented route: never draw a path that is not known.",
+   "source_conditions": "Verified places; for an actual route, a GPS track or a confirmed path.",
+   "parameters": {
+    "route": "actual|symbolic",
+    "style": "dashed|solid|beads|double"
+   },
+   "routes": {
+    "kit": "motion_kit.py render route_map",
+    "native": "none",
+    "independent": "motion_kit"
+   },
+   "implements": [
+    "motion.route_map",
+    "maps.route_actual",
+    "maps.route_symbolic",
+    "card:MP5"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "",
+   "licensing": "Natural Earth: public domain",
+   "references": [],
+   "validation": "K: kit tests; honesty flags in the manifest.",
+   "status": "working"
+  },
+  {
+   "id": "map.region",
+   "category": "cartography",
+   "title": "Region highlight and comparison",
+   "purpose": "Show where a country or region is, or compare two.",
+   "fit": {
+    "intents": [
+     "introduce",
+     "contrast",
+     "place-change"
+    ],
+    "tones": [
+     "neutral",
+     "tense",
+     "calm"
+    ]
+   },
+   "needs": [
+    "place"
+   ],
+   "avoid": "Borders the story depends on without checking them.",
+   "source_conditions": "Natural Earth admin-0 names.",
+   "parameters": {},
+   "routes": {
+    "kit": "motion_kit.py render region_highlight",
+    "native": "none",
+    "independent": "motion_kit"
+   },
+   "implements": [
+    "motion.region_highlight",
+    "card:MP8"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Disputed borders are drawn as Natural Earth draws them.",
+   "licensing": "Natural Earth: public domain",
+   "references": [],
+   "validation": "K: kit tests.",
+   "status": "working"
+  },
+  {
+   "id": "map.window",
+   "category": "cartography",
+   "title": "Footage or photo inside the map",
+   "purpose": "Keep the viewer oriented while showing the place: picture in a window on the map.",
+   "fit": {
+    "intents": [
+     "place-change",
+     "memory"
+    ],
+    "tones": [
+     "neutral",
+     "nostalgic",
+     "energetic"
+    ]
+   },
+   "needs": [
+    "place",
+    "photo|video"
+   ],
+   "avoid": "The picture is not of the marked place.",
+   "source_conditions": "Picture verified to be of the marked place.",
+   "parameters": {},
+   "routes": {
+    "kit": "motion_kit.py render map_window",
+    "native": "none",
+    "independent": "motion_kit"
+   },
+   "implements": [
+    "motion.map_window",
+    "card:MP6"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "validation": "K: kit tests.",
+   "status": "working"
+  },
+  {
+   "id": "map.style-select",
+   "category": "cartography",
+   "title": "Map style chosen from the film's identity",
+   "purpose": "Pick the map language from the art direction (archive-desk, field-notebook, clean-editorial, night-atlas, sand-relief, travel-journal) rather than one house map.",
+   "fit": {
+    "intents": [
+     "place-change",
+     "introduce"
+    ],
+    "tones": [
+     "calm",
+     "nostalgic",
+     "neutral",
+     "energetic",
+     "tense"
+    ]
+   },
+   "needs": [
+    "place"
+   ],
+   "avoid": "",
+   "source_conditions": "The film's art-direction.json family.",
+   "parameters": {
+    "family": "see motion_kit.py families"
+   },
+   "routes": {
+    "kit": "motion_kit.py style --family",
+    "native": "none",
+    "independent": "motion_kit"
+   },
+   "implements": [
+    "card:MP2",
+    "card:GR1"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Satellite, topographic relief beyond Natural Earth rasters and vintage postcard treatments are not built yet.",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "validation": "K: six families with map treatments.",
+   "status": "working"
+  },
+  {
+   "id": "edit.transition-select",
+   "category": "editorial",
+   "title": "Motivated transition selection",
+   "purpose": "Choose each join from evidence about the two shots and the story; prefer the cut.",
+   "fit": {
+    "intents": [
+     "continuity",
+     "place-change",
+     "time-jump",
+     "contrast",
+     "emotion",
+     "rhythm",
+     "reveal",
+     "comic",
+     "memory",
+     "introduce"
+    ],
+    "tones": [
+     "calm",
+     "nostalgic",
+     "neutral",
+     "energetic",
+     "comedic",
+     "tense"
+    ]
+   },
+   "needs": [],
+   "avoid": "",
+   "source_conditions": "Join evidence: intent, tone, pace, motion (transition_select.py features), subject, luma/hue, audio, places.",
+   "parameters": {
+    "margin": "0.15 over the cut",
+    "showy": "<= 1 in 5 joins, same showy join once in 45 s"
+   },
+   "routes": {
+    "kit": "none",
+    "native": "routes listed per transition (Premiere/AE)",
+    "independent": "transition_select.py"
+   },
+   "implements": [
+    "lab-transition-select",
+    "card:ED1",
+    "card:ED2",
+    "card:ED4",
+    "card:ED5",
+    "card:ED10",
+    "script:scripts/transition_select.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Shape, gaze, occluder and action evidence is supplied by the editor or a vision pass; only motion, luma and hue are measured.",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "validation": "K: tests/test_transition_select.py (synthetic joins, synthetic pans); not yet used in a production.",
+   "status": "working"
+  },
+  {
+   "id": "edit.split-edit",
+   "category": "editorial",
+   "title": "J-cut and L-cut",
+   "purpose": "Let sound lead us into a shot or stay behind after it, so cuts feel motivated.",
+   "fit": {
+    "intents": [
+     "continuity",
+     "emotion",
+     "place-change",
+     "introduce"
+    ],
+    "tones": [
+     "calm",
+     "nostalgic",
+     "neutral",
+     "energetic",
+     "tense"
+    ]
+   },
+   "needs": [
+    "video"
+   ],
+   "avoid": "Graphics with no sound of their own.",
+   "source_conditions": "Source sound worth leading or trailing.",
+   "parameters": {
+    "lead_f": "6-24",
+    "trail_f": "12-36"
+   },
+   "routes": {
+    "kit": "none",
+    "native": "Premiere split edits through native_build (D)",
+    "independent": "edit_build"
+   },
+   "implements": [
+    "card:ED1",
+    "card:ED2",
+    "card:ED3"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "validation": "D: capability matrix (independent audio trimming verified live in a sandbox; used in productions).",
+   "status": "verified"
+  },
+  {
+   "id": "edit.whip",
+   "category": "editorial",
+   "title": "Whip-pan transition",
+   "purpose": "Fling the viewer to the next place with matched camera motion.",
+   "fit": {
+    "intents": [
+     "place-change",
+     "rhythm"
+    ],
+    "tones": [
+     "energetic"
+    ]
+   },
+   "needs": [
+    "video"
+   ],
+   "avoid": "Reflective or sombre passages; static shots (fake blur shows).",
+   "source_conditions": "Pan or tilt on both sides, same direction, >= 12 % of frame per second, similar brightness.",
+   "parameters": {
+    "frames": "8-14, cut at peak blur",
+    "sound": "whoosh 4-8 frames before the cut"
+   },
+   "routes": {
+    "kit": "none",
+    "native": "adjustment layer Transform + Directional Blur (manual)",
+    "independent": "planned"
+   },
+   "implements": [
+    "card:ED4",
+    "script:scripts/transition_select.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "validation": "Selection conditions tested; the effect itself is not automated.",
+   "status": "experimental"
+  },
+  {
+   "id": "sound.cue-plan",
+   "category": "sound",
+   "title": "Timeline-anchored sound-design plan",
+   "purpose": "Every designed sound has a picture event, a purpose and an exact anchor, or it is dropped.",
+   "fit": {
+    "intents": [
+     "comic",
+     "reveal",
+     "rhythm",
+     "place-change",
+     "emotion"
+    ],
+    "tones": [
+     "calm",
+     "nostalgic",
+     "neutral",
+     "energetic",
+     "comedic",
+     "tense"
+    ]
+   },
+   "needs": [],
+   "avoid": "",
+   "source_conditions": "Typed timeline events (cuts, reveals, joke beats) and dialogue regions.",
+   "parameters": {
+    "density": "<= 1 designed onset per 1.5 s"
+   },
+   "routes": {
+    "kit": "none",
+    "native": "native_build audio fragment (location and library cues stay editable)",
+    "independent": "sound_plan.py render via sfx_cues.py"
+   },
+   "implements": [
+    "lab-sound-plan",
+    "sound.cues",
+    "card:SD1",
+    "card:SD2",
+    "script:scripts/sound_plan.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "validation": "K: synthetic tests only; no claim of listening.",
+   "status": "experimental"
+  },
+  {
+   "id": "sound.graphic-sync",
+   "category": "sound",
+   "title": "Designed sound for graphics",
+   "purpose": "Small, original synthesised sounds where a graphic draws, lands or leaves.",
+   "fit": {
+    "intents": [
+     "reveal",
+     "place-change"
+    ],
+    "tones": [
+     "neutral",
+     "energetic",
+     "comedic",
+     "nostalgic"
+    ]
+   },
+   "needs": [
+    "graphics"
+   ],
+   "avoid": "A silent palette film; sound for movement that is felt, not heard (slow pushes).",
+   "source_conditions": "A rendered graphic's cue sheet.",
+   "parameters": {
+    "palette": "paper|digital-minimal|silent"
+   },
+   "routes": {
+    "kit": "motion_kit.py render --sfx",
+    "native": "native_build audio item",
+    "independent": "sfx_cues.py"
+   },
+   "implements": [
+    "sound.cues",
+    "sound.synth",
+    "card:SD2"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "validation": "K: sfx tests.",
+   "status": "working"
+  },
+  {
+   "id": "sound.silence",
+   "category": "sound",
+   "title": "Strategic silence",
+   "purpose": "Drop the music and effects before or after a key moment so it lands.",
+   "fit": {
+    "intents": [
+     "emotion",
+     "reveal",
+     "comic"
+    ],
+    "tones": [
+     "calm",
+     "nostalgic",
+     "tense",
+     "comedic"
+    ]
+   },
+   "needs": [],
+   "avoid": "Every few minutes: it stops working when overused.",
+   "source_conditions": "A moment the film builds to.",
+   "parameters": {
+    "length_s": "0.5-2"
+   },
+   "routes": {
+    "kit": "none",
+    "native": "Premiere audio gaps / level keyframes",
+    "independent": "edit_build"
+   },
+   "implements": [
+    "card:ED7"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "validation": "Card and native level keyframes (D); judgement is the editor's.",
+   "status": "working"
+  }
+ ]
+}
