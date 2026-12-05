@@ -6,9 +6,17 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Fixed (zombie owners and stale-lease recovery)
+
+- A lease whose holder is an exited zombie process (or a reused pid) is stale, not held: ownership is decided from process state, parent, start time, heartbeat and unconfirmed native operations, not from the pid existing. Zombies are no longer counted as other open sessions.
+- `session.py recover [--claim] [--acknowledge-inflight]` diagnoses a blocked claim and recovers a stale lease without signalling any process; `check` stamps a lease heartbeat; takeovers log the reason, heartbeat age and unconfirmed native operations.
+
 ## 1.18.0 — 2026-12-05
 
 ### Changed (behaviour to know)
+### Added (acceptance-gap audit of issue #47)
 
 - Definitive delivery needs a `factual_integrity` block or a documented `not_applicable` (reason, approved_by, at).
 - Photo cards and stacks leave by their own exits; `"exit": "legacy"` restores the old fade.

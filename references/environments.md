@@ -85,6 +85,12 @@ A session that resumes after any pause (usage-limit reset, scheduled wake-up, a 
 
 It exits 0 only if this session still holds the lease (and the Premiere lease, with `--premiere`) at that generation. Otherwise it prints who holds it and exits 2: do not write. A conversation resumed in a new process has a new pid, so only `--generation` lets the script recognise it as the former holder; pass it. `check` is cheap (no process scan) and can be run before every batch of writes.
 
+## Stale leases, zombies and cross-harness recovery
+
+A lease is owned by a process **identity**, not by a pid: `session.py` reads the process table (state, parent, start time) and treats the holder as gone when it is absent, an exited **zombie** (state `Z`, waiting for its parent to reap it; it holds nothing), or a pid reused by a process with another start time. A live process with the recorded start time is always an owner, whatever its heartbeat says: the heartbeat (`heartbeat_at`, stamped by every `check` the holder runs) is evidence for the director, never a reason to take a lease from a running holder.
+
+`python3 scripts/session.py recover --project ROOT [--premiere] [--json]` explains a blocked claim: per lease it says free, mine, blocked (live holder) or recoverable (holder gone), with the process state, heartbeat age and any **unconfirmed native operations** (a journal intent without its done). `recover --claim` takes over only a recoverable lease. If the vanished holder left unconfirmed operations, it holds back until `--acknowledge-inflight`, because the operation may have reached Premiere; the next step is then always `native_build.py --resume`, which reads Premiere's real state before sending anything. Recovery never signals a process, never needs a zombie's or an unrelated parent's daemon to be stopped, and logs `takeover-stale` (with the reason, heartbeat age and in-flight operations) in `handoffs.jsonl`. A normal `claim` and `startup` already take over a stale lease the same way, so a Codex to Claude Code handoff after the Codex process exited needs no manual cleanup.
+
 ## Task ledger
 
 `session.py task start|update|done|list|reclaim --project <root> --id <slug> [--files ...] [--note ...]` keeps `<root>/.film-editor/tasks.json`: owner (environment, pid, start time), status (running, done, abandoned), files, note, timestamps and history. Writes need the project lease, are made under a lock file and replaced atomically, so sub-agents of the same session can record their own tasks at the same time. `--files` adds to the list.
