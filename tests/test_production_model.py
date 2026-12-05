@@ -153,6 +153,15 @@ class TimelineContract(unittest.TestCase):
                 "titles": [{"id": "card", "track": "V1", "text": "Title", "start_frame": 0, "duration_frames": 30,
                             "entrance": {"type": "hold", "duration_frames": 0}}]}
 
+    def test_nested_frame_fields_reach_adapters_as_seconds(self):
+        doc = self.exact()
+        doc["titles"][0]["entrance"] = {"type": "fade", "duration_frames": 15}
+        doc["clips"][0]["keyframes"] = {"scale": [{"time_frame": 0, "v": 1.0}, {"time_frame": 30, "v": 1.5}]}
+        clip, title = pm.elements(doc)
+        self.assertAlmostEqual(title["element"]["entrance"]["duration"], 0.5005)
+        self.assertAlmostEqual(clip["element"]["keyframes"]["scale"][1]["t"], 1.001)
+        self.assertEqual(doc["titles"][0]["entrance"], {"type": "fade", "duration_frames": 15})
+
     def test_exact_ntsc_frames_and_source_ranges(self):
         doc = self.exact()
         self.assertEqual(pm.validate(doc), [])

@@ -174,6 +174,17 @@ class ReviewRegressions(Holding):
         self.assertNotIn(4000, S.report(self.p)['by_category'].values())
 
 
+class NoUnguardedCli(unittest.TestCase):
+    def test_the_command_line_has_no_hold_or_restore_of_arbitrary_paths(self):
+        import subprocess
+        for cmd in ('hold', 'restore'):
+            r = subprocess.run([sys.executable, str(Path(S.__file__)), cmd, '--holding', '/nonexistent', '/etc/hosts'],
+                               capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn('invalid choice', r.stderr)
+        self.assertFalse(Path('/nonexistent').exists())
+
+
 class LightweightOperations(unittest.TestCase):
     def test_script_jobs_declare_a_light_workload_and_pass_at_30_gib(self):
         est = S.estimate('script_light')

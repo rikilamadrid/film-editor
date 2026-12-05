@@ -169,6 +169,22 @@ def _timed(row, grid, source_grid, where, errors, warnings, exact):
     return view, frames
 
 
+def _timed_element(row, grid, source_grid, where, errors, warnings, exact):
+    """Provide the same nested seconds view to validation and every adapter."""
+    data, frames = _timed(row, grid, source_grid, where, errors, warnings, exact)
+    for phase in ("entrance", "exit"):
+        if isinstance(row.get(phase), dict):
+            data[phase], _ = _timed(row[phase], grid, grid, f"{where}.{phase}", errors, warnings, exact)
+    for field in ("keyframes", "mask_keyframes"):
+        if isinstance(row.get(field), dict):
+            data[field] = {
+                prop: [_timed(point, grid, grid, f"{where}.{field}.{prop}[{j}]", errors, warnings, exact)[0]
+                       if isinstance(point, dict) else point for j, point in enumerate(points)]
+                if isinstance(points, list) else points for prop, points in row[field].items()
+            }
+    return data, frames
+
+
 def _validation_view(scope, parent, media, label, errors, warnings, exact):
     try:
         grid = scope_rate(scope, parent)
@@ -197,17 +213,7 @@ def _validation_view(scope, parent, media, label, errors, warnings, exact):
                 source_grid = rate(asset["rate"]) if "rate" in asset else grid
             except ProductionError:
                 source_grid = grid  # the invalid media rate is reported by check()
-            data, _ = _timed(row, grid, source_grid, where, errors, warnings, exact)
-            for phase in ("entrance", "exit"):
-                if isinstance(row.get(phase), dict):
-                    data[phase], _ = _timed(row[phase], grid, grid, f"{where}.{phase}", errors, warnings, exact)
-            for field in ("keyframes", "mask_keyframes"):
-                if isinstance(row.get(field), dict):
-                    data[field] = {
-                        prop: [_timed(point, grid, grid, f"{where}.{field}.{prop}[{j}]", errors, warnings, exact)[0]
-                               if isinstance(point, dict) else point for j, point in enumerate(points)]
-                        if isinstance(points, list) else points for prop, points in row[field].items()
-                    }
+            data, _ = _timed_element(row, grid, source_grid, where, errors, warnings, exact)
             if _num(data.get("out")) and _num(data.get("in", 0)) and data["out"] <= data.get("in", 0):
                 errors.append(f"{where}.out must be after in")
             normalised.append(data)
@@ -593,7 +599,7 @@ def _element_rows(doc, name, scope):
         for original in _rows(scope, section):
             asset = media.get(original.get("media"))
             source_grid = rate(asset["rate"]) if asset and "rate" in asset else grid
-            data, frames = _timed(original, grid, source_grid, "", [], [], False)
+            data, frames = _timed_element(original, grid, source_grid, "", [], [], False)
             start = _clock(data.get("start"), frames.get("start_frame"), grid)
             end = _clock(data.get("end"), frames.get("end_frame"), grid)
             if _num(data.get("start")) and _num(data.get("duration")):

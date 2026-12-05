@@ -93,6 +93,8 @@ def validate_manifest(m):
         probs.append(f"role must be one of {', '.join(ROLES)}")
     elif m.get("kind") in ROLE_OF_KIND and ROLE_OF_KIND[m["kind"]] != m["role"]:
         probs.append(f"role {m['role']} does not match kind {m['kind']} (expected {ROLE_OF_KIND[m['kind']]})")
+    if "editable_workflow" in m and (m.get("role") != "editor" or not isinstance(m["editable_workflow"], bool)):
+        probs.append("editable_workflow must be a boolean on an editor manifest")
     for k in ("id", "name", "summary"):
         if not isinstance(m.get(k), str) or not m[k]:
             probs.append(f"{k} must be a non-empty string")
@@ -493,8 +495,12 @@ def plan(doc, disc, manifests, prefer=None, recorded=None, change_reason=None, a
             raise PlanError(f"{primary} is not available here (missing: {', '.join(row.get('missing') or ['it'])}); "
                             "plan will not fall back to another backend on its own")
     else:
-        cands = [b for b in sorted(avail) if manifests[b]["role"] in PRIMARY_ROLES]
+        editors = [b for b in sorted(avail) if manifests[b]["role"] in PRIMARY_ROLES]
+        cands = [b for b in editors if manifests[b].get("editable_workflow", True)]
         if not cands:
+            if editors:
+                options = ", ".join(f"--prefer {backend}" for backend in editors)
+                raise PlanError(f"no editor with a usable editable workflow is available. For a render, choose {options} explicitly")
             raise PlanError("no editor is available (run discover): engines and compositors only take the elements an "
                             "editor hands off, they are never the production's backend")
         primary = max(cands, key=lambda b: _score(rows, manifests, avail, b, min_validation))
@@ -514,8 +520,10 @@ def plan(doc, disc, manifests, prefer=None, recorded=None, change_reason=None, a
             wgroups.setdefault((x["backend"], x["op"], x["warning"]), []).append(x["id"])
     warnings = [{"backend": b, "op": op, "count": len(ids), "ids": ids, "warning": w}
                 for (b, op, w), ids in sorted(wgroups.items())]
-    return {"production": doc.get("name"), "warnings": warnings, "primary": {"backend": primary, "source": source,
-                                                       "validation": manifests[primary]["validation"]["overall"]},
+    mode = "edit" if manifests[primary].get("editable_workflow", True) else "render"
+    return {"production": doc.get("name"), "warnings": warnings,
+            "primary": {"backend": primary, "source": source, "mode": mode,
+                        "validation": manifests[primary]["validation"]["overall"]},
             "assumed": sorted(set(assume)), "min_validation": min_validation, "elements": res, "refused": refused,
             "skipped": skipped, "manual_interventions": manual,
             "summary": {"resolved": len(res), "refused": len(refused), "skipped": len(skipped),
@@ -531,7 +539,7 @@ def default_project(production):
 
 def _print_plan(p):
     pr = p["primary"]
-    print(f"primary backend: {pr['backend']} ({pr['source']}; overall validation {pr['validation']})")
+    print(f"primary backend: {pr['backend']} ({pr['source']}; {pr['mode']} mode; overall validation {pr['validation']})")
     if p["assumed"]:
         print("ASSUMED available (not installed): " + ", ".join(p["assumed"]))
     s = p["summary"]

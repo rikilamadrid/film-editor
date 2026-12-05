@@ -52,6 +52,7 @@ import re
 import subprocess
 import sys
 import time
+import unicodedata
 from fractions import Fraction
 from pathlib import Path
 
@@ -182,11 +183,20 @@ def audio_automation_values(item):
             numeric(fout, "fout", minimum=0), envelope)
 
 
-def audio_volume_keys(gain, fin, fout, envelope, start, end, fps):
-    """One Level curve relative to the placed clip, with space for each ramp and an exclusive end."""
+class BoundaryRejected(BuildError):
+    """The connector refused a Volume key at a clip boundary: place_audio recovers once by itself."""
+
+
+BOUNDARY_WORDS = re.compile(r"boundar|at the (?:start|end) of the clip|clip edge|exactly at", re.I)
+
+
+def audio_volume_keys(gain, fin, fout, envelope, start, end, fps, guard_frames=0):
+    """One Level curve relative to the placed clip, with space for each ramp and an exclusive end. `guard_frames`
+    keeps the first and last key that many whole frames inside the clip (for connectors that reject a key at, or
+    rounding to, a clip boundary)."""
     duration = end - start
-    origin = max(0, start + AUDIO_TIME_ROUNDING + 1e-8)
-    last_frame = math.floor((duration + 2 * AUDIO_TIME_ROUNDING) * fps) - 1
+    origin = max(0, start + AUDIO_TIME_ROUNDING + 1e-8) + guard_frames / fps
+    last_frame = math.floor((duration + 2 * AUDIO_TIME_ROUNDING) * fps) - 1 - 2 * guard_frames
     last_frame = min(max(0, last_frame), math.ceil((end - AUDIO_TIME_ROUNDING - origin) * fps) - 1)
     if last_frame < 0:
         return []
@@ -490,6 +500,8 @@ def source_range(item, kind, fps):
     if abs(end - start - duration) > 2 * PLAN_MARK_ROUNDING:
         raise BuildError(f"{item['src']}: source range duration {end - start:.6f}s differs from "
                          f"the {duration:.6f}s timeline span at normal speed")
+    if item.get("source_sha256"):
+        return start, end                      # canonical source grid, independent of the timeline rate
     grid_start = snap(start, fps)
     if abs(grid_start - start) <= PLAN_MARK_ROUNDING:
         start = grid_start
@@ -674,6 +686,56 @@ class Journal:
         return next((r for r in reversed(self.records) if r.get("ev") == ev), None)
 
 
+def guard_of(journal, key, explicit=0):
+    """Frames the Volume keys of the audio item journaled under KEY stay inside its clip. An explicit
+    --key-guard-frames applies to every clip. The automatic guard comes from the journal's `key-guard-auto` events:
+    the clip that triggered one and every clip completed after the first event are guarded; a clip completed before it
+    was keyed without the guard. An event never applies to a clip it did not cover."""
+    if explicit or key is None:
+        return int(explicit or 0)
+    recs = journal.records
+    events = [(i, r) for i, r in enumerate(recs) if r.get("ev") == "key-guard-auto"]
+    if not events:
+        return 0
+    if any(r.get("key") == key for _i, r in events):
+        return int(events[0][1].get("frames") or 1)
+    last = max((i for i, r in enumerate(recs) if r.get("ev") == "done" and r.get("key") == key), default=None)
+    if last is not None and last < events[0][0]:
+        return 0
+    return int(events[0][1].get("frames") or 1)
+
+
+def resolve_guard(project, name, item_id, explicit=0, depth=0):
+    """The effective guard of audio item ITEM_ID as it sits in the sequence NAME, following the update chain back to the
+    build that keyed it: a build journal answers for its own `a:<id>` keys; an update journal answers for the clips it
+    placed itself (`u:a:<id>`), and for a clip it carried over uses the guard recorded when the update began, else
+    asks the sequence it was updated from. Fails closed: a chain that is too deep or a missing, empty or rotated
+    journal is a refusal, never "no guard"."""
+    if explicit:
+        return int(explicit)
+
+    def cannot(why):
+        raise BuildError(f"cannot establish the key guard of clip {item_id!r}: {why}; rebuild the sequence or pass "
+                         "--key-guard-frames N (0 for none)", 2)
+    path = journal_path(project, name)
+    j = Journal(path)
+    if not j.records:
+        cannot(f"the journal of {name!r} ({path}) is missing or empty")
+    upd = j.last("update")
+    if upd is None:
+        return guard_of(j, f"a:{item_id}")
+    if f"u:a:{item_id}" in j.state and j.state[f"u:a:{item_id}"].get("done"):
+        return guard_of(j, f"u:a:{item_id}")
+    recorded = (upd.get("guards") or {}).get(str(item_id))
+    if recorded is not None:
+        return int(recorded)
+    if depth > 50:
+        cannot("the update chain is longer than 50 sequences")
+    if not upd.get("source"):
+        cannot(f"the update of {name!r} names no source sequence")
+    return resolve_guard(project, upd["source"], item_id, 0, depth + 1)
+
+
 class CallStats:
     """What a build costs the connector: calls, clip records and bytes returned, time spent waiting."""
 
@@ -782,6 +844,9 @@ class Builder:
     def __init__(self, client, plan, fps, vids, auds, args, journal=None, lease=None, gate=None, progress=None):
         self.s, self.plan, self.fps, self.vids, self.auds, self.a = client, plan, fps, vids, auds, args
         self.nodes, self.dims, self.bins = {}, {}, set()
+        self.canonical_sources = {it["src"]: (it["path"], it["source_sha256"]) for it in (*vids, *auds)
+                                  if "source_sha256" in it}
+        self.source_digests = {}
         self.j = journal or Journal(None)
         self.lease = lease                       # callable: raises BuildError(.., 7) when the lease is not held
         self.every = max(1, int(getattr(args, "lease_every", 10) or 10))
@@ -1199,12 +1264,60 @@ class Builder:
                 self.j.done(f"bin:{sub}")
             self.bins.add(sub)
 
+    def source_digest(self, path):
+        st = os.stat(path)
+        key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        if key not in self.source_digests:
+            with open(path, "rb") as stream:
+                self.source_digests[key] = hashlib.file_digest(stream, "sha256").hexdigest()
+        return self.source_digests[key]
+
+    def canonical_source(self, src, reported_path):
+        expected, sha256 = self.canonical_sources[src]
+        if (not reported_path or os.path.realpath(reported_path) != os.path.realpath(expected)
+                or not os.path.isfile(reported_path) or self.source_digest(reported_path) != sha256):
+            raise BuildError(f"the native source for {src!r} does not match its verified path and digest", 2)
+        return {"path": os.path.realpath(reported_path), "sha256": sha256}
+
+    def verify_canonical_inputs(self):
+        for src, (path, _) in self.canonical_sources.items():
+            self.canonical_source(src, path)
+            hits = self.lookup(src, path)
+            if len(hits) > 1:
+                raise BuildError(f"the canonical source {src!r} matches multiple project items", 2)
+
+    def observed_sources(self, placed, clips):
+        """Read media identity from the project item on each actual clip."""
+        live = {clip["clipId"]: clip for clip in clips}
+        evidence, cached = {}, {}
+        for item, clip_id, _ in placed:
+            node_id = live[clip_id].get("projectItemId")
+            key = (item["src"], node_id)
+            if key not in cached:
+                if node_id is None:
+                    raise BuildError(f"native clip {item['id']!r} has no verified project item ID", 6)
+                info = self.call("get_project_item_info", nodeId=node_id)
+                if info.get("offline") or info.get("nodeId") not in (None, node_id):
+                    raise BuildError(f"native clip {item['id']!r} has an offline or incorrect project item", 6)
+                cached[key] = {"projectItemId": node_id, **self.canonical_source(item["src"], info.get("mediaPath"))}
+            evidence[item["id"]] = cached[key]
+        return evidence
+
     def lookup(self, src, path=None):
         """Project items named `src`. find_project_items reports {name, nodeId, type, bin?, mediaPath?, offline?}
         and no size. With the plan's local `path` an item is reusable when its mediaPath resolves to the same file
         (realpath), or to another file on disk of the same size. An offline item, one without a media path or whose
         file is gone is not reusable, and neither is one from a different file: stop rather than import a duplicate."""
-        hits = [h for h in self.call("find_project_items", query=src) if h["name"] == src and h.get("type") != "bin"]
+        candidates = [h for h in self.call("find_project_items", query=src) if h.get("type") != "bin"]
+        if src in self.canonical_sources:
+            key = unicodedata.normalize("NFC", src).casefold()
+            hits = [h for h in candidates if unicodedata.normalize("NFC", h["name"]).casefold() == key]
+            for hit in hits:
+                if hit.get("offline") or not hit.get("nodeId"):
+                    raise BuildError(f"the canonical source {src!r} is offline or lacks a project item ID", 2)
+                self.canonical_source(src, hit.get("mediaPath"))
+            return hits
+        hits = [h for h in candidates if h["name"] == src]
         if path:
             size = os.path.getsize(path) if os.path.isfile(path) else None
             for h in hits:
@@ -1278,6 +1391,8 @@ class Builder:
         """Reuse what the project already holds (by name, media path and size), import the rest in small batches."""
         self.preflight_facts()
         self.preflight_media()
+        for src, (path, _) in self.canonical_sources.items():
+            self.canonical_source(src, path)
         want = {}
         for it in list(self.vids) + list(self.auds):
             if it.get("path") and it["src"] not in want:
@@ -1554,7 +1669,8 @@ class Builder:
             self.durable_save([])
         n = 1 + sum(1 for r in self.j.records if r.get("ev") == "repair" and r.get("key") == key)
         self.j.append(ev="repair", key=key, was=clip and clip["clipId"], n=n,
-                      problems=["missing"] if clip is None else clip_differences(want, clip))
+                      problems=["missing"] if clip is None else clip_differences(want, clip)
+                      or ["the audio levels differ from the planned curve"])
         if clip is not None:
             self.call("remove_clip", clipId=clip["clipId"], includeLinked=False)
         self._clips = None
@@ -1578,7 +1694,8 @@ class Builder:
         if done:
             cid = done["clipId"]
             clip = next((c for c in clips if c["clipId"] == cid), None)
-            if self.repair and (clip is None or clip_differences(want, clip)):
+            if self.repair and (clip is None or clip_differences(want, clip)
+                                or (kind == "audio" and self.audio_levels_inconsistent(item, clip, key))):
                 return self.repair_item(key, kind, item, track, node_id, want, clip, clips)
             self.verify_placement(want, clip)
             self.placement_evidence[cid] = want
@@ -1672,10 +1789,25 @@ class Builder:
             self.step(f"{key}:fx:{cid}", {"clipId": cid}, lambda: self.lumetri(v, cid))
         return res
 
-    def audio_levels(self, item, clip):
+    def guard_frames(self, key, journal=None):
+        """See guard_of: the explicit --key-guard-frames, else the journal's automatic guard for KEY."""
+        return guard_of(journal or self.j, key, int(getattr(self.a, "key_guard_frames", 0) or 0))
+
+    def audio_levels(self, item, clip, key=None, journal=None, frames=None):
         gain, fin, fout, envelope = audio_automation_values(item)
-        keys = audio_volume_keys(gain, fin, fout, envelope, clip["start"], clip["end"], self.fps)
+        keys = audio_volume_keys(gain, fin, fout, envelope, clip["start"], clip["end"], self.fps,
+                                 self.guard_frames(key, journal) if frames is None else frames)
         return gain, keys
+
+    def audio_levels_inconsistent(self, item, clip, key=None):
+        """True when the clip carries Volume keys that are not a subset of the planned curve (a half-configured clip
+        left by an interrupted or rejected run): such a clip cannot be resumed in place."""
+        gain, keys = self.audio_levels(item, clip, key)
+        try:
+            completed_volume_keys(self.call("get_clip_volume", clipId=clip["clipId"]), keys, clip["clipId"])
+        except BuildError as e:
+            return "differ from the planned curve" in str(e) or "animated" in str(e)
+        return False
 
     def verify_audio_levels(self, cid, gain, keys):
         current = self.call("get_clip_volume", clipId=cid)
@@ -1684,13 +1816,28 @@ class Builder:
         if not keys and not volume_db_matches(current.get("volumeDb"), gain):
             raise BuildError(f"audio clip {cid}: static Volume differs from planned {gain} dB", 2)
 
-    def place_audio(self, key, x, track):
+    def place_audio(self, key, x, track, recovered=False):
+        try:
+            return self.place_audio_once(key, x, track)
+        except BoundaryRejected as e:
+            if recovered or getattr(self.a, 'no_auto_guard', False):
+                raise
+            # automatic recovery, once: keys stay one frame inside the clip from now on, the half-configured clip is
+            # placed again by the targeted repair, and both are on the journal
+            self.j.append(ev="key-guard-auto", frames=1, key=key, reason=str(e)[:160])
+            was, self.repair = self.repair, True
+            try:
+                return self.place_audio(key, x, track, recovered=True)
+            finally:
+                self.repair = was
+
+    def place_audio_once(self, key, x, track):
         a = self.a
         res = self.place(key, "audio", x, track)
         cid = res["clipId"]
         self.claimed.add(cid)
 
-        gain, keys = self.audio_levels(x, res["actual_clip"])
+        gain, keys = self.audio_levels(x, res["actual_clip"], key)
         automation_step = f"{key}:ax:{cid}"
         state = self.j.state.get(automation_step, {})
 
@@ -1704,7 +1851,16 @@ class Builder:
                 # Untimed writes can create a key at the playhead once the clip is animated.
                 for index, (t, db) in enumerate(keys):
                     if index not in completed:
-                        self.call("set_clip_volume", clipId=cid, volumeDb=db, time=t)
+                        try:
+                            self.call("set_clip_volume", clipId=cid, volumeDb=db, time=t)
+                        except (BuildError, prc.ClientError) as e:
+                            if BOUNDARY_WORDS.search(str(e)) and not self.guard_frames(key):
+                                self.j.append(ev="key-boundary-rejected", clipId=cid, time=t, message=str(e)[:200])
+                                raise BoundaryRejected(f"the connector rejected a Volume key at {t:.4f}s next to a clip boundary "
+                                                 f"({str(e)[:120]}). The clip now holds a partial curve: run again with "
+                                                 "--resume --repair --key-guard-frames 1 (keys stay one frame inside the "
+                                                 "clip; the repair places that clip again)", 2)
+                            raise
             elif gain and not volume_db_matches(current.get("volumeDb"), gain):
                 self.call("set_clip_volume", clipId=cid, volumeDb=gain)
             self.verify_audio_levels(cid, gain, keys)
@@ -1821,6 +1977,7 @@ class Builder:
             clips = self.actual()
             problems = (readback(placed, clips, len(self.vids), len(self.auds), self.fps, self.placement_evidence)
                         + self.picture_problems(clips))
+        sources = self.observed_sources(placed, clips) if self.canonical_sources and not problems else {}
         items = []
         for item, cid, _ in placed:
             evidence = self.placement_evidence[cid]
@@ -1837,12 +1994,15 @@ class Builder:
                     video_tracks=nv, audio_tracks=na, limiter_ceiling_db=a.limiter_ceiling, readback_problems=problems,
                     saved=bool(saved_final), last_verified_save=self.last_save, resumed=self.resume, reused_imports=self.reused,
                     journal=str(self.j.path) if self.j.path else None, facts=getattr(self, "facts", None),
+                    cue_audit=dict(planned=len(self.auds), differences=[r for r in media_presence.audit_cues(self.auds, clips)
+                                                                       if r["status"] != "ok"]),
                     native_cost=dict(self.stats.as_dict(), operations=self.ops, lean_reads=self.lean), **report_extra)
 
         if self.plan.get("canonical_tracks") is not None and not problems:
             report["observed_sequence"] = self.seq_info()
             report["observed_clips"] = clips
             report["native_clip_ids"] = {item["id"]: cid for item, cid, _ in placed}
+            report["observed_sources"] = sources
         return report
 
     def picture_problems(self, clips):
@@ -1948,7 +2108,9 @@ class Builder:
         clone_sequence of the latest, never an edit in place), touching only the items that changed."""
         a = self.a
         check_open_project(self.call, a.expect_project, a.project)
+        self.verify_canonical_inputs()
         src_name, target = a.name, a.to or bump_name(a.name)
+        explicit = int(getattr(a, "key_guard_frames", 0) or 0)
         for n in (src_name, target):
             if "APPROVED" in n.upper():
                 raise BuildError(f"{n!r} is APPROVED: an approved sequence is never edited or updated (premiere.md §5). "
@@ -1969,8 +2131,10 @@ class Builder:
                 raise BuildError(f"an update journal for {target!r} exists: an earlier run was interrupted. Run again "
                                  "with --resume, or pass --to with another name", 2)
             base = self.base_items(src_name, src)
+            guards = {str(it["id"]): resolve_guard(a.project, src_name, it["id"], explicit)
+                      for it in base if it["kind"] == "audio"}
             self.j.append(ev="update", source=src_name, target=target, base=base, plan=str(a.plan),
-                          signature=signature, sourceId=src["id"],
+                          signature=signature, sourceId=src["id"], guards=guards,
                           markers=(self.last_state(src_name) or {}).get("markers", []))
         else:
             if not self.j.last("update"):
@@ -2040,7 +2204,8 @@ class Builder:
             if k in diff["same"]:
                 self.placement_evidence[cid] = want
                 if k[0] == "audio":
-                    gain, keys = self.audio_levels(new[k][0], live[cid])
+                    # an unchanged clip keeps the guard it was keyed under, recorded when this update began
+                    gain, keys = self.audio_levels(new[k][0], live[cid], frames=self.carried_guard(upd, k[1]))
                     self.verify_audio_levels(cid, gain, keys)
 
         # Refuse an unsafe surgical placement before removing anything from the clone.
@@ -2055,7 +2220,7 @@ class Builder:
         self.setup_tracks(vt, at, nv, na, first=first)
         for k in diff["removed"] + diff["changed"] + diff["moved"]:
             cid = mapping[f"{k[0]}:{k[1]}"]
-            self.guard_host()
+            self.boundary([])                  # host gate and the --max-ops bound apply to removals like to placements
             self.verify_active()
             self.step(f"u:rm:{k[0]}:{k[1]}", {"clipId": cid},
                       lambda cid=cid: self.call("remove_clip", clipId=cid, includeLinked=False) and {} or {},
@@ -2100,6 +2265,11 @@ class Builder:
                      limited_audio_clips=limited)
         return self.finish(placed, nv, na, extra)
 
+    def carried_guard(self, upd, item_id):
+        recorded = (upd.get("guards") or {}).get(str(item_id))
+        return int(recorded) if recorded is not None else resolve_guard(self.a.project, upd["source"], item_id,
+                                                                         int(getattr(self.a, "key_guard_frames", 0) or 0))
+
     def last_state(self, name):
         return Journal(journal_path(self.a.project, name)).last("state")
 
@@ -2137,6 +2307,17 @@ class Builder:
 def validate_plan(vids, auds, plan, fps=None):
     """Plan errors that must stop before Premiere is touched: effects the builder cannot apply."""
     fps = fps if fps is not None else frame_rate(plan.get("fps") or 30)
+    if plan.get("canonical_tracks") is not None:
+        identities = {}
+        for item in (*vids, *auds):
+            sha256, path, src = item.get("source_sha256"), item.get("path"), item["src"]
+            if not isinstance(sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", sha256) or not path:
+                raise BuildError(f"{src}: a canonical native item needs a source path and SHA-256")
+            key = unicodedata.normalize("NFC", src).casefold()
+            identity = (os.path.realpath(path), sha256)
+            if key in identities and identities[key] != identity:
+                raise BuildError(f"{src}: distinct canonical sources have the same Premiere basename")
+            identities[key] = identity
     for kind, items in (("video", vids), ("audio", auds)):
         seen = set()
         for item in items:
@@ -2203,6 +2384,11 @@ def main(argv=None):
                     help="continue an interrupted build or update: read Premiere's real state (items, sequence, "
                          "timeline), reconcile it with the journal and the plan, skip what is verifiably there, and "
                          "continue from the first missing step. Required after any exit 4/5/7 and whenever a journal exists")
+    ap.add_argument("--no-auto-guard", dest="no_auto_guard", action="store_true",
+                    help="do not recover by itself from a Volume key rejected at a clip boundary")
+    ap.add_argument("--key-guard-frames", type=int, default=0,
+                    help="keep the first and last Volume key this many frames inside each audio clip (use 1 after a "
+                         "connector rejection of a key at a clip boundary)")
     ap.add_argument("--facts", help="source-evidence inventory JSON for fact_check.py (default: facts-inventory.json beside "
                     "the plan or in <project>/editing)")
     ap.add_argument("--repair", action="store_true",

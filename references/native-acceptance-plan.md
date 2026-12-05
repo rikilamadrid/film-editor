@@ -1,0 +1,40 @@
+# Native acceptance-test plan (one disposable production)
+
+Everything below was tested only against the synthetic connector (`tests/fake_premiere_mcp.py`). This plan is the single run that turns each outstanding "synthetic-tested" capability into "native-tested", or shows it wrong. It is executed once, by the designated native operator, on a **disposable** production, and never while a real production is active. Nothing here may be run against live Adobe applications by an engineering session.
+
+## 0. Ground rules
+
+- **Who and when:** the designated native operator (the session that holds the Premiere lease), only when no real production is active and the director has said the application is free. Engineering sessions only prepare and review.
+- **Disposable only:** a throwaway production with `.film-editor/DISPOSABLE` present and `native_build.py --disposable`. Media is synthetic or copies (never the only copy of anything). Start from a quit Premiere with no other project open; stop at the first unexpected dialog.
+- **Stop rules:** any exit 8 (host gate) is a result, not a failure to retry; do not recycle the application without the director. Never force `--force-production`. No updating the installed skill, no release actions.
+- **Evidence:** for each step save the command, its exit status (not a filtered excerpt), the journal (`.film-editor/builds/*.jsonl`) and the report JSON into `.film-editor/native-acceptance/<step>/`. A step passes only on its recorded exit status and artifacts. Run every command with `scripts/run_status.py` (or plainly, with `$?` captured on the next line); never pipe a test or build through `tail`, `grep` or `head` and read the pipe's status.
+
+## 1. Fixture
+
+Plan with: 12 clips of one moving source (2 of them with Volume curves reaching a clip boundary), 6 stills (2 progressive JPEG, 1 CMYK JPEG, 1 truncated JPEG kept in a quarantine list, the rest baseline), 2 `mov` graphics (one deliberately 1 s shorter than its slot), a split-screen of two panels with different entrances, 2 background items, a music bed and 3 sound cues. Keep a copy of the plan; every step references it by SHA-256.
+
+## 2. Steps, each with what it settles
+
+| # | Step | Command (summary) | Pass when | Settles |
+|---|---|---|---|---|
+| 1 | Session and lease | `session.py startup --project ROOT --expect-project NAME` | `startup: READY`; second session is refused | lease/project identity |
+| 2 | Media preflight against the application | `media_presence.py preflight --plan PLAN`, then import each quarantine candidate singly with `native_build.py --import-batch 1` | each file's native import result (accepted / rejected) is recorded next to the preflight rule that predicted it | **progressive-JPEG** rejection (and CMYK, truncation) really matches `RULES`; adjust or drop a rule that disagrees |
+| 3 | Connector field names | build with `--full-reads`, keep one raw `get_timeline_clips`, `get_clip_info` and an offline clip's readback | the recorded field names for offline/disabled/linked equal those `clip_is_offline` and `lean_arrivals` read | **offline-media field names**; **lean-read parity** (lean reads equal full reads for every compared field, over the whole build) |
+| 4 | Clean build | `native_build.py --plan PLAN --disposable --save --checkpoint-every N` | exit 0, `readback_problems: []`, presence check clean, report `cue_audit.differences: []` | end-to-end baseline |
+| 5 | Boundary Volume keys | rebuild the two boundary clips without `--key-guard-frames` | either success (no rejection exists) or a journaled `key-boundary-rejected` followed by automatic `key-guard-auto` and a clean result; record the connector's exact error text | **real wording** for `BOUNDARY_WORDS`; one frame of guard is enough |
+| 6 | Half-configured audio | interrupt a build (`--max-ops`) between a clip's placement and its Volume keys, then `--resume` and `--resume --repair` | the clip ends with exactly the planned keys, once, and no other clip changed | partial-audio recovery on the real timeline |
+| 7 | Picture presence | after a clean build, remove one picture and one background clip by hand in the disposable project; `--resume`, then `--resume --repair` | `--resume` refuses to report finished and names the clip; `--repair` restores only that clip | presence check incl. backgrounds; linked-media loss |
+| 8 | Sequence switching | during a build, switch the active sequence by hand (no scripts) | the build halts within `--active-every` mutations and nothing is written to the other sequence; also check whether clip IDs repeat across two sequences (read `get_timeline_clips` of both) | the safe default for `--active-every` (if IDs repeat, the default becomes 1) |
+| 9 | Operation bound and removals | surgical `--update` removing many clips with `--max-ops 3`; then `--resume` | pauses with exit 8 after at most 3 operations, resume completes, timeline equals a clean build of the new plan | removal-loop bound |
+| 10 | Memory and performance | clean build of the full fixture with the host gate on; record `native_cost`, memory samples per checkpoint, wall time; repeat with `--full-reads` | numbers stored; the gate never stopped a healthy run; lean reads send fewer calls than full reads for the same result. This does **not** by itself prove the earlier Premiere memory incident is resolved: compare against the incident's footprint curve, not just call counts | **memory/performance benchmark**; **checkpoint-interval table** (repeat step 4 with `--checkpoint-every` 5, 10, 25, 50; record save time, ops lost on a forced stop, peak resident size; choose the cheapest interval that loses at most one item) |
+| 11 | Export and verification | export; `verify_export.py`, `media_presence.py frames`, `audio_qa.py`, `story_review.py qa` on the plan, `delivery.py check` at stage `review` | all pass; frame sampling finds no black spans | exported-frame check against a real export |
+| 12 | Caches | `cache_watch.py report` and `gate` with the application running a build | the Adobe cache locations listed are the ones this workstation really uses (note any extra); `gate` exit 8 when the configured floor is raised above free space | cache locations; storage monitor |
+| 13 | Portability | copy the disposable production to another folder, `portability.py audit`, `relink-plan --new-root`, `vault.py relink` on a copy, reopen the copy in Premiere | zero offline media after reopening; the plan never guessed an ambiguous file | **relinked project reopens** |
+| 14 | Retention | validate v01 and v02 masters, create v03; `retention.py plan`, `hold --plan ID --yes`, `restore` | only superseded files held, restore returns them byte-identical, a file referenced by the project is protected | retention on a real project's references |
+
+## 3. After the run
+
+1. Fill in the table of results per step (pass / fail / changed) in `.film-editor/native-acceptance/RESULTS.md` with the SHA-256 of the plan and the version of the skill under test.
+2. Each failure becomes an issue or a code change with the recorded evidence; no rule is silently loosened to make a step pass.
+3. Update issue #47: move each passing capability from "synthetic-tested" to "native-tested". A capability becomes "production-proven" only after it has run on a real production and its evidence is attached there.
+4. Quit nothing, install nothing, release nothing: Harness C owns integration, release and global installation.

@@ -187,6 +187,7 @@ def version_is_consistent():
 
 LOCAL = ({p.stem for p in SCRIPTS.glob("*.py")} | {p.parent.name for p in SCRIPTS.glob("*/__init__.py")}
          | {p.stem for p in (ROOT / "tests").glob("*.py")}   # tests share fe_testkit
+         | {p.stem for p in (ROOT / "tests" / "native").glob("*.py")}
          | {p.stem for p in (ROOT / "tools").glob("*.py")})   # maintainer tools (release gate)
 
 

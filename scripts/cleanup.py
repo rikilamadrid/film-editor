@@ -42,6 +42,8 @@ it, every file re-stated and re-hashed right before it moves. Files are moved (n
 Exit codes: 0 ok, 2 refused or verification problems, 1 usage error.
 """
 import argparse
+import contextlib
+import copy
 import datetime as dt
 import errno
 import hashlib
@@ -748,6 +750,12 @@ class Context:
                 self.final_items, self.final_problems = product_items(ddoc, set(self.files))
         self.final_set = {i["rel"] for i in self.final_items}
         self.records = metadata_records(root, self.files, film, versions)
+        self._bind_records()
+
+    def _bind_records(self):
+        """Everything derived from the records AND the approved/keep sets (what is retained, attribution, editable
+        material). Separate so one scan can serve several approved sets (`for_approved`)."""
+        root = self.root
         self.retained_keys, self.retained_inputs = {}, {}
         for rec in self.records:
             rec["retained"] = self.record_retained(rec)
@@ -777,6 +785,20 @@ class Context:
             for r in rec.get("editable_inputs", ()):
                 if r in self.attrib:
                     self.adobe_editable.setdefault(r, f"derived input of {rec['source']}")
+
+    def for_approved(self, approved, keep=(), operation=None):
+        """The same scan (files, project references, other productions, records parsed once) judged against another
+        approved/keep set: records are copied, then retention and attribution are bound again. Same decisions as a
+        Context built from scratch with these sets."""
+        c = copy.copy(self)
+        c.approved, c.keep = set(approved), set(keep)
+        if operation is not None:
+            c.operation = operation
+            c.cats = PROFILE_CATS["approve-version" if operation == "approve-version" else self.profile]
+        c.blockers, c.uncertainties = list(self.blockers), list(self.uncertainties)
+        c.records = [dict(r) for r in self.records]
+        c._bind_records()
+        return c
 
     # -- versions
     def film_matches(self, text):
@@ -1014,7 +1036,26 @@ def resolve_versions(root, operation, version, keep, film, ldoc, versions):
     return approved, keeps, fkey, notes
 
 
+@contextlib.contextmanager
+def versions_locked(root):
+    """Exclusive lock for every read-modify-write of versions.json (an approval here, a validation in retention.py)."""
+    import fcntl
+    d = Path(root) / ".film-editor"
+    d.mkdir(parents=True, exist_ok=True)
+    fd = os.open(d, os.O_RDONLY)                    # the folder is the lock: no stray file
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def record_versions(root, plan):
+    with versions_locked(root):
+        _record_versions(root, plan)
+
+
+def _record_versions(root, plan):
     p = root / VERSIONS_FILE
     doc = load_versions(root) or {"schema": SCHEMA, "kind": VERSIONS_KIND, "films": {}}
     fdoc = doc["films"].setdefault(plan["film_key"], {})

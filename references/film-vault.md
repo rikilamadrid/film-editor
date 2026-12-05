@@ -125,3 +125,11 @@ Film Vault is archival storage, not an independent backup. After local removal i
 fact and the independent-backup status without claiming redundancy. Persist configuration, manifests, checksum
 ledgers, dependencies, consolidation maps, catalogue location, current blockers and the next command in the local
 resume document. Public commits contain only generalized tools/docs and synthetic test fixtures.
+
+
+## Portable productions, reliable relinking and fallbacks (`scripts/portability.py`)
+
+- `audit --project ROOT` lists what each main Premiere project references: inside the production, outside it, missing, or bound to a `/Volumes/...` path. A production is portable only when nothing is outside it or missing.
+- `manifest --project ROOT` records the relative path, size and SHA-256 of every referenced file inside the production (`.film-editor/portable-manifest.json`).
+- `relink-plan --project ROOT --new-root DIR [--old-root DIR]` finds where each missing reference now lives: by its path relative to the old root, else by name and size from the manifest. Only unique matches count. An ambiguous or absent file is listed, never guessed. A single old-to-new prefix is applied with `vault.py relink` on a copy; run `relink-plan` again afterwards (zero missing means the paths resolve; it is not a Premiere reopening test).
+- `capabilities` says which stages can run on this machine now (plan QA, facts, delivery gate, preflight, FFmpeg preview, export verification) and what each unavailable stage needs, with its independent fallback. The live Premiere edit has none: hold the plan, the journal and the preview, and resume when the connector returns.

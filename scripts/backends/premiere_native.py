@@ -3,6 +3,7 @@
 import json
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 
 import build_receipt
@@ -54,7 +55,7 @@ def compile_plan(production, sources, variant="default"):
     tracks = {row["id"]: row for row in production["tracks"]}
     media = {row["id"]: row for row in production.get("media", [])}
     root = Path(sources).resolve()
-    verified, refused = {}, []
+    verified, names, refused = {}, {}, []
     result = {"size": [scope["width"], scope["height"]], "fps": str(grid), "video": [], "audio": [],
               "canonical_tracks": list(tracks.values()),
               "track_names": {key: value.get("name", key) for key, value in tracks.items()}}
@@ -80,16 +81,36 @@ def compile_plan(production, sources, variant="default"):
             if not path.is_relative_to(root) or not path.is_file():
                 refused.append(f"{label}: expected a source file inside the media root")
                 continue
-            if asset.get("sha256") and digest_file(path) != asset["sha256"].lower():
+            basename = unicodedata.normalize("NFC", path.name).casefold()
+            if basename in names and names[basename] != path:
+                refused.append(f"{label}: distinct sources have the same Premiere basename {path.name!r}")
+                continue
+            names[basename] = path
+            fingerprint = digest_file(path)
+            if asset.get("sha256") and fingerprint != asset["sha256"].lower():
                 refused.append(f"{label}: source digest does not match the canonical asset")
                 continue
-            verified[asset["id"]] = path
-        path = verified[asset["id"]]
+            verified[asset["id"]] = (path, fingerprint)
+        path, fingerprint = verified[asset["id"]]
         start = element["frames"]["start_frame"]
         length = element["frames"]["duration_frames"]
-        entry = {"id": row["id"], "src": path.name, "path": str(path), "track_id": track["id"],
-                 "t0": float(start / grid), "t1": float((start + length) / grid),
-                 "sourceIn": row.get("in", 0), "sourceOut": row.get("out")}
+        source_grid = pm.rate(asset["rate"]) if "rate" in asset else grid
+        source_in = (element["frames"].get("in_frame") or 0) / source_grid
+        source_out = source_in + length / grid
+        declared_out = element["frames"].get("out_frame")
+        if asset["kind"] != "image":
+            if declared_out is not None and declared_out / source_grid != source_out:
+                refused.append(f"{label}: exact source span differs from the native normal-speed placement")
+                continue
+            if (source_out * source_grid).denominator != 1:
+                refused.append(f"{label}: native normal-speed placement would end between source frames")
+                continue
+            if 1 / source_grid <= 2 * nb.READBACK_SECONDS:
+                refused.append(f"{label}: source grid is finer than the connector can verify")
+                continue
+        entry = {"id": row["id"], "src": path.name, "path": str(path), "source_sha256": fingerprint,
+                 "track_id": track["id"], "t0": float(start / grid), "t1": float((start + length) / grid),
+                 "sourceIn": float(source_in), "sourceOut": float(source_out)}
         if kind == "video":
             entry["kind"] = "img" if asset["kind"] == "image" else "clip"
         else:
@@ -114,6 +135,8 @@ def verify(production, actual):
     sequence = actual.get("observed_sequence") or {}
     by_clip = {clip["clipId"]: clip for clip in actual.get("observed_clips", [])}
     native_ids = actual.get("native_clip_ids") or {}
+    observed_sources = actual.get("observed_sources") or {}
+    assets = {asset["id"]: asset for asset in production.get("media", [])}
     observed, original = [], []
     missing, content, misplaced = [], [], []
     for element in expected:
@@ -134,10 +157,16 @@ def verify(production, actual):
         if any(abs(clip[boundary] - float(frame / grid)) > nb.READBACK_SECONDS
                for boundary, frame in (("start", low), ("end", high))):
             misplaced.append({"key": key, "reason": "native clip is off the frame grid"})
-        wanted_source = nb.source_range({"kind": "img" if any(
-            m["id"] == row["media"] and m["kind"] == "image" for m in production.get("media", [])) else "clip",
-            "src": row["media"], "t0": row["start"], "t1": row["start"] + row["duration"],
-            "sourceIn": row.get("in", 0), "sourceOut": row.get("out")}, track["kind"], float(grid))
+        asset = assets[row["media"]]
+        source = observed_sources.get(row["id"]) or {}
+        if (clip.get("projectItemId") is None or source.get("projectItemId") != clip["projectItemId"]
+                or not source.get("path") or not source.get("sha256")
+                or asset.get("sha256") and source["sha256"] != asset["sha256"].lower()):
+            content.append({"key": key, "reason": "native source identity is unverified or differs"})
+        wanted_source = nb.source_range({"kind": "img" if asset["kind"] == "image" else "clip",
+                                         "src": row["media"], "t0": row["start"], "t1": row["start"] + row["duration"],
+                                         "sourceIn": row.get("in", 0), "sourceOut": row.get("out"), "source_sha256": True},
+                                        track["kind"], float(grid))
         if any(abs(clip[field] - want) > nb.READBACK_SECONDS
                for field, want in zip(("sourceIn", "sourceOut"), wanted_source)):
             content.append({"key": key, "reason": "native source range differs"})

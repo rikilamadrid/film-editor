@@ -49,6 +49,9 @@ RULES = {
     "empty": ("the file is empty", "re-copy it from the original source"),
     "missing-file": ("the file does not exist or cannot be read", "restore it or fix the plan's path"),
     "undecodable": ("ffmpeg cannot decode a frame from it", "re-encode or re-export the source"),
+    "source-too-short": ("the source is shorter than the span the plan gives it: its tail would expose whatever is "
+                         "below (a background, a black frame)", "trim the slot to the file, loop or extend the file, "
+                         "or plan a layer underneath"),
     "no-picture-stream": ("the file has no picture stream", "this cannot supply a picture; replace the source"),
 }
 
@@ -160,6 +163,31 @@ def preflight_file(path, picture=True, decode=True):
     return out
 
 
+def probe_duration(path, timeout=20):
+    """Seconds, or None when ffprobe is missing or the file has no duration."""
+    if not shutil.which("ffprobe"):
+        return None
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                           capture_output=True, text=True, timeout=timeout)
+        return float(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def short_source(item, duration, tolerance=1.5 / 24):
+    """Finding when a moving source (a clip or a graphic movie) cannot cover its slot, else None."""
+    if item.get("kind") not in ("clip", "mov") or duration is None:
+        return None
+    slot = float(item["t1"]) - float(item["t0"])
+    need = float(item.get("sourceOut")) if item.get("sourceOut") is not None and item.get("kind") == "clip" \
+        else float(item.get("sourceIn") or 0) + slot
+    if duration + tolerance < need:
+        return finding("source-too-short", item.get("path") or item.get("src"),
+                       f"file {duration:.2f}s, slot needs {need:.2f}s; {need - duration:.2f}s would be empty")
+    return None
+
+
 def preflight_plan(plan, decode=True):
     """Every sourced item of the plan that names a path. Items without a path are already in the project and are
     judged by the timeline check. One finding list, grouped by file, each file read once."""
@@ -171,7 +199,11 @@ def preflight_plan(plan, decode=True):
                 continue
             seen[path] = True
             need = picture and item.get("kind") in PICTURE_KINDS
-            out += [dict(f, item=item.get("id"), src=item.get("src")) for f in preflight_file(path, need, decode)]
+            found = preflight_file(path, need, decode)
+            if not found and picture and item.get("kind") in ("clip", "mov"):
+                short = short_source(item, probe_duration(path))
+                found = [short] if short else []
+            out += [dict(f, item=item.get("id"), src=item.get("src")) for f in found]
     return out
 
 
@@ -203,8 +235,8 @@ def covered(spans, t0, t1):
 
 def picture_items(plan_or_items):
     items = plan_or_items.get("video") if isinstance(plan_or_items, dict) else plan_or_items
-    return [v for v in items or [] if v.get("kind") in PICTURE_KINDS and v.get("src")
-            and not v.get("under_picture") and v.get("role") != "background"]
+    # background and under-picture items count: when one is missing the frame shows black (or the layer below)
+    return [v for v in items or [] if v.get("kind") in PICTURE_KINDS and v.get("src")]
 
 
 def check_timeline(items, clips, project_ids=None):
@@ -250,6 +282,35 @@ def check_timeline(items, clips, project_ids=None):
         elif got < (t1 - t0) - TOLERANCE:
             pass                                          # already named as offline/disabled/empty above
     return out
+
+
+# ---- audio cues: planned against placed ----
+def audit_cues(items, clips, tolerance=1.5 / 24):
+    """One row per planned audio item: where it was meant to be and what the timeline holds. `status` is ok, moved,
+    trimmed, wrong-track or missing, so a difference between a sound plan and the placed cues is a list, not a hunch."""
+    audio = [c for c in clips if c.get("trackType") == "audio"]
+    rows = []
+    for it in items or []:
+        t0, t1 = float(it["t0"]), float(it["t1"])
+        same = [c for c in audio if c.get("name") == it.get("src")]
+        near = [c for c in same if abs(c["start"] - t0) <= tolerance]
+        row = dict(id=it.get("id"), src=it.get("src"), planned=[t0, t1], track=it.get("track"))
+        if not same:
+            row.update(status="missing", found=None)
+        elif not near:
+            best = min(same, key=lambda c: abs(c["start"] - t0))
+            row.update(status="moved", found=[best["start"], best["end"]], delta=round(best["start"] - t0, 4))
+        else:
+            c = near[0]
+            row["found"] = [c["start"], c["end"]]
+            if abs(c["end"] - t1) > tolerance:
+                row.update(status="trimmed", delta=round(c["end"] - t1, 4))
+            elif it.get("track") is not None and c.get("trackIndex") != it["track"]:
+                row.update(status="wrong-track", found_track=c.get("trackIndex"))
+            else:
+                row["status"] = "ok"
+        rows.append(row)
+    return rows
 
 
 # ---- 3. exported master ----
@@ -309,6 +370,9 @@ def main(argv=None):
     p.add_argument("paths", nargs="*")
     p.add_argument("--plan")
     p.add_argument("--no-decode", action="store_true")
+    q = sub.add_parser("cues")
+    q.add_argument("--plan", required=True)
+    q.add_argument("--clips", required=True)
     t = sub.add_parser("timeline")
     t.add_argument("--plan", required=True)
     t.add_argument("--clips", required=True, help="JSON: a list of clips, or {clips: [...]}")
@@ -323,6 +387,12 @@ def main(argv=None):
         found = [x for path in a.paths for x in preflight_file(path, True, not a.no_decode)]
         if a.plan:
             found += preflight_plan(_plan(a.plan), not a.no_decode)
+    elif a.cmd == "cues":
+        data = json.loads(Path(a.clips).read_text())
+        rows = audit_cues(_plan(a.plan).get("audio"), data["clips"] if isinstance(data, dict) else data)
+        for r in rows:
+            print(f"{r['status']:11} {r['src']} planned {r['planned']} found {r['found']}")
+        return 2 if any(r["status"] != "ok" for r in rows) else 0
     elif a.cmd == "timeline":
         data = json.loads(Path(a.clips).read_text())
         found = check_timeline(_plan(a.plan), data["clips"] if isinstance(data, dict) else data)

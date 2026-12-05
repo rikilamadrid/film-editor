@@ -372,23 +372,31 @@ class NoProgramRuns(Fake):
         with self.patched():
             d = self.disc()
             bp.strategy(d)
-            bp.plan(self.production(), d, self.manifests)
+            bp.plan(self.production(), d, self.manifests, prefer="kdenlive-mlt")
             bp.select(root, "kdenlive-mlt", d, self.manifests)
         self.assertEqual(self.calls, [])
 
     def test_plain_doctor_runs_nothing(self):
         sys.path.insert(0, str(SKILL / "scripts"))
         import splice
-        with mock.patch.dict(os.environ, self.env | {"FILM_EDITOR_HOME": str(self.tmp / "data")}), self.patched():
+        self.tool("git")
+        self.tool("gh")
+        roots = self.tmp / "pinned-roots.json"
+        roots.write_text(json.dumps({"roots": [{"path": str(self.tmp), "kind": "internal", "volume_uuid": "test"}]}))
+        env = self.env | {"FILM_EDITOR_HOME": str(self.tmp / "data"), "SPLICE87_STORAGE_ROOTS": str(roots)}
+        with mock.patch.dict(os.environ, env), self.patched():
             seen = []
             real = bp._run_version
             with mock.patch.object(bp, "_run_version", lambda *a: seen.append(a[0]) or "v"):
                 try:
-                    splice.doctor(deep=False)
+                    result = splice.doctor(deep=False)
                 except AssertionError:
                     self.fail("plain doctor executed a program: %r" % self.calls)
             self.assertEqual(seen, [])
             self.assertEqual(self.calls, [])
+            self.assertTrue(result["skill"]["version"])
+            self.assertFalse(result["storage"]["roots"][0]["available"])
+            self.assertIn("doctor --deep", result["storage"]["roots"][0]["problems"][0])
 
     def test_versions_are_cached_per_resolved_path_and_skip_usr_bin_shims(self):
         n = []
@@ -541,6 +549,18 @@ class Hardening(Fake):
         self.assertIn("no editor", str(cm.exception))
         p = bp.plan(self.production(), self.d, self.manifests)
         self.assertEqual(self.manifests[p["primary"]["backend"]]["role"], "editor")
+
+    def test_kdenlive_requires_an_explicit_render_choice(self):
+        disc = {"kdenlive-mlt": self.d["kdenlive-mlt"]}
+        with self.assertRaisesRegex(bp.PlanError, "choose --prefer kdenlive-mlt explicitly"):
+            bp.plan(self.production(), disc, self.manifests)
+        automatic = bp.plan(self.production(), self.d, self.manifests)
+        self.assertNotEqual(automatic["primary"]["backend"], "kdenlive-mlt")
+        selected = bp.plan(self.production(), disc, self.manifests, prefer="kdenlive-mlt")
+        self.assertEqual(selected["primary"]["mode"], "render")
+        recorded, _ = bp.select(self.root, "kdenlive-mlt", disc, self.manifests)
+        self.assertEqual(bp.plan(self.production(), disc, self.manifests, recorded=recorded)["primary"]["mode"],
+                         "render")
 
     def test_role_is_validated(self):
         m = json.loads(json.dumps(self.manifests["kit-swift"]))

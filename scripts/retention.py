@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Automatic superseded-version retention: the latest validated version plus a reliable rollback, nothing more.
+
+This is a thin command line over ONE engine, storage_plan.py (retention_report, make_plan, apply_hold, restore_held,
+purge). Every keep/hold decision is storage_plan's: it reads cleanup's protected set (film-level approved/final/keep,
+lifecycle deliverables, delivery.json, hard links, Premiere references of this and other productions, inputs of
+retained versions), the validated.sha256 evidence of versions.json (a master is only evidence while it exists and
+still matches), the 15-minute recency rule, and only ever releases cleanup's derived categories (never music, photos,
+graphics sources, .prproj or originals). `splice.py status` reads the same report, so status and `gate` agree.
+
+    retention.py status   --project ROOT [--film F]                 every version's role (current, rollback, approved,
+                                                                    unverified, in-flight, superseded) and the candidates
+    retention.py validate --project ROOT --version v04 --master FILE [--film F] [--by WHO]
+                                                                    record that v04's master is good (ffprobe + sha256)
+    retention.py plan     --project ROOT [--film F] [--out FILE]    dry run; writes the plan and prints its id
+    retention.py hold     --project ROOT --plan ID --yes            move that plan's files into the one reversible store
+    retention.py restore  --project ROOT                            put held files back (the one recovery path)
+    retention.py purge    --project ROOT --plan ID --archive-root DIR --yes
+                                                                    delete that plan's held files an independent copy holds
+    retention.py gate     --project ROOT [--film F]                 exit 2 while candidates still occupy the project
+
+The store is `<project>/.film-editor/retention-hold` (storage_plan.hold / restore, manifest-backed). cleanup.py's own
+quarantine belongs to its approval-token flow and is recovered with `cleanup.py recover`; this tool never writes there.
+Automatic: with `"retention": {"auto": "hold"}` in versions.json, `validate` plans and holds in the same step (reversible;
+a refusal, for example another session's lease or an unmounted volume, leaves the validation in place). Nothing is ever
+deleted automatically. Exit 0, 2 refused.
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cleanup as C  # noqa: E402
+import storage_plan as SP  # noqa: E402
+
+Refused = SP.Refused
+HOLDING = SP.HOLDING
+guard = SP.guard
+configured_archive = SP.configured_archive
+
+
+def load(root):
+    doc = C.load_versions(Path(root).resolve())
+    if doc is None:
+        raise Refused(f"{root} has no .film-editor/versions.json: nothing records its versions, so nothing is superseded")
+    return doc
+
+
+def status(root, film=None):
+    """The engine's report: versions with roles, candidates, retained."""
+    load(root)
+    try:
+        return SP.retention_report(root, film=film)
+    except ValueError as e:
+        raise Refused(str(e))
+
+
+def make_plan(root, film=None, now=None, also_scan=()):
+    load(root)
+    return SP.make_plan(root, film=film, now=now, also_scan=also_scan)
+
+
+def gate(root, film=None):
+    rep = status(root, film)
+    cands = rep["candidates"]
+    held = SP.held_entries(root)
+    return dict(ok=not cands, outstanding_files=len(cands), outstanding_bytes=sum(c["bytes"] for c in cands),
+                unattributed=sum(1 for r in rep["retained"] if "cannot be attributed" in r["reason"]),
+                held_files=len(held), held_plans=sorted({e.get("plan_id") or "" for e in held}), report=rep)
+
+
+versions_locked = C.versions_locked        # one lock for every writer of versions.json
+
+
+def validate(root, film, version, master, by, now=None):
+    root = Path(root).resolve()
+    master = Path(master)
+    if not master.is_file() or master.is_symlink() or master.stat().st_size == 0:
+        raise Refused(f"{master} is not a readable master")
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(master)],
+                           capture_output=True, text=True)
+    if probe.returncode != 0:
+        raise Refused(f"{master} cannot be probed: not a valid media file")
+    n = SP._number(version)
+    if n is None:
+        raise Refused(f"{version!r} is not a version (v04)")
+    digest = SP.digest_file(master)
+    p = root / C.VERSIONS_FILE
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with versions_locked(root):                     # read-modify-write: two validations never lose each other's record
+        doc = C.load_versions(root) or {"schema": C.SCHEMA, "kind": C.VERSIONS_KIND, "films": {}}
+        fdoc = doc["films"].setdefault(film or "*", {"versions": {}})
+        rec = fdoc.setdefault("versions", {}).setdefault(f"v{n:02d}", {})
+        rec["validated"] = dict(at=time.strftime("%Y-%m-%dT%H:%M:%S"), by=by or "", master=str(master), sha256=digest)
+        arts = rec.setdefault("artifacts", [])
+        if str(master) not in arts:
+            arts.append(str(master))
+        fd, tmp = tempfile.mkstemp(prefix=".versions-", suffix=".tmp", dir=p.parent)
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(doc, indent=1))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+    rec = dict(rec, auto=None)
+    if (doc.get("retention") or {}).get("auto") == "hold":       # automatic: validation supersedes older versions
+        try:
+            plan = SP.make_plan(root, film=film, now=now)
+            if plan["hold"]:
+                SP.write_plan(plan)
+                rec["auto"] = SP.apply_hold(root, plan["plan_id"], yes=True, now=now)
+            else:
+                rec["auto"] = dict(held=0)
+        except (Refused, ValueError) as e:
+            rec["auto"] = dict(held=0, refused=str(e))              # validation stands; the hold waits for a clear path
+    return rec
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("status", "plan", "gate", "restore", "hold", "purge", "validate"):
+        s = sub.add_parser(name)
+        s.add_argument("--project", required=True)
+        if name in ("status", "plan", "gate", "validate"):
+            s.add_argument("--film")
+        if name == "plan":
+            s.add_argument("--out")
+        if name in ("hold", "purge"):
+            s.add_argument("--plan", required=True, help="the plan id printed by `plan`")
+            s.add_argument("--yes", action="store_true")
+        if name == "purge":
+            s.add_argument("--archive-root", help="default: the configured archive-role storage root")
+        if name == "validate":
+            s.add_argument("--version", required=True)
+            s.add_argument("--master", required=True)
+            s.add_argument("--by")
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd == "status":
+            rep = status(a.project, a.film)
+            for f, rows in rep["versions"].items():
+                for r in rows:
+                    print(f"{f} v{r['version']:02d}: {r['role']:10} {r['why']}")
+            print(f"{len(rep['candidates'])} candidate(s), {sum(c['bytes'] for c in rep['candidates']) / 1e6:.1f} MB")
+            return 0
+        if a.cmd == "plan":
+            plan = make_plan(a.project, a.film)
+            path = SP.write_plan(plan)
+            if a.out:
+                Path(a.out).write_text(json.dumps(plan, indent=1))
+            print(f"plan {plan['plan_id']}: would hold {len(plan['hold'])} file(s), {plan['bytes'] / 1e6:.1f} MB; "
+                  f"{len(plan['protected'])} protected ({path})")
+            for rel, why in plan["protected"].items():
+                print(f"  kept {rel}: {why}")
+            for b in plan["blockers"]:
+                print(f"  blocker: {b}")
+            return 0
+        if a.cmd == "hold":
+            print(json.dumps(SP.apply_hold(a.project, a.plan, a.yes)))
+            return 0
+        if a.cmd == "restore":
+            print(json.dumps(SP.restore_held(a.project)))
+            return 0
+        if a.cmd == "purge":
+            print(json.dumps(SP.purge(a.project, a.plan, a.archive_root, a.yes)))
+            return 0
+        if a.cmd == "validate":
+            print(json.dumps(validate(a.project, a.film, a.version, a.master, a.by)["validated"]))
+            return 0
+        g = gate(a.project, a.film)
+        print(f"retention: {'clean' if g['ok'] else str(g['outstanding_files']) + ' superseded file(s) outstanding'}"
+              + (f"; {g['unattributed']} kept only because its film cannot be attributed" if g["unattributed"] else "")
+              + (f"; {g['held_files']} held file(s) not yet purged (plans: {', '.join(g['held_plans'])})" if g["held_files"] else ""))
+        return 0 if g["ok"] else 2
+    except (Refused, C.Refused) as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 2
+    except ValueError as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -53,6 +53,11 @@ class PlanQa(unittest.TestCase):
         p = plan([picture("a", 0, 4, details=[{"label": "face", "rect": [0.45, 0.3, 0.1, 0.2]}]), title("t", 1, 4, anchor="a")])
         self.assertEqual(codes(p), [])
 
+    def test_title_dwell_uses_creative_labs_reading_time_unless_a_rate_is_given(self):
+        import motion_lifecycle as ml
+        self.assertEqual(sr.needed_reading(4), ml.reading_time(4))
+        self.assertAlmostEqual(sr.needed_reading(12, wps=3.0), 4.0)
+
     def test_a_story_detail_outside_the_visible_crop_is_flagged(self):
         # the visible window is x 0.29..0.71; a detail at the left edge of the photo is cut off
         p = plan([picture("a", 0, 4, details=[{"label": "sign", "rect": [0.05, 0.4, 0.1, 0.1]}])])

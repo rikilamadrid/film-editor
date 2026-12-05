@@ -52,6 +52,8 @@ Validation status, used per capability and never claimed without evidence: `rese
 Every manifest has a `role`: `editor` (premiere-native, fablecut, kdenlive-mlt), `engine` (kit-swift, web-render),
 `compositor` (ffmpeg-composite) or `import` (resolve-import), consistent with its `kind`. Only an editor can be the
 primary or recorded backend; the rest take the elements an editor hands off (`role` is validated).
+An editor manifest with `editable_workflow: false` can be chosen explicitly for rendering. Automatic selection
+requires an available editable workflow. The plan reports `primary.mode` as `edit` or `render`.
 
 What the evidence supports today (details in each manifest):
 
@@ -81,7 +83,9 @@ python3 scripts/backend_plan.py show --project ROOT
 
 `discover` reads PATH, the application folders (`/Applications`, `~/Applications`, or `SPLICE87_APP_DIRS`) and the
 environment (`SPLICE_WEB_BROWSER`, `SPLICE87_FABLECUT_DIR`) with `shutil.which` and path checks: it runs no program.
-Plain `discover`, `plan`, `select` and `splice.py doctor` execute nothing (a test patches `subprocess` to fail).
+Plain `discover`, `plan`, `select` and `splice.py doctor` use local metadata without launching executables.
+Plain doctor reports the installed skill version and cached release, and a UUID-pinned root remains unverified
+until `doctor --deep` checks the volume. `splice.py update` checks release currency.
 Versions are opt-in (`discover --versions`, `doctor --deep`): a bounded `--version` on command line tools, cached per
 resolved path, never a `/usr/bin` Command Line Tools shim (running one can open the installer) and never a GUI app's own
 executable (Kdenlive's bundled `melt` is). `doctor --deep` also asks which Adobe apps run (`pgrep`), walks the process

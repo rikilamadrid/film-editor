@@ -10,6 +10,9 @@ bot and web-merge addresses). Corporate and personal mailbox addresses are never
 
 Install the hook once per clone (worktrees share it):  ln -sf ../../tools/identity_guard.py .git/hooks/pre-push
 Allowed identities: tools/identity_guard.py ALLOWED / ALLOWED_SUFFIX (edit only on the owner's word).
+Published exceptions: PUBLISHED_EXCEPTIONS names single commits, by full sha and role, that are ALREADY public on main
+and cannot be rewritten without the owner's authorisation. An exception never covers another commit, another role, or
+a new commit with the same address; it only lets branches that contain main be pushed again.
 """
 import subprocess, sys
 from pathlib import Path
@@ -17,6 +20,12 @@ from pathlib import Path
 ALLOWED = {"6415272+rikilamadrid@users.noreply.github.com",   # the owner's GitHub noreply (personal account)
            "noreply@github.com"}                              # GitHub web merges and squash commits
 ALLOWED_SUFFIX = ("[bot]@users.noreply.github.com",)          # dependabot and other GitHub apps
+# Exact full sha -> roles exempted. Add only on the owner's word, only for a commit already published on main.
+PUBLISHED_EXCEPTIONS = {
+    # 2026-12-05: PR #71 merged with the GitHub web button, which recorded the account's personal address as author
+    # (committer is GitHub). Already public on main; the owner authorised a single-commit exception, no rewrite.
+    "cab5eb196112c9be4086a5dbdd7ec5fe90702eaf": ("author",),
+}
 ZERO = "0" * 40
 
 
@@ -29,11 +38,18 @@ def allowed(email):
     return e in ALLOWED or e.endswith(ALLOWED_SUFFIX)
 
 
-def violations(*revs, repo=None):
+def bad_roles(sha, author, committer, exceptions=None):
+    """Roles of one commit whose address is not allowed, minus an exact published exception for that sha."""
+    exempt = (PUBLISHED_EXCEPTIONS if exceptions is None else exceptions).get(sha.strip().lower(), ())
+    return [f"{role} {e}" for role, e in (("author", author), ("committer", committer))
+            if not allowed(e) and role not in exempt]
+
+
+def violations(*revs, repo=None, exceptions=None):
     out = []
     for line in git("log", "--format=%H%x09%ae%x09%ce", *revs, repo=repo).splitlines():
         sha, author, committer = line.split("\t")
-        bad = [f"{role} {e}" for role, e in (("author", author), ("committer", committer)) if not allowed(e)]
+        bad = bad_roles(sha, author, committer, exceptions)
         if bad:
             out.append(f"{sha[:10]}: " + ", ".join(bad))
     return out
