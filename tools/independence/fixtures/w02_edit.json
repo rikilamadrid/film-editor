@@ -1,0 +1,44 @@
+{
+  "_comment": "Backend-neutral edit list (Wave 02). Times in seconds on the timeline; keyframe t is seconds relative to the clip start. pan_x/pan_y are fractions of frame width/height (+x right, +y down); scale 1 = media fitted to the frame. A transition needs the two clips to overlap on the same track by its duration.",
+  "name": "W02 connectivity test",
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "media": [
+    {"id": "clip_a",  "file": "clip_a.mp4",  "kind": "video"},
+    {"id": "clip_b",  "file": "clip_b.mp4",  "kind": "video"},
+    {"id": "clip_c",  "file": "clip_c.mp4",  "kind": "video"},
+    {"id": "photo_a", "file": "photo_a.png", "kind": "image"},
+    {"id": "music",   "file": "music.wav",   "kind": "audio"}
+  ],
+  "tracks": [
+    {"id": "V1", "kind": "video"},
+    {"id": "V2", "kind": "video"},
+    {"id": "A1", "kind": "audio"}
+  ],
+  "clips": [
+    {"id": "c_a", "media": "clip_a", "track": "V1", "start": 0,  "in": 0, "duration": 4, "audio": true},
+    {"id": "c_b", "media": "clip_b", "track": "V1", "start": 3,  "in": 0, "duration": 4, "audio": true},
+    {"id": "c_photo", "media": "photo_a", "track": "V1", "start": 7, "duration": 4, "fit": "cover",
+     "keyframes": {
+       "scale": [{"t": 0, "v": 1.0}, {"t": 4, "v": 1.3, "ease": "linear"}],
+       "pan_x": [{"t": 0, "v": 0.0}, {"t": 4, "v": -0.08, "ease": "linear"}],
+       "pan_y": [{"t": 0, "v": 0.0}, {"t": 4, "v": 0.05, "ease": "linear"}]
+     }},
+    {"id": "c_c", "media": "clip_c", "track": "V1", "start": 11, "in": 1, "duration": 3, "audio": true}
+  ],
+  "titles": [
+    {"id": "t_title", "text": "SPLICE 87", "track": "V2", "start": 0.5, "duration": 3,
+     "font": "Bebas Neue", "size": 160, "color": "#ffffff", "pos": {"x": 0, "y": 0.28},
+     "entrance": {"type": "slide_up", "duration": 0.6},
+     "exit": {"type": "fade", "duration": 0.5}}
+  ],
+  "transitions": [
+    {"id": "x_ab", "from": "c_a", "to": "c_b", "type": "crossfade", "duration": 1.0}
+  ],
+  "music": {
+    "id": "m_music", "media": "music", "track": "A1", "start": 0, "in": 0, "duration": 14,
+    "gain_db": -6, "fade_in": 1.0, "fade_out": 2.0,
+    "duck": [{"under": "c_a", "amount_db": -12, "attack": 0.3, "release": 0.6}]
+  }
+}

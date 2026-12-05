@@ -130,8 +130,33 @@ The optional macOS gate checks available resources and conflicting workloads. Re
 carry their provenance. The wrapper can report surviving processes in its own job group. A detached session or a backend
 server that was already running needs separate evidence. `compare` accepts version 1 and version 2 receipts.
 
-## Independent adapters
+## Independent adapters (`scripts/independent_build.py`)
 
-The benchmark generators (`fablecut_project.py`, `kdenlive_*`) stay in the independence branch; moving them into
-`scripts/` as adapters is the next change, and adapters are what will let `plan` result be built rather than only
-planned. Until then `plan` decides and explains; it builds nothing.
+FableCut and Kdenlive/MLT build a canonical production directly. Each project is written as one structured file, with no
+per-clip calls:
+
+    independent_build.py check --production P.json --sources DIR [--backend B] [--variant V]
+    independent_build.py build --production P.json --sources DIR --project PROJ --artifacts DIR [--render] ...
+
+- **Backend choice is explicit.** Pass `--backend`, or record the choice with `backend_plan.py select`. A build that
+  disagrees with the recorded choice is refused. Changing it requires `select --change-reason`.
+- **Negotiation covers every element.** `check` reports native elements, rendered overlays (never counted as native),
+  refusals with reasons, and explicit skips. It also checks whole plans, including media kinds, digests and source
+  windows. Any refusal stops `build` before anything is written. Missing title fonts produce a warning.
+- **FableCut** (`scripts/backends/fablecut.py`) maps clips, scale and pan keyframes, titles with entrance and exit,
+  crossfades, music with fades and ducking, SFX and markers. Each build imports the project into an isolated FableCut data
+  folder, saves it, restarts the server, reopens it and reads it back. `--render` runs the server's headless export.
+- **Kdenlive/MLT** (`scripts/backends/kdenlive_mlt.py`) writes a `.kdenlive` project and reads its frames back. It maps
+  V1 clips (fit or cover for video, animated stills), V2 titles with slide-up and fade, crossfades, music with
+  fades and ducking, and SFX. Markers are recorded as skipped: this route renders and has no verified editable GUI
+  workflow. `--render` uses the `melt` bundled with Kdenlive (or `--melt`/`SPLICE87_MELT`).
+- **Each step is a measured process.** Staging and rendering each run under `build_receipt.run`, and the render waits on
+  the shared gate. The result, `ARTIFACTS/<name>-<time>/<name>.result.json`, records negotiation, staging readback,
+  receipts and an ffprobe check of size and duration. Its pointer is `PROJ/.film-editor/independent/<name>.json`.
+- **Status uses fixed words.** A staged build is `synthetic-tested`, and an output that passes the check is
+  `render-validated`. Neither is native-tested, production-proven or director-approved. Keep keyframed video, other
+  transitions and other title moves on a creative route such as web_render or an overlay that keeps its
+  `editable_source`.
+
+The generators used by both adapters are `tools/independence/fablecut_project.py` and `kdenlive_project.py` (with
+`kdenlive_readback.py`).

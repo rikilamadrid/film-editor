@@ -1,0 +1,540 @@
+{
+ "fps": 30,
+ "rules": {
+  "density_per_s": 1.0
+ },
+ "events": [
+  {
+   "id": "intro_hit_ana",
+   "type": "cut",
+   "t": 0.0,
+   "label": "intro hit ana"
+  },
+  {
+   "id": "intro_hit_beto",
+   "type": "cut",
+   "t": 2.0,
+   "label": "intro hit beto"
+  },
+  {
+   "id": "intro_hit_chen",
+   "type": "cut",
+   "t": 4.0,
+   "label": "intro hit chen"
+  },
+  {
+   "id": "intro_hit_dara",
+   "type": "cut",
+   "t": 6.0,
+   "label": "intro hit dara"
+  },
+  {
+   "id": "cut_to_map",
+   "type": "cut",
+   "t": 8.0,
+   "label": "cut to map"
+  },
+  {
+   "id": "map_reach_lisbon",
+   "type": "reveal",
+   "t": 9.0,
+   "label": "map reach lisbon"
+  },
+  {
+   "id": "route_draw",
+   "type": "reveal",
+   "t": 9.6,
+   "label": "route draw"
+  },
+  {
+   "id": "map_reach_sintra",
+   "type": "reveal",
+   "t": 11.733333333333333,
+   "label": "map reach sintra"
+  },
+  {
+   "id": "map_reach_cabo_da_roca",
+   "type": "reveal",
+   "t": 12.6,
+   "label": "map reach cabo da roca"
+  },
+  {
+   "id": "cut_to_action",
+   "type": "cut",
+   "t": 15.0,
+   "label": "cut to action"
+  },
+  {
+   "id": "cut_action_2",
+   "type": "cut",
+   "t": 17.5,
+   "label": "cut action 2"
+  },
+  {
+   "id": "cut_action_3",
+   "type": "cut",
+   "t": 20.5,
+   "label": "cut action 3"
+  },
+  {
+   "id": "cut_to_collage",
+   "type": "cut",
+   "t": 23.0,
+   "label": "cut to collage"
+  },
+  {
+   "id": "card_1",
+   "type": "reveal",
+   "t": 23.0,
+   "label": "card 1"
+  },
+  {
+   "id": "card_3",
+   "type": "reveal",
+   "t": 25.0,
+   "label": "card 3"
+  },
+  {
+   "id": "card_5",
+   "type": "reveal",
+   "t": 27.0,
+   "label": "card 5"
+  },
+  {
+   "id": "card_7",
+   "type": "reveal",
+   "t": 29.0,
+   "label": "card 7"
+  },
+  {
+   "id": "cut_to_transitions",
+   "type": "cut",
+   "t": 31.0,
+   "label": "cut to transitions"
+  },
+  {
+   "id": "join_scarf",
+   "type": "cut",
+   "t": 33.0,
+   "label": "join scarf"
+  },
+  {
+   "id": "join_whip",
+   "type": "cut",
+   "t": 35.0,
+   "label": "join whip"
+  },
+  {
+   "id": "join_mask",
+   "type": "cut",
+   "t": 37.0,
+   "label": "join mask"
+  },
+  {
+   "id": "payoff",
+   "type": "reveal",
+   "t": 39.0,
+   "label": "payoff"
+  },
+  {
+   "id": "end_card",
+   "type": "reveal",
+   "t": 41.0,
+   "label": "end card"
+  },
+  {
+   "id": "end_card_cast",
+   "type": "reveal",
+   "t": 41.8,
+   "label": "end card cast"
+  }
+ ],
+ "cues": [
+  {
+   "id": "c01",
+   "anchor": {
+    "event": "Ana graphic lands",
+    "t": 0.0
+   },
+   "purpose": "impact",
+   "why": "first portrait card pops on the first downbeat",
+   "relation": "sync",
+   "offset_ms": 0,
+   "gain_db": -8,
+   "source": {
+    "kind": "synth",
+    "category": "paper-land"
+   }
+  },
+  {
+   "id": "c02",
+   "anchor": {
+    "event": "Beto graphic lands",
+    "t": 2.0
+   },
+   "purpose": "impact",
+   "why": "second card on the next downbeat",
+   "relation": "sync",
+   "offset_ms": 0,
+   "gain_db": -8,
+   "source": {
+    "kind": "synth",
+    "category": "paper-land"
+   }
+  },
+  {
+   "id": "c03",
+   "anchor": {
+    "event": "Chen graphic lands",
+    "t": 4.0
+   },
+   "purpose": "impact",
+   "why": "third card on the downbeat",
+   "relation": "sync",
+   "offset_ms": 0,
+   "gain_db": -8,
+   "source": {
+    "kind": "synth",
+    "category": "paper-land"
+   }
+  },
+  {
+   "id": "c04",
+   "anchor": {
+    "event": "Dara graphic lands",
+    "t": 6.0
+   },
+   "purpose": "impact",
+   "why": "fourth card on the downbeat",
+   "relation": "sync",
+   "offset_ms": 0,
+   "gain_db": -8,
+   "source": {
+    "kind": "synth",
+    "category": "paper-land"
+   }
+  },
+  {
+   "id": "c05",
+   "anchor": {
+    "event": "cut to the map",
+    "t": 8.0
+   },
+   "purpose": "transition",
+   "why": "page turn into the map section, leads the cut",
+   "relation": "lead",
+   "offset_ms": 200,
+   "gain_db": -9,
+   "source": {
+    "kind": "synth",
+    "category": "page-turn"
+   }
+  },
+  {
+   "id": "c06",
+   "anchor": {
+    "event": "Lisbon marker drops",
+    "t": 9.0
+   },
+   "purpose": "impact",
+   "why": "marker lands on the map",
+   "relation": "sync",
+   "offset_ms": 0,
+   "gain_db": -8,
+   "source": {
+    "kind": "synth",
+    "category": "pin"
+   }
+  },
+  {
+   "id": "c07",
+   "anchor": {
+    "event": "route draws",
+    "t": 9.6
+   },
+   "purpose": "texture",
+   "why": "felt-marker scratch follows the route line while it draws",
+   "relation": "sync",
+   "offset_ms": 0,
+   "gain_db": -14,
+   "source": {
+    "kind": "synth",
+    "category": "pen-draw"
+   },
+   "duration": 3.0
+  },
+  {
+   "id": "c08",
+   "anchor": {
+    "event": "Sintra marker drops",
+    "t": 11.733333333333333
+   },
+   "purpose": "texture",
+   "why": "route reaches Sintra (a lighter tap than the arrival)",
+   "relation": "sync",
+   "offset_ms": 0,
+   "gain_db": -8,
+   "source": {
+    "kind": "synth",
+    "category": "pin"
+   }
+  },
+  {
+   "id": "c09",
+   "anchor": {
+    "event": "Cabo da Roca marker drops",
+    "t": 12.6
+   },
+   "purpose": "impact",
+   "why": "route arrives at the westernmost point",
+   "relation": "sync",
+   "offset_ms": 0,
+   "gain_db": -7,
+   "source": {
+    "kind": "synth",
+    "category": "pin"
+   }
+  },
+  {
+   "id": "c10",
+   "anchor": {
+    "event": "cut to the chase",
+    "t": 15.0
+   },
+   "purpose": "transition",
+   "why": "air movement into the moving footage",
+   "relation": "lead",
+   "offset_ms": 120,
+   "gain_db": -12,
+   "source": {
+    "kind": "synth",
+    "category": "air-soft"
+   }
+  },
+  {
+   "id": "c11",
+   "anchor": {
+    "event": "cut on motion 2",
+    "t": 17.5
+   },
+   "purpose": "transition",
+   "why": "air movement under the second cut on motion",
+   "relation": "lead",
+   "offset_ms": 100,
+   "gain_db": -13,
+   "source": {
+    "kind": "synth",
+    "category": "air-soft"
+   }
+  },
+  {
+   "id": "c12",
+   "anchor": {
+    "event": "cut on motion 3",
+    "t": 20.5
+   },
+   "purpose": "transition",
+   "why": "air movement under the third cut on motion",
+   "relation": "lead",
+   "offset_ms": 100,
+   "gain_db": -13,
+   "source": {
+    "kind": "synth",
+    "category": "air-soft"
+   }
+  },
+  {
+   "id": "c13",
+   "anchor": {
+    "event": "cut to the collage",
+    "t": 23.0
+   },
+   "purpose": "transition",
+   "why": "page turn into the scrapbook",
+   "relation": "lead",
+   "offset_ms": 200,
+   "gain_db": -9,
+   "source": {
+    "kind": "synth",
+    "category": "page-turn"
+   }
+  },
+  {
+   "id": "c14",
+   "anchor": {
+    "event": "first card pops",
+    "t": 24.0
+   },
+   "purpose": "texture",
+   "why": "paper tap as the second card lands",
+   "relation": "sync",
+   "offset_ms": 0,
+   "gain_db": -12,
+   "source": {
+    "kind": "synth",
+    "category": "tap"
+   }
+  },
+  {
+   "id": "c15",
+   "anchor": {
+    "event": "third card pops",
+    "t": 26.0
+   },
+   "purpose": "texture",
+   "why": "paper tap as a card lands",
+   "relation": "sync",
+   "offset_ms": 0,
+   "gain_db": -12,
+   "source": {
+    "kind": "synth",
+    "category": "tap"
+   }
+  },
+  {
+   "id": "c16",
+   "anchor": {
+    "event": "fifth card pops",
+    "t": 28.0
+   },
+   "purpose": "texture",
+   "why": "paper tap as a card lands",
+   "relation": "sync",
+   "offset_ms": 0,
+   "gain_db": -12,
+   "source": {
+    "kind": "synth",
+    "category": "tap"
+   }
+  },
+  {
+   "id": "c17",
+   "anchor": {
+    "event": "last card pops",
+    "t": 30.0
+   },
+   "purpose": "texture",
+   "why": "paper tap as the last card lands",
+   "relation": "sync",
+   "offset_ms": 0,
+   "gain_db": -11,
+   "source": {
+    "kind": "synth",
+    "category": "tap"
+   }
+  },
+  {
+   "id": "c18",
+   "anchor": {
+    "event": "scarf match cut",
+    "t": 33.0
+   },
+   "purpose": "transition",
+   "why": "slide under the scarf swoosh join",
+   "relation": "lead",
+   "offset_ms": 250,
+   "gain_db": -11,
+   "source": {
+    "kind": "synth",
+    "category": "paper-slide"
+   }
+  },
+  {
+   "id": "c19",
+   "anchor": {
+    "event": "whip pan",
+    "t": 35.0
+   },
+   "purpose": "transition",
+   "why": "air movement on the whip pan",
+   "relation": "lead",
+   "offset_ms": 80,
+   "gain_db": -9,
+   "source": {
+    "kind": "synth",
+    "category": "air-soft"
+   }
+  },
+  {
+   "id": "c20",
+   "anchor": {
+    "event": "mask reveal",
+    "t": 37.0
+   },
+   "purpose": "reveal",
+   "why": "rising swell as the sun disc opens the next shot",
+   "relation": "lead",
+   "offset_ms": 1400,
+   "gain_db": -11,
+   "source": {
+    "kind": "synth",
+    "category": "swell"
+   }
+  },
+  {
+   "id": "c21",
+   "anchor": {
+    "event": "drum drop-out before payoff",
+    "t": 38.5
+   },
+   "purpose": "silence",
+   "why": "half a second of air before the payoff",
+   "relation": "sync",
+   "offset_ms": 0,
+   "gain_db": -6,
+   "source": {
+    "kind": "silence"
+   },
+   "duration": 0.5
+  },
+  {
+   "id": "c22",
+   "anchor": {
+    "event": "payoff lands",
+    "t": 39.0
+   },
+   "purpose": "impact",
+   "why": "soft low hit on the sunset payoff downbeat",
+   "relation": "sync",
+   "offset_ms": 0,
+   "gain_db": -7,
+   "source": {
+    "kind": "synth",
+    "category": "soft-impact"
+   }
+  },
+  {
+   "id": "c23",
+   "anchor": {
+    "event": "end card stands up",
+    "t": 41.0
+   },
+   "purpose": "impact",
+   "why": "title card stands up",
+   "relation": "sync",
+   "offset_ms": 0,
+   "gain_db": -9,
+   "source": {
+    "kind": "synth",
+    "category": "paper-land"
+   }
+  },
+  {
+   "id": "c24",
+   "anchor": {
+    "event": "cast line",
+    "t": 41.8
+   },
+   "purpose": "texture",
+   "why": "tap for the cast line",
+   "relation": "sync",
+   "offset_ms": 0,
+   "gain_db": -13,
+   "source": {
+    "kind": "synth",
+    "category": "tap"
+   }
+  }
+ ],
+ "_comment": "Benchmark 001 sound plan. Every cue is anchored to a picture event time (seconds on the 45 s timeline, both aspect ratios share one audio master). Rule override density_per_s 1.0 (default 1.5) is deliberate: the collage section lands a card every second."
+}
