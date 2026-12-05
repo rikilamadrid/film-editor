@@ -26,7 +26,6 @@ a refusal, for example another session's lease or an unmounted volume, leaves th
 deleted automatically. Exit 0, 2 refused.
 """
 import argparse
-import contextlib
 import json
 import os
 import subprocess
@@ -75,17 +74,7 @@ def gate(root, film=None):
                 held_files=len(held), held_plans=sorted({e.get("plan_id") or "" for e in held}), report=rep)
 
 
-@contextlib.contextmanager
-def versions_locked(root):
-    import fcntl
-    d = Path(root) / ".film-editor"
-    d.mkdir(parents=True, exist_ok=True)
-    fd = os.open(d, os.O_RDONLY)                    # the folder is the lock: flock on it, no stray file
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(fd)
+versions_locked = C.versions_locked        # one lock for every writer of versions.json
 
 
 def validate(root, film, version, master, by, now=None):

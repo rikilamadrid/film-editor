@@ -42,6 +42,7 @@ it, every file re-stated and re-hashed right before it moves. Files are moved (n
 Exit codes: 0 ok, 2 refused or verification problems, 1 usage error.
 """
 import argparse
+import contextlib
 import datetime as dt
 import errno
 import hashlib
@@ -1014,7 +1015,26 @@ def resolve_versions(root, operation, version, keep, film, ldoc, versions):
     return approved, keeps, fkey, notes
 
 
+@contextlib.contextmanager
+def versions_locked(root):
+    """Exclusive lock for every read-modify-write of versions.json (an approval here, a validation in retention.py)."""
+    import fcntl
+    d = Path(root) / ".film-editor"
+    d.mkdir(parents=True, exist_ok=True)
+    fd = os.open(d, os.O_RDONLY)                    # the folder is the lock: no stray file
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def record_versions(root, plan):
+    with versions_locked(root):
+        _record_versions(root, plan)
+
+
+def _record_versions(root, plan):
     p = root / VERSIONS_FILE
     doc = load_versions(root) or {"schema": SCHEMA, "kind": VERSIONS_KIND, "films": {}}
     fdoc = doc["films"].setdefault(plan["film_key"], {})

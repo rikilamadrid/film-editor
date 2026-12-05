@@ -665,6 +665,30 @@ class StoreSafety(Base):
         self.assertTrue(all("validated" in self.versions()[f"v{n:02d}"] for n in (1, 2, 3, 4)))
         self.assertEqual([p.name for p in (self.root / ".film-editor").glob(".versions-*")], [])
 
+    def test_l_c_an_approval_racing_a_validation_is_never_lost(self):
+        import threading
+        import cleanup
+        started = threading.Event()
+        order = []
+        with cleanup.versions_locked(self.root):                       # an approval holds the lock mid-write
+            t = threading.Thread(target=lambda: (started.set(), R.validate(
+                self.root, "*", "v01", self.root / "exports" / "Film v01.mp4", "t"), order.append("validated")))
+            t.start()
+            started.wait(5)
+            t.join(0.7)
+            self.assertTrue(t.is_alive(), "validate must wait for the approval's lock")
+            self.reload()
+            self.doc["films"]["*"]["approved"] = "v02"
+            self.save()
+        t.join(30)
+        self.reload()
+        self.assertEqual(self.doc["films"]["*"].get("approved"), "v02", "the approval survived the validation")
+        self.assertIn("validated", self.versions()["v01"])
+        plan = {"film_key": "*", "operation": "approve-version", "plan_id": "p1", "approved_version": "v03", "keep": [], "profile": None}
+        cleanup.record_versions(self.root, plan)
+        self.reload()
+        self.assertEqual(self.doc["films"]["*"]["approved"], "v03")
+
     def test_l6_gate_reports_candidates_and_held_files_and_purge_is_scoped_to_its_plan(self):
         g = R.gate(self.root)
         self.assertEqual((g["outstanding_files"], g["held_files"]), (2, 0))
