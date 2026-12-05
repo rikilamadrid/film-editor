@@ -153,7 +153,7 @@ def build(production, *, sources, project, artifacts, app, variant="default"):
     plan_path.write_text(json.dumps(compiled, indent=2) + "\n")
     opened_dir = folder / "native"
     try:
-        driver.roundtrip(app, opened_dir, compiled)
+        trip = driver.roundtrip(app, opened_dir, compiled)
         media_dir = opened_dir / "editor" / "media"
         files = {Path(media["file"]): media for media in production.get("media", [])}
         for relative, media in files.items():
@@ -168,4 +168,5 @@ def build(production, *, sources, project, artifacts, app, variant="default"):
     except (OSError, ValueError, driver.ProjectError) as error:
         return {"ok": False, "artifacts": [str(folder)], "readback": None, "reason": str(error)}
     result = verify(production, {"sources": sources, "variant": variant, "saved": saved})
-    return {"ok": result["ok"], "artifacts": [str(plan_path), str(opened_dir / "editor")], "readback": result}
+    return {"ok": result["ok"], "artifacts": [str(plan_path), str(opened_dir / "editor")], "readback": result,
+            "project_id": trip["project"], "editor_data": str(opened_dir / "editor")}

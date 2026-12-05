@@ -56,5 +56,75 @@ class IndependentAdapters(unittest.TestCase):
         self.assertEqual(list(self.root.iterdir()), [self.root / "source.mov"])
 
 
+class IndependentBuildEntrypoint(unittest.TestCase):
+    """The normal entrypoint: explicit backend choice, element negotiation, render verification (no programs)."""
+
+    def setUp(self):
+        import independent_build as ib
+        self.ib = ib
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.root = Path(home.name)
+        self.doc = {
+            "width": 640, "height": 360, "rate": {"numerator": 30, "denominator": 1},
+            "tracks": [{"id": "V1", "kind": "video"}, {"id": "V2", "kind": "video"}],
+            "media": [{"id": "camera", "file": "source.mov", "kind": "video", "sha256": sha256(b"").hexdigest()}],
+            "clips": [{"id": "first", "track": "V1", "media": "camera", "start_frame": 0, "duration_frames": 30}],
+        }
+
+    def test_no_backend_is_chosen_silently(self):
+        backend, why = self.ib.resolve_backend(None, self.root)
+        self.assertIsNone(backend)
+        self.assertIn("--backend", why)
+
+    def test_a_recorded_choice_is_used_and_never_overridden(self):
+        with patch.object(self.ib, "read_choice", return_value={"backend": "kdenlive-mlt"}):
+            self.assertEqual(self.ib.resolve_backend(None, self.root), ("kdenlive-mlt", None))
+            backend, why = self.ib.resolve_backend("fablecut", self.root)
+        self.assertIsNone(backend)
+        self.assertIn("change-reason", why)
+
+    def test_premiere_is_not_an_independent_build(self):
+        with patch.object(self.ib, "read_choice", return_value={"backend": "premiere-native"}):
+            backend, why = self.ib.resolve_backend(None, self.root)
+        self.assertIsNone(backend)
+
+    def test_unsupported_elements_are_refused_by_name_not_dropped(self):
+        doc = deepcopy(self.doc) | {"markers": [{"id": "sync", "t": 0.5}]}
+        report = self.ib.negotiate(doc, "fablecut")
+        self.assertFalse(report["ok"])
+        self.assertEqual([r["key"] for r in report["refused"]], ["default:sync"])
+        self.assertEqual(report["native"], 1)
+
+    def test_rendered_overlays_are_not_counted_as_native(self):
+        doc = deepcopy(self.doc)
+        doc["clips"].append({"id": "lower-third", "track": "V2", "media": "camera", "start_frame": 0,
+                             "duration_frames": 30, "editability": "rendered-overlay",
+                             "editable_source": {"path": "graphics/lower-third.json"}})
+        report = self.ib.negotiate(doc, "fablecut")
+        self.assertEqual(report["native"], 1)
+        self.assertEqual(report["refused"][0]["key"], "default:lower-third")
+
+    def test_render_check_compares_size_and_duration(self):
+        out = self.root / "film.mp4"
+        out.touch()
+        expected = self.ib.expected_output(self.doc)
+        self.assertEqual(expected["frames"], 30)
+        with patch.object(self.ib, "probe", return_value={"width": 640, "height": 360, "duration": 1.0}):
+            self.assertTrue(self.ib.check_render(out, expected)["ok"])
+        with patch.object(self.ib, "probe", return_value={"width": 640, "height": 360, "duration": 1.5}):
+            self.assertFalse(self.ib.check_render(out, expected)["ok"])
+        self.assertFalse(self.ib.check_render(self.root / "missing.mp4", expected)["ok"])
+
+    def test_font_lookup_does_not_match_inside_other_names(self):
+        fonts = self.root / "fonts"
+        fonts.mkdir()
+        (fonts / "SignPainter.ttc").touch()
+        (fonts / "AvenirNext-Bold.otf").touch()
+        with patch.object(self.ib, "FONT_DIRS", (fonts,)):
+            self.assertFalse(self.ib.font_installed("Inter"))
+            self.assertTrue(self.ib.font_installed("Avenir Next"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""Build a production on an independent backend (FableCut or Kdenlive/MLT) from the canonical production model.
+
+  independent_build.py check --production P.json --sources DIR [--backend B] [--variant V]
+      capability negotiation only: which elements the backend represents natively, which it refuses and why.
+      Runs no program.
+  independent_build.py build --production P.json --sources DIR --project PROJ --artifacts DIR [--backend B]
+                             [--variant V] [--name N] [--render] [--fablecut-app DIR] [--melt PATH]
+      construct the editable project (FableCut: import, save, restart, reopen, read back; MLT: write the
+      .kdenlive project and read it back), then optionally render it. Each step runs as its own measured
+      process with a build receipt (build_receipt /2). The result record goes to ARTIFACTS/<name>.result.json
+      and a pointer to PROJ/.film-editor/independent/<name>.json.
+
+The backend is never chosen silently: --backend, or the choice recorded by `backend_plan.py select`. When both
+are given they must agree (a migration is a `backend_plan.py select --change-reason` decision). Elements the
+backend cannot represent stop the build before anything is written; nothing is dropped. Exit codes: 0 ok,
+1 build or verification failed, 2 usage, 3 unsupported (with the reason)."""
+
+import argparse
+import json
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS))
+import build_receipt  # noqa: E402
+import production_model as pm  # noqa: E402
+from backend_plan import PlanError, read_choice  # noqa: E402
+from backends import Unsupported  # noqa: E402
+
+BACKENDS = ("fablecut", "kdenlive-mlt")
+NATIVE = (None, "native", "native-parametric")
+RENDER_GATE = {"min_free_pct": 15, "timeout_s": 600, "poll_s": 5.0}
+
+
+def adapter(backend):
+    if backend == "fablecut":
+        from backends import fablecut as mod
+    else:
+        from backends import kdenlive_mlt as mod
+    return mod
+
+
+def resolve_backend(requested, project):
+    """(backend, None) or (None, reason). Explicit choices only; a disagreement is refused, never migrated."""
+    try:
+        recorded = read_choice(project) if project else None
+    except PlanError as e:
+        return None, str(e)
+    recorded = (recorded or {}).get("backend")
+    backend = requested or recorded
+    if backend is None:
+        return None, ("no backend chosen: pass --backend fablecut|kdenlive-mlt, or record one with "
+                      "`backend_plan.py select`")
+    if requested and recorded and requested != recorded:
+        return None, (f"this production records {recorded}; changing it is a decision "
+                      "(`backend_plan.py select --change-reason ...`), not a build option")
+    if backend not in BACKENDS:
+        return None, f"{backend} is not an independent backend (this command builds {', '.join(BACKENDS)})"
+    return backend, None
+
+
+def negotiate(production, backend, variant="default"):
+    """Per element: native (the backend represents it as an editable element), or refused with its reason.
+    Elements marked as rendered overlays (editability other than native) are counted apart, never as native."""
+    mod = adapter(backend)
+    rows = pm.elements(production, variant)
+    native, overlays, refused = [], [], []
+    for row in rows:
+        if row["section"] == "sections":
+            continue
+        decision = mod.plan(row)
+        if isinstance(decision, Unsupported):
+            refused.append({"key": row["key"], "reason": decision.reason, "alternatives": list(decision.alternatives)})
+        elif row["element"].get("editability") in NATIVE:
+            native.append(row["key"])
+        else:
+            overlays.append(row["key"])
+    fonts = sorted({r["element"]["font"] for r in rows if isinstance(r["element"].get("font"), str)})
+    missing = [f for f in fonts if not font_installed(f)]
+    warnings = [f"font {f!r} is not installed: the renderer substitutes another face" for f in missing]
+    return {"backend": backend, "variant": variant, "elements": len(native) + len(overlays) + len(refused),
+            "native": len(native), "overlays": overlays, "refused": refused, "warnings": warnings, "ok": not refused}
+
+
+FONT_DIRS = (Path("/System/Library/Fonts"), Path("/Library/Fonts"), Path.home() / "Library/Fonts",
+             Path("/usr/share/fonts"), Path.home() / ".local/share/fonts")
+
+
+def font_installed(family):
+    """A font file whose name carries the family (file names only; runs no program). Unknown is reported missing."""
+    key = family.lower().replace(" ", "")
+    for folder in FONT_DIRS:
+        if folder.is_dir():
+            for f in folder.rglob("*"):
+                stem = f.stem.lower().replace(" ", "")
+                if f.suffix.lower() in (".ttf", ".otf", ".ttc", ".dfont") and stem.startswith(key):
+                    rest = stem[len(key):].lstrip("-_")
+                    if not rest or not rest[0].isalpha() or rest.startswith(STYLE_WORDS):
+                        return True
+    return False
+
+
+STYLE_WORDS = ("regular", "bold", "italic", "light", "medium", "semibold", "black", "thin", "heavy", "variable",
+               "display", "condensed", "text", "mt", "pro", "std")
+
+
+def expected_output(production, variant="default"):
+    scope = production if variant == "default" else production["variants"][variant]
+    rate = pm.scope_rate(scope, production)
+    end = 0
+    for row in pm.elements(production, variant):
+        f = row["frames"]
+        if f.get("start_frame") is not None and f.get("duration_frames") is not None:
+            end = max(end, f["start_frame"] + f["duration_frames"])
+    return {"width": scope["width"], "height": scope["height"], "frames": end, "rate": rate}
+
+
+def probe(path):
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                          "stream=width,height:format=duration", "-of", "json", str(path)],
+                         capture_output=True, text=True, timeout=60)
+    if out.returncode:
+        return None
+    doc = json.loads(out.stdout)
+    stream = (doc.get("streams") or [{}])[0]
+    return {"width": stream.get("width"), "height": stream.get("height"),
+            "duration": float(doc.get("format", {}).get("duration") or 0)}
+
+
+def check_render(path, expected):
+    """Picture size and duration of the delivered file against the production (two frames of tolerance)."""
+    got = probe(path) if Path(path).is_file() else None
+    if not got:
+        return {"ok": False, "reason": "no readable output"}
+    want = float(expected["frames"] / expected["rate"])
+    tol = float(2 / expected["rate"])
+    problems = []
+    if (got["width"], got["height"]) != (expected["width"], expected["height"]):
+        problems.append(f"size {got['width']}x{got['height']}, expected {expected['width']}x{expected['height']}")
+    if abs(got["duration"] - want) > tol:
+        problems.append(f"duration {got['duration']:.3f}s, expected {want:.3f}s")
+    return {"ok": not problems, "measured": got, "expected_duration": round(want, 3), "problems": problems}
+
+
+def find_melt(explicit=None):
+    candidates = [explicit, os.environ.get("SPLICE87_MELT")]
+    for apps in (Path.home() / "Applications", Path("/Applications")):
+        candidates += [str(a / "Contents/MacOS/melt") for a in sorted(apps.glob("Kdenlive*.app"))]
+    candidates.append(shutil.which("melt"))
+    return next((c for c in candidates if c and Path(c).is_file()), None)
+
+
+def melt_versions(melt):
+    """(kdenlive, mlt) versions: the app bundle's Info.plist and `melt --version`."""
+    kdenlive = None
+    plist = Path(melt).parent.parent / "Info.plist"
+    if plist.is_file():
+        kdenlive = plistlib.loads(plist.read_bytes()).get("CFBundleShortVersionString")
+    out = subprocess.run([melt, "--version"], capture_output=True, text=True, timeout=30)
+    words = (out.stdout + out.stderr).split()
+    mlt = next((w for w in words if w[:1].isdigit() and w.count(".") == 2), None)
+    return kdenlive, mlt
+
+
+def measured(cmd, backend, label, folder, outputs=(), gate=None, version=None):
+    receipt = build_receipt.run(cmd, backend, label=label, watch=[str(folder)], outputs=[str(o) for o in outputs],
+                                gate=gate, version=version)
+    path = folder / f"{label}.receipt.json"
+    build_receipt.write_atomic(path, receipt)
+    return receipt, path
+
+
+# ------------------------------------------------------------------ steps run as their own measured processes
+
+def step_stage(a):
+    production = json.loads(Path(a.production).read_text())
+    mod = adapter(a.backend)
+    kwargs = dict(sources=a.sources, project=a.project, artifacts=a.folder, variant=a.variant)
+    if a.backend == "fablecut":
+        kwargs["app"] = a.fablecut_app
+    else:
+        kwargs["kdenlive_version"], kwargs["mlt_version"] = a.kdenlive_version, a.mlt_version
+    result = mod.build(production, **kwargs)
+    if isinstance(result, Unsupported):
+        result = {"ok": False, "unsupported": result.reason, "alternatives": list(result.alternatives)}
+    Path(a.out).write_text(json.dumps(result, indent=2, default=str) + "\n")
+    return 0 if result.get("ok") else 1
+
+
+def step_fablecut_render(a):
+    sys.path.insert(0, str(SCRIPTS.parent / "tools" / "independence"))
+    import fablecut_driver as driver
+    data = Path(a.data)
+    before = set((data / "exports").glob("**/*")) if (data / "exports").is_dir() else set()
+    with driver.local_server(a.fablecut_app, data, Path(a.out).with_suffix(".server.log")) as base:
+        status, opened = driver.rest("POST", base + "/api/projects", {"action": "open", "id": a.project_id}, timeout=30)
+        if status != 200 or not isinstance(opened, dict) or opened.get("id") != a.project_id:
+            print(f"could not open FableCut project {a.project_id} ({status})", file=sys.stderr)
+            return 1
+        driver.export_job(base, {"where": "headless", "name": Path(a.out).stem})
+    made = [p for p in set((data / "exports").glob("**/*")) - before
+            if p.is_file() and not p.name.startswith("._") and p.suffix.lower() in (".mp4", ".mov", ".m4v")]
+    if len(made) != 1:
+        print(f"expected one new export, found {len(made)}", file=sys.stderr)
+        return 1
+    os.replace(made[0], a.out)
+    return 0
+
+
+# ------------------------------------------------------------------ commands
+
+def cmd_check(a):
+    production = json.loads(Path(a.production).read_text())
+    backend, why = resolve_backend(a.backend, a.project)
+    if not backend:
+        print(why, file=sys.stderr)
+        return 3
+    try:
+        report = negotiate(production, backend, a.variant)
+    except pm.ProductionError as e:
+        print(f"the production is not valid: {e}", file=sys.stderr)
+        return 3
+    print(json.dumps(report, indent=2) if a.json else
+          f"{backend}: {report['native']} native, {len(report['overlays'])} rendered overlays, "
+          f"{len(report['refused'])} refused" + "".join(f"\n  warning: {w}" for w in report["warnings"]) + "".join(f"\n  refused {r['key']}: {r['reason']}" for r in report["refused"]))
+    return 0 if report["ok"] else 3
+
+
+def cmd_build(a):
+    production = json.loads(Path(a.production).read_text())
+    backend, why = resolve_backend(a.backend, a.project)
+    if not backend:
+        print(why, file=sys.stderr)
+        return 3
+    try:
+        report = negotiate(production, backend, a.variant)
+    except pm.ProductionError as e:
+        print(f"the production is not valid: {e}", file=sys.stderr)
+        return 3
+    if not report["ok"]:
+        print(json.dumps(report["refused"], indent=2), file=sys.stderr)
+        return 3
+    name = a.name or f"{production.get('name') or 'production'}-{a.variant}".replace("/", "-")
+    folder = Path(a.artifacts).resolve() / f"{name}-{time.strftime('%Y%m%dT%H%M%S')}"
+    folder.mkdir(parents=True)
+    stage_out = folder / "stage.json"
+    cmd = [sys.executable, str(Path(__file__).resolve()), "_stage", "--backend", backend, "--production",
+           str(Path(a.production).resolve()), "--sources", str(Path(a.sources).resolve()), "--project",
+           str(Path(a.project).resolve()), "--folder", str(folder), "--variant", a.variant, "--out", str(stage_out)]
+    version = None
+    melt = None
+    if backend == "fablecut":
+        app = a.fablecut_app or os.environ.get("SPLICE87_FABLECUT_DIR")
+        if not app or not (Path(app) / "server.js").is_file():
+            print("FableCut checkout not found: pass --fablecut-app or set SPLICE87_FABLECUT_DIR", file=sys.stderr)
+            return 3
+        cmd += ["--fablecut-app", str(Path(app).resolve())]
+    else:
+        melt = find_melt(a.melt)
+        if not melt:
+            print("melt not found: install Kdenlive (it bundles melt), or pass --melt / set SPLICE87_MELT",
+                  file=sys.stderr)
+            return 3
+        kv, mv = melt_versions(melt)
+        version = f"kdenlive {kv} / mlt {mv}"
+        cmd += ["--kdenlive-version", kv or "unknown", "--mlt-version", mv or "unknown"]
+    for w in report["warnings"]:
+        print(f"warning: {w}", file=sys.stderr)
+    stage_receipt, stage_receipt_path = measured(cmd, backend, "stage", folder, version=version)
+    stage = json.loads(stage_out.read_text()) if stage_out.is_file() else {"ok": False, "reason": "stage wrote nothing"}
+    record = {"schema": "splice87.independent-build/1", "backend": backend, "variant": a.variant, "name": name,
+              "negotiation": report, "stage": stage, "receipts": [str(stage_receipt_path)],
+              "status": "synthetic-tested" if stage.get("ok") else "failed", "render": None}
+    if stage.get("ok") and a.render:
+        output = folder / f"{name}.mp4"
+        if backend == "fablecut":
+            rcmd = [sys.executable, str(Path(__file__).resolve()), "_fablecut-render", "--fablecut-app",
+                    str(Path(app).resolve()), "--data", stage["editor_data"], "--project-id", stage["project_id"],
+                    "--out", str(output)]
+        else:
+            rcmd = [melt, "-quiet", stage["artifacts"][0], "-consumer", f"avformat:{output}", "vcodec=libx264",
+                    "crf=18", "preset=medium", "pix_fmt=yuv420p", "acodec=aac", "ab=192k"]
+        render_receipt, render_receipt_path = measured(rcmd, backend, "render", folder, outputs=[output],
+                                                       gate=RENDER_GATE, version=version)
+        record["receipts"].append(str(render_receipt_path))
+        check = check_render(output, expected_output(production, a.variant)) if render_receipt.get("exit_code") == 0 \
+            else {"ok": False, "reason": render_receipt.get("error") or f"exit {render_receipt.get('exit_code')}"}
+        record["render"] = {"output": str(output), **check}
+        record["status"] = "render-validated" if check["ok"] else "failed"
+    record["ok"] = record["status"] != "failed"
+    (folder / f"{name}.result.json").write_text(json.dumps(record, indent=2, default=str) + "\n")
+    pointer = Path(a.project) / ".film-editor" / "independent" / f"{name}.json"
+    pointer.parent.mkdir(parents=True, exist_ok=True)
+    pointer.write_text(json.dumps({"result": str(folder / f"{name}.result.json"), "status": record["status"],
+                                   "backend": backend, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, indent=2) + "\n")
+    summary = f"{backend} {name}: {record['status']}; project {', '.join(stage.get('artifacts') or [])}"
+    if record["render"]:
+        summary += f"; render {record['render']['output']} " + ("ok" if record["render"]["ok"] else str(record["render"]))
+    if not stage.get("ok"):
+        summary += f"; {stage.get('unsupported') or stage.get('reason') or stage.get('readback')}"
+    print(summary)
+    return 0 if record["ok"] else 1
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("check", "build"):
+        p = sub.add_parser(name)
+        p.add_argument("--production", required=True)
+        p.add_argument("--sources", required=True)
+        p.add_argument("--backend", choices=BACKENDS)
+        p.add_argument("--variant", default="default")
+        p.add_argument("--project", required=(name == "build"))
+        p.set_defaults(f=cmd_check if name == "check" else cmd_build)
+    sub.choices["check"].add_argument("--json", action="store_true")
+    b = sub.choices["build"]
+    b.add_argument("--artifacts", required=True)
+    b.add_argument("--name")
+    b.add_argument("--render", action="store_true")
+    b.add_argument("--fablecut-app")
+    b.add_argument("--melt")
+    s = sub.add_parser("_stage")
+    for k in ("backend", "production", "sources", "project", "folder", "variant", "out", "fablecut-app",
+              "kdenlive-version", "mlt-version"):
+        s.add_argument("--" + k)
+    s.set_defaults(f=step_stage)
+    r = sub.add_parser("_fablecut-render")
+    for k in ("fablecut-app", "data", "project-id", "out"):
+        r.add_argument("--" + k, required=True)
+    r.set_defaults(f=step_fablecut_render)
+    a = ap.parse_args(argv)
+    return a.f(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
