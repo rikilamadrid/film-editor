@@ -201,6 +201,39 @@ class Kit(unittest.TestCase):
         self.assertGreater(len(seen), 1)
 
 
+class ReviewRegressions(unittest.TestCase):
+    def test_present_text_never_cuts_by_default(self):
+        for tone in life.TONES:
+            self.assertNotEqual(life.choose("none", tone, role="title")["exit"], "cut", tone)
+
+    def test_date_ticker_leaves_together_and_hidden_items_untouched(self):
+        k = mk.build("date_ticker", mk.make_style("clean-editorial", seed=0),
+                     {"items": [{"t": i * 8, "text": f"Item {i}", "day": i + 1} for i in range(10)], "label": "Day", "bg": "ground"},
+                     (1920, 1080), 30, tempfile.mkdtemp())
+        s = k.spec()
+        gone = [life._gone_frame(L) for L in s["layers"] if L["type"] == "text"
+                and not life._hidden_at(L, s["frames"] - 20) and life._gone_frame(L) is not None]
+        self.assertTrue(gone)
+        self.assertLessEqual(max(gone) - min(gone), 16)         # spread capped at 0.5 s
+        self.assertEqual(life.audit(s), [])
+
+    def test_widen_hold_is_not_a_short_hold(self):
+        st = mk.make_style("clean-editorial", seed=0)
+        for comp, content in (("counter", {"to": 1200, "unit": "km", "label": "by train", "bg": "ground"}),
+                              ("title", {"text": "Across the Pyrenees", "sub": "Day three", "bg": "ground"})):
+            k = mk.build(comp, st, dict(content, tone="tense"), (1920, 1080), 30, tempfile.mkdtemp())
+            s = k.spec()
+            self.assertEqual([x for x in life.audit(s) if x["kind"] == "short-hold"], [], comp)
+
+    def test_rules_get_their_own_record(self):
+        k = mk.build("chapter", mk.make_style("clean-editorial", seed=0),
+                     {"title": "The Crossing", "sub": "1998", "number": 2}, (1920, 1080), 30, tempfile.mkdtemp())
+        k.spec()
+        rules = [x for g in k.meta["lifecycle"] for x in g["layers"] if x["exit"] in ("undraw", "retract", "cut", "fade")
+                 and x["hold"] == "still" and x.get("enter") == "draw"]
+        self.assertTrue(rules)
+
+
 @unittest.skipUnless(CAN_RENDER, "rendering needs macOS with swiftc")
 class Render(unittest.TestCase):
     @classmethod

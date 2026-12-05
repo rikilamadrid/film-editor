@@ -172,6 +172,20 @@ class Render(unittest.TestCase):
         self.assertEqual(frag["audio"][0]["role"], "secondary sfx")
         self.assertAlmostEqual(frag["audio"][0]["t0"], 10.0)
 
+    def test_unprotected_dialogue_cue_is_not_rendered(self):
+        plan = {"cues": [cue("over", 2.0), cue("clear", 8.0)]}
+        rep, frag = sp.render(plan, 10.0, self.dir / "s.wav", dialogue=[{"t0": 1.5, "t1": 6.0}],
+                              fragment=self.dir / "f.json")
+        self.assertIn("over", [d["id"] for d in rep["dropped"]])
+        self.assertEqual(frag["audio"][0]["cues"], ["clear"])
+
+    def test_cli_fps_wins_and_more_human_names_refused(self):
+        res = sp.check({"fps": 25, "cues": [cue("a", 1.0)]}, rules={"fps": 30}, duration=5)
+        self.assertEqual(res["fps"], 30)
+        for name in ("people_talking.wav", "kids_giggle.wav", "audience_shout.wav"):
+            r = sp.check({"cues": [cue("x", 1.0, kind="library", source={"file": name, "license": "CC0"})]}, duration=5)
+            self.assertTrue(r["problems"] or r["dropped"], name)
+
     def test_lead_and_trim_apply(self):
         plan = {"cues": [cue("air", 2.0, purpose="transition", category="air-soft", relation="lead", offset_ms=200,
                              duration=0.3)]}

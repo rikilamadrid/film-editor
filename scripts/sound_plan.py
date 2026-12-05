@@ -65,7 +65,8 @@ PURPOSES = ("impact", "anticipation", "transition", "texture", "comedic", "revea
             "music-sync")
 KINDS = ("location", "library", "synth", "silence")
 REFUSED_KINDS = ("voice", "reaction", "laugh", "crowd", "applause", "vocal")
-HUMAN = re.compile(r"voice|vocal|laugh|crowd|cheer|applause|gasp|scream|reaction|speech|walla", re.I)
+HUMAN = re.compile(r"voice|vocal|laugh|giggl|crowd|cheer|applause|audience|gasp|scream|shout|yell|cry|sob|reaction|speech|"
+                   r"talk|chatter|whisper|walla|singing", re.I)   # name-based: a guard, not proof of what a file contains
 SHAPES = ("linear", "equal-power", "exp")
 SPACING_S = {"impact": 2.0, "comedic": 3.0, "reveal": 3.0, "transition": 1.0, "anticipation": 1.5, "texture": 2.0,
              "foley": 0.25, "music-sync": 0.5, "ambience-bed": 0.0, "silence": 0.0}
@@ -160,7 +161,7 @@ def check(plan, events=None, dialogue=None, duration=None, rules=None):
     plan = load_plan(plan)
     R = dict(RULES, **(plan.get("rules") or {}), **(rules or {}))
     R["spacing_s"] = dict(SPACING_S, **(R.get("spacing_s") or {}))
-    fps = float(plan.get("fps") or R["fps"])
+    fps = float((rules or {}).get("fps") or plan.get("fps") or R["fps"])   # the command line wins over the plan
     frame = 1.0 / fps
     evs = load_events(plan.get("events"), events, fps=fps)
     dia = load_dialogue(dialogue)
@@ -360,6 +361,11 @@ class ShapedLibrary(sc.Library):
 def render(plan, duration, out, events=None, dialogue=None, report=None, fragment=None, seq_in=None, rules=None, seed=0):
     res = check(plan, events, dialogue, duration, rules)
     fps = res["fps"]
+    unsafe = {p["id"] for p in res["problems"] if p.get("rule") == "dialogue"}
+    if unsafe:                      # never write a designed cue over unprotected dialogue into an importable output
+        res["dropped"] = res["dropped"] + [{"id": c["id"], "reason": "over dialogue without protect and duck; not rendered"}
+                                           for c in res["placed"] if c["id"] in unsafe]
+        res["placed"] = [c for c in res["placed"] if c["id"] not in unsafe]
     n = int(round(float(duration) * SR))
     synth = [c for c in res["placed"] if c["source"]["kind"] == "synth"]
     hand, shapes = [], {}

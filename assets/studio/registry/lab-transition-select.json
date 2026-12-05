@@ -9,7 +9,7 @@
     "ffmpeg (features only)"
   ],
   "command": "python3 scripts/transition_select.py plan JOINS.json",
-  "evidence": "K: tests/test_transition_select.py on synthetic joins and synthetic camera pans. Not yet used in a production; shape, gaze, occluder and action evidence is supplied, not detected.",
+  "evidence": "K: tests/test_creative_selection.py on synthetic joins and synthetic camera pans. Not yet used in a production; shape, gaze, occluder and action evidence is supplied, not detected.",
   "preview": {
     "kind": "none"
   },

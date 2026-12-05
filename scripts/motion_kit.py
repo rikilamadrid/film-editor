@@ -709,16 +709,20 @@ class K:
                 e["life"] = life.choose(e["enter"], self.tone, role, self.index + gi, e["words"], e["hold_s"], prefer)
                 if lead is None:
                     lead = e["life"]
-                    self.warnings += [f"lifecycle: {w}" for w in lead["warnings"]]
                 e["enter_end_f"] = life._arrived_frame(e["layer"])
             if lead is None:                    # rules only: undraw them like a mirror exit
                 lead = life.choose("sweep", self.tone, "rule", self.index + gi, prefer="mirror")
+            rule_exit = {"pass-through": "retract", "mirror": "undraw", "hard": "cut"}.get(lead["relation"], "fade")
             for e in es:
                 if e["kind"] == "rule":
-                    e["life"] = dict(lead, relation=lead["relation"] if lead["relation"] != "soft" else "soft")
+                    e["life"] = {"enter": "draw", "hold": "still", "exit": rule_exit, "relation": lead["relation"],
+                                 "exit_s": lead["exit_s"], "ease": lead["ease"], "order": lead["order"]}
             life.choreograph(es, self.f(et), self.fps)
+            probe = {"fps": self.fps, "frames": 0, "layers": [e["layer"] for e in es if e["kind"] == "text"]}
+            self.warnings += [f"lifecycle: {x['layer']} {x['detail']}" for x in life.audit(probe)
+                              if x["kind"] == "short-hold"]   # measured from the real exit start, after choreography
             self.meta["lifecycle"].append({"exit_t": et, "tone": self.tone, "relation": lead["relation"],
-                                           "layers": [{"id": e["layer"].get("id"), "enter": e.get("enter"),
+                                           "layers": [{"id": e["layer"].get("id"), "enter": e["life"].get("enter", e.get("enter")),
                                                        "hold": e["life"].get("hold"), "exit": e["life"]["exit"],
                                                        "order": e["life"].get("order")} for e in es]})
         self._exits = []
@@ -803,8 +807,11 @@ class K:
             rc = (x0, y - h / 2, x0 + w, y + h / 2)
             g["rect"] = rc if g["rect"] is None else (min(g["rect"][0], rc[0]), min(g["rect"][1], rc[1]), max(g["rect"][2], rc[2]), max(g["rect"][3], rc[3]))
             g["t"] = min(g["t"], r["t"])
-            if r["exit"] is not None:
-                g["exit"] = max(g["exit"] or 0, r["exit"])
+            gone = life._gone_frame(L)                 # the choreographed exit, not the nominal exit time
+            ex = gone / self.fps if gone is not None and r["exit"] is not None else r["exit"]
+            if ex is not None:
+                g["exit"] = ex if g.get("_set") is None else max(g["exit"], ex)
+                g["_set"] = True
         if self.scrim_mode == "ground":
             col, op = mix(self.pal["ground"], "#ffffff", 0.2), SCRIM_GROUND_OPACITY
         else:

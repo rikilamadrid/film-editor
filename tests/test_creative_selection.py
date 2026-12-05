@@ -84,6 +84,21 @@ class Transitions(unittest.TestCase):
         with self.assertRaises(ts.JoinError):
             ts.choose({"out": {}})
 
+    def test_split_edits_need_sound_on_the_carrying_side(self):
+        j = {"intent": "place-change", "tone": "neutral", "out": {"kind": "video", "audio": "ambience"},
+             "in": {"kind": "photo", "audio": "silence"}}
+        self.assertNotEqual(ts.choose(j)["choice"], "j-cut")
+        j = {"intent": "emotion", "tone": "calm", "out": {"kind": "photo", "audio": "silence"},
+             "in": {"kind": "video", "audio": "dialogue"}}
+        self.assertNotEqual(ts.choose(j)["choice"], "l-cut")
+
+    def test_wrong_types_are_refused_not_crashed(self):
+        for bad in ({"subject": [0.5, 0.5]}, {"motion": {"speed": "fast"}}, {"luma": "dark"}):
+            with self.assertRaises(ts.JoinError):
+                ts.choose({"out": dict({"kind": "video"}, **bad), "in": {"kind": "video"}})
+        with self.assertRaises(ts.JoinError):
+            ts.choose({"t": "ten", "out": {}, "in": {}})
+
     def test_vocabulary_cards_exist(self):
         cards = cr._cards()
         for name, spec in ts.T.items():

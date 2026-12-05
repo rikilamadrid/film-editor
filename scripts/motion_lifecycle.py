@@ -66,9 +66,9 @@ HOLDS = {
 }
 
 MIRROR = {"rise": "drop", "fade": "fade", "words": "scatter", "tracking": "tracking-out", "type": "unwrite",
-          "sweep": "sweep-out", "none": "cut"}
+          "sweep": "sweep-out", "none": "fade"}
 PASS = {"rise": "lift", "fade": "lift", "words": "lift", "tracking": "tracking-out", "type": "unwrite",
-        "sweep": "sweep-out", "none": "cut"}
+        "sweep": "sweep-out", "none": "fade"}       # text that was simply there leaves quietly; a hard out is only asked for
 
 # tone -> exit seconds, preferred relations in order, hold for long holds, stagger frames per word, exit ease
 TONES = {
@@ -285,23 +285,35 @@ def apply_rule_exit(layer, relation, f_end, exit_f, ease):
         _append(a, "opacity", [{"f": f0, "v": 1}, {"f": f_end, "v": 0, "ease": ease}])
 
 
-def choreograph(entries, f_end, fps=30, gap_s=0.12):
+def _hidden_at(layer, f):
+    a = layer.get("animate") or {}
+    return _value_at(a.get("opacity"), f, 1) <= 0 or _value_at(a.get("fade"), f, 1) <= 0
+
+
+def choreograph(entries, f_end, fps=30, gap_s=0.12, max_spread_s=0.5):
     """entries: [{layer, kind: text|rule, t (entrance seconds), life}] of one graphic, all due to be gone at f_end.
-    Mirror exits leave last-in first-out, pass-through first-in first-out; the final layer finishes on f_end."""
+    Mirror exits leave last-in first-out, pass-through first-in first-out; layers that entered together leave together;
+    the final slot finishes on f_end and the whole spread is at most max_spread_s. Layers already hidden before the
+    exit (a ticker's earlier items) are left alone."""
+    entries = [e for e in entries if not _hidden_at(e["layer"], f_end - max(1, int(round(e["life"]["exit_s"] * fps))))]
     if not entries:
         return
     rel = entries[0]["life"]["relation"]
-    order = sorted(range(len(entries)), key=lambda i: (entries[i]["t"], i), reverse=(rel != "pass-through"))
+    slots = sorted({round(e["t"], 3) for e in entries}, reverse=(rel != "pass-through"))
+    n = len(slots)
     gap = int(round(gap_s * fps))
-    n = len(order)
-    for rank, i in enumerate(order):
-        e = entries[i]
+    if n > 1:
+        gap = min(gap, int(max_spread_s * fps) // (n - 1))
+    rank_of = {s: r for r, s in enumerate(slots)}
+    for e in entries:
+        rank = rank_of[round(e["t"], 3)]
         end_i = f_end - gap * (n - 1 - rank) if rel != "hard" else f_end
         L, life = e["layer"], e["life"]
         if e["kind"] == "rule":
             apply_rule_exit(L, life["relation"], end_i, int(round(life["exit_s"] * fps)), life.get("ease") or "outCubic")
             continue
         f_in = e.get("enter_end_f", 0)
+        L["arrivedAt"] = f_in                   # the audit's arrival, unaffected by hold keys (renderer ignores it)
         f0 = end_i - max(1, int(round(life["exit_s"] * fps)))
         apply_hold(L, life["hold"], f_in, f0)
         f0 = apply_exit(L, life, end_i, fps)
@@ -320,6 +332,8 @@ def _gone_frame(layer):
 
 
 def _arrived_frame(layer):
+    if isinstance(layer.get("arrivedAt"), (int, float)):
+        return layer["arrivedAt"]
     a = layer.get("animate") or {}
     ends = []
     for p in ("y", "opacity", "tracking", "chars", "reveal"):
@@ -343,8 +357,8 @@ def audit(spec):
     frames = int(spec.get("frames", 0))
     out = []
     for i, L in enumerate(spec.get("layers", [])):
-        if L.get("type") != "text":
-            continue
+        if L.get("type") != "text" or float(L.get("opacity", 1) or 0) < 0.2:
+            continue                            # ghost and texture type is decoration, not something to read
         lid = L.get("id") or f"layer {i}"
         words = sum(len(s.split()) for s in (L.get("lines") or [L.get("text", "")]))
         arrived, gone = _arrived_frame(L), _gone_frame(L)

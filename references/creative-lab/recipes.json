@@ -59,7 +59,7 @@
    "references": [
     "references/motion-kit.md#lifecycle-entrance-hold-exit-scriptsmotion_lifecyclepy"
    ],
-   "validation": "K: tests/test_motion_lifecycle.py and rendered frames; no production yet; no native AE equivalent.",
+   "validation": "K: tests/test_motion_lifecycle.py (render checks run on macOS only) and frames rendered on macOS; no production yet; no native AE equivalent.",
    "status": "working"
   },
   {
@@ -949,7 +949,7 @@
    "limits": "Shape, gaze, occluder and action evidence is supplied by the editor or a vision pass; only motion, luma and hue are measured.",
    "licensing": "original implementation; no third-party assets",
    "references": [],
-   "validation": "K: tests/test_transition_select.py (synthetic joins, synthetic pans); not yet used in a production.",
+   "validation": "K: tests/test_creative_selection.py (synthetic joins, synthetic pans); not yet used in a production.",
    "status": "working"
   },
   {

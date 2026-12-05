@@ -120,12 +120,20 @@ def _n_eyeline(j):
     return []
 
 
-def _n_jl(j):
-    o, i = j["out"], j["in"]
-    if o.get("kind") == "graphic" or i.get("kind") == "graphic":
-        return ["audio on both shots (graphics have none of their own)"]
-    if not (o.get("audio") in ("dialogue", "ambience", "effect") or i.get("audio") in ("dialogue", "ambience", "effect")):
-        return ["source sound worth leading or trailing (dialogue, ambience or an effect)"]
+SOUNDING = ("dialogue", "ambience", "effect")
+
+
+def _n_j(j):
+    i = j["in"]
+    if i.get("kind") != "video" or i.get("audio") not in SOUNDING:
+        return ["incoming video with its own sound to lead (in.kind video, in.audio dialogue|ambience|effect)"]
+    return []
+
+
+def _n_l(j):
+    o = j["out"]
+    if o.get("kind") != "video" or o.get("audio") not in SOUNDING:
+        return ["outgoing video with its own sound to trail (out.kind video, out.audio dialogue|ambience|effect)"]
     return []
 
 
@@ -274,10 +282,10 @@ def _n_directional_wipe(j):
 T = {
     "cut": dict(job="a straight cut: invisible, honest, always available", card="ED6", needs=_needs_none,
                 native="Premiere: plain edit (native_build)", independent="concat / edit_build"),
-    "j-cut": dict(job="the next shot's sound arrives first and pulls us forward", card="ED1", needs=_n_jl,
+    "j-cut": dict(job="the next shot's sound arrives first and pulls us forward", card="ED1", needs=_n_j,
                   native="Premiere: split edit, audio in point earlier (native_build audio t0 < video t0)",
                   independent="edit_build audio offset"),
-    "l-cut": dict(job="the outgoing sound stays and lets a moment land", card="ED2", needs=_n_jl,
+    "l-cut": dict(job="the outgoing sound stays and lets a moment land", card="ED2", needs=_n_l,
                   native="Premiere: split edit, audio out point later", independent="edit_build audio offset"),
     "match-action": dict(job="an action continues across the cut", card="ED4", needs=_n_match_action,
                          native="Premiere: cut on the action frame (frame-addressed edit)", independent="edit_build"),
@@ -356,6 +364,22 @@ def _validate(j):
     for key, allowed in (("intent", INTENTS), ("tone", TONES), ("pace", PACES)):
         if j.get(key) is not None and j[key] not in allowed:
             raise JoinError(f"{key} {j[key]!r} is not one of {', '.join(allowed)}")
+    num = (int, float)
+    if j.get("t") is not None and (not isinstance(j["t"], num) or isinstance(j["t"], bool)):
+        raise JoinError("t must be a number of seconds")
+    for side in ("out", "in"):
+        s = j[side]
+        for k in ("luma", "hue"):
+            if s.get(k) is not None and not isinstance(s[k], num):
+                raise JoinError(f"{side}.{k} must be a number")
+        if s.get("subject") is not None:
+            sub = s["subject"]
+            if not isinstance(sub, dict) or any(not isinstance(sub.get(k, 0.5), num) for k in ("x", "y")):
+                raise JoinError(f"{side}.subject must be {{\"x\": 0..1, \"y\": 0..1}}")
+        if s.get("motion") is not None:
+            m = s["motion"]
+            if not isinstance(m, dict) or (m.get("speed") is not None and not isinstance(m["speed"], num)):
+                raise JoinError(f"{side}.motion must be an object with a numeric speed (% of the frame per second)")
 
 
 def _adj(table, name):

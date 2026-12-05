@@ -139,7 +139,8 @@ def check(recipes):
             problems.append(f"{rid}: status {r['status']!r} not in {', '.join(STATUSES)}")
         if not r["purpose"].strip() or not r["validation"].strip():
             problems.append(f"{rid}: purpose and validation must say something")
-        if r["status"] == "verified" and not re.search(r"\b(D|P|S|V|Y|production|native)\b", r["validation"]):
+        if r["status"] == "verified" and not re.match(r"\s*(?:[DPSVY](?:\s*[,/+]\s*[DPSVY])*\s*:|"
+                                                     r"(?:production|native)[ -](?:used|verified|evidence))", r["validation"], re.I):
             problems.append(f"{rid}: verified needs native or production evidence in validation")
         for n in r["needs"]:
             try:

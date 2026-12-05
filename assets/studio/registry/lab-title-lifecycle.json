@@ -10,7 +10,7 @@
     "ffmpeg"
   ],
   "command": "python3 scripts/motion_lifecycle.py choose --enter rise --tone calm --words 4 --hold-s 3",
-  "evidence": "K: tests/test_motion_lifecycle.py (vocabulary, choice, choreography, audit, variety, kit integration, rendered staggered exit clears to transparent). No production or native After Effects use yet.",
+  "evidence": "K: tests/test_motion_lifecycle.py (vocabulary, choice, choreography, audit, variety, kit integration, rendered staggered exit clears to transparent, on macOS only; CI on Linux runs the non-render tests). No production or native After Effects use yet.",
   "preview": {
     "kind": "none"
   },
