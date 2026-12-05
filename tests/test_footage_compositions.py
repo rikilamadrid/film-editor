@@ -191,6 +191,18 @@ class FootageSpec(unittest.TestCase):
         self.assertAlmostEqual(a["sourceOut"] - a["sourceIn"], a["t1"] - a["t0"], places=3)
         self.assertTrue(rows[1]["audio"].startswith("muted"))
 
+    def test_same_clip_and_in_point_in_two_slots_play_from_their_own_entrances(self):
+        k, s = build("photo_stack", dict(polaroids(), images=[{"video": clip(), "in": 2.0}, {"video": clip(), "in": 2.0}]))
+        a, b = photos(s)
+        self.assertNotEqual(a["frameStart"], b["frameStart"])
+        self.assertEqual([a["frameStart"], b["frameStart"]], [entrance_frame(a), entrance_frame(b)])
+        self.assertNotEqual(a["frames"], b["frames"], "each slot has its own frames")
+        for L in (a, b):                                 # each slot's first frame is the clip's frame at `in`
+            raw = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(k.out / (L["frames"] % 1)), "-vf", "scale=8:8",
+                                  "-f", "rawvideo", "-pix_fmt", "rgba", "-"], capture_output=True).stdout
+            self.assertEqual(decode(list(raw[4 * 27:4 * 27 + 4])), 2 * FPS)
+        self.assertEqual(len(mk.footage_manifest(k)[0]), 2)
+
     def test_refusals_and_short_clip_hold(self):
         with self.assertRaises(mk.KitError):
             build("photo_stack", dict(editorial(), images=[{"video": clip(), "in": 30.0}, {"video": clip()}]))
@@ -246,6 +258,38 @@ class FootageRender(unittest.TestCase):
         self.assertEqual(px.at(W * 0.97, H * 0.04)[3], 0, "transparent outside the slots")
         self.assertEqual(px.at((rx + rw) * W + 12, (ry + rh * 0.9) * H, r=1)[3], 0, "transparent between slots")
         self.assertGreater(px.at(*window_center(hero, s, hero["frameStart"] + 60, W, H))[3], 250)
+
+    def test_decoded_frames_are_gated_and_claimed_before_they_are_written(self):
+        cpath = TD["dir"] / "ed.json"
+        cpath.write_text(json.dumps(editorial()))
+        spath = TD["dir"] / "style-g.json"
+        spath.write_text(json.dumps(style()))
+        out = TD["dir"] / "gated_v01"
+        seen = {"gates": [], "claims": []}
+        real_gate, real_claim = mk.storage.gate, mk.resource_ledger.claim
+
+        def gate(target, job, need_gb=0.0, **kw):
+            seen["gates"].append(need_gb)
+            return real_gate(target, job, need_gb=need_gb, **kw)
+
+        def claim(agent, prod, nbytes, vol="/"):
+            seen["claims"].append((prod, nbytes, len(list((out / "assets").rglob("[0-9]*.jpg"))) if (out / "assets").exists() else 0))
+            return real_claim(agent, prod, nbytes, vol)
+        mk.storage.gate, mk.resource_ledger.claim = gate, claim
+        try:
+            mk.render_component("photo_stack", spath, cpath, out, size=(480, 270), fps=FPS, spec_only=True, do_preview=False, log=lambda *a: None)
+        finally:
+            mk.storage.gate, mk.resource_ledger.claim = real_gate, real_claim
+        man = json.loads((out / "manifest.json").read_text())
+        actual = sum(f.stat().st_size for f in (out / "assets").rglob("[0-9]*.jpg"))
+        fc = [c for c in seen["claims"] if c[0].endswith(":footage")]
+        self.assertEqual(len(fc), 1)
+        self.assertEqual(fc[0][2], 0, "no frame was decoded before the claim")
+        self.assertGreaterEqual(fc[0][1], actual, "the claim covers the decoded frames")
+        self.assertGreaterEqual(seen["gates"][0] * 1e9, actual, "the first gate covers the decoded frames")
+        self.assertGreater(man["footage_bytes"], 0)
+        self.assertGreaterEqual(man["footage_bytes"], actual)
+        self.assertTrue(all(r["frames_bytes"] for r in man["footage"]))
 
     def test_polaroid_movie_is_prores_alpha_and_frame_accurate(self):
         W, H = 640, 360
@@ -393,10 +437,36 @@ class KineticWords(unittest.TestCase):
         self.assertEqual([o["w"] for o in on], ["We", "never", "thought", "it"])
         self.assertEqual([o["frame"] for o in on], [3, 12, 24, 39])
         self.assertIn("approximate", k.meta["kinetic"]["timing"])
+        split = {"transcription": [{"offsets": {"from": 0, "to": 2000}, "text": " un café noir", "tokens": [
+            {"text": " un", "offsets": {"from": 100, "to": 300}}, {"text": " caf\udcc3", "offsets": {"from": 400, "to": 600}},
+            {"text": "\udca9", "offsets": {"from": 600, "to": 700}}, {"text": " noir", "offsets": {"from": 800, "to": 1100}}]}]}
+        raw = json.dumps(split).encode().replace(b"\\udcc3", b"\xc3").replace(b"\\udca9", b"\xa9")   # raw bytes, as whisper.cpp writes them
+        sp = TD["dir"] / "split.json"
+        sp.write_bytes(raw)
+        self.assertEqual([w["w"] for w in mk.words_from_transcript(sp)[0]], ["un", "café", "noir"])
+        cached = TD["dir"] / "split-cached.json"           # transcribe.py's cache keeps the bytes as ASCII escapes
+        cached.write_text(json.dumps(split))
+        self.assertEqual([w["w"] for w in mk.words_from_transcript(cached)[0]], ["un", "café", "noir"])
+        old = TD["dir"] / "split-old.json"                 # an older cache that already lost them: the segment text decides
+        old.write_text(json.dumps(split).replace("\\udcc3", "\\ufffd").replace("\\udca9", "\\ufffd"))
+        self.assertEqual([w["w"] for w in mk.words_from_transcript(old)[0]], ["un", "café", "noir"])
         seg = TD["dir"] / "seg.json"
         seg.write_text(json.dumps({"transcription": [{"offsets": {"from": 0, "to": 900}, "text": " hi"}]}))
         with self.assertRaises(mk.KitError):
             build("kinetic_words", {"transcript": str(seg)})
+
+    def test_audit_checks_each_word_of_a_phrase(self):
+        def word(lid, arrived, exit_f):
+            return {"id": lid, "type": "text", "lines": [lid], "readGroup": "p0", "arrivedAt": arrived,
+                    "animate": {"opacity": [{"f": arrived - 4, "v": 0}, {"f": arrived, "v": 1}],
+                                "fade": [{"f": exit_f, "v": 1}, {"f": exit_f + 10, "v": 0}]}}
+        ok = {"fps": 30, "frames": 200, "layers": [word("a", 4, 120), word("b", 20, 120)]}
+        self.assertEqual(life.audit(ok), [])
+        late = {"fps": 30, "frames": 200, "layers": [word("a", 4, 120), word("b", 119, 120)]}   # the phrase passes, the last word flashes
+        found = life.audit(late)
+        self.assertEqual([(x["layer"], x["kind"]) for x in found], [("b", "short-hold")])
+        k, s, words = kinetic()
+        self.assertEqual(life.audit(s), [], "the kit keeps every word at least 0.3 s")
 
     @unittest.skipUnless(CAN_RENDER, "rendering needs macOS with swiftc and ffmpeg")
     def test_rendered_onset_and_clear_end(self):

@@ -14,7 +14,7 @@
 // subject pixel (fine hair, fur and motion blur raise it). Boxes are fractions, origin top-left.
 // Mask source: VNGenerateForegroundInstanceMaskRequest (macOS 14+, every foreground instance); when it is
 // unavailable or fails, VNGeneratePersonSegmentationRequest (people only). --person forces the person route.
-// Exit 0 ok; 2 refused (no subject found), with {"refused": reason} on stdout; 1 usage or I/O error.
+// Exit 0 ok; 2 refused (no subject found), with {"refused": reason, "after_error"?: true} on stdout; 1 usage or I/O error.
 import Foundation
 import Vision
 import CoreGraphics
@@ -27,7 +27,8 @@ func emit(_ o: [String: Any]) {
     guard let d = try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys]) else { fail("cannot encode report") }
     FileHandle.standardOutput.write(d); print("")
 }
-func refuse(_ why: String) -> Never { emit(["refused": why]); exit(2) }
+var afterError = false     // a refusal reached after the instance mask failed may be transient: not cached
+func refuse(_ why: String) -> Never { emit(afterError ? ["refused": why, "after_error": true] : ["refused": why]); exit(2) }
 func r4(_ x: Double) -> Double { (x * 10000).rounded() / 10000 }
 
 let args = CommandLine.arguments
@@ -48,6 +49,14 @@ let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
 guard let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { fail("cannot decode image: \(args[1])") }
 let W = img.width, H = img.height, N = W * H
 
+// IEEE half float from its bits, by hand: Swift's Float16 is unavailable on Intel Macs
+func halfToFloat(_ h: UInt16) -> Float {
+    let sign: Float = (h & 0x8000) != 0 ? -1 : 1, e = Int((h >> 10) & 0x1F), f = Float(h & 0x3FF)
+    if e == 0 { return sign * f * powf(2, -24) }
+    if e == 31 { return f == 0 ? sign * .infinity : .nan }
+    return sign * (1 + f / 1024) * powf(2, Float(e - 15))
+}
+
 // ---- read a one-component pixel buffer into [Float] at W x H (bilinear when its size differs)
 func readMask(_ pb: CVPixelBuffer) -> [Float] {
     CVPixelBufferLockBaseAddress(pb, .readOnly); defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
@@ -61,8 +70,7 @@ func readMask(_ pb: CVPixelBuffer) -> [Float] {
             switch fmt {
             case kCVPixelFormatType_OneComponent32Float: m[y * mw + x] = p.assumingMemoryBound(to: Float.self)[x]
             case kCVPixelFormatType_OneComponent8: m[y * mw + x] = Float(p.assumingMemoryBound(to: UInt8.self)[x]) / 255
-            case kCVPixelFormatType_OneComponent16Half:
-                m[y * mw + x] = Float(Float16(bitPattern: p.assumingMemoryBound(to: UInt16.self)[x]))
+            case kCVPixelFormatType_OneComponent16Half: m[y * mw + x] = halfToFloat(p.assumingMemoryBound(to: UInt16.self)[x])
             default: fail("unexpected mask pixel format \(fmt)")
             }
         }
@@ -101,6 +109,7 @@ if !forcePerson {
     }
 }
 if mask == nil {
+    afterError = !forcePerson
     let req = VNGeneratePersonSegmentationRequest()
     req.qualityLevel = .accurate
     req.outputPixelFormat = kCVPixelFormatType_OneComponent8

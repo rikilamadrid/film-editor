@@ -314,8 +314,6 @@ class Specs(unittest.TestCase):
         self.assertEqual(mt.deckle_frame(d, 360, 640, "#f6ead0", 2), n2)
 
 
-# ====================================================================== rendering
-@needs_render
 class Readability(unittest.TestCase):
     def test_badges_sit_above_the_route_and_read(self):
         st = style("clean-editorial", "contemporary-infographic")
@@ -332,6 +330,8 @@ class Readability(unittest.TestCase):
         self.assertGreaterEqual(mk.contrast(nums[0]["color"], disc["fill"]), 4.5)
 
 
+# ====================================================================== rendering
+@needs_render
 class Renders(unittest.TestCase):
     def test_each_treatment_renders_a_frame_in_both_orientations(self):
         for name in mt.TREATMENTS:

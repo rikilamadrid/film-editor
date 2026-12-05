@@ -64,6 +64,9 @@ class Render(unittest.TestCase):
         ff("-f", "lavfi", "-i", f"testsrc2=s={W}x{H}:r={FPS}:d=3", "-pix_fmt", "yuv420p", str(td / "still.mp4"))
         ff("-f", "lavfi", "-i", f"smptehdbars=s={W}x{H}:r={FPS}:d=3", "-pix_fmt", "yuv420p", str(td / "bars.mp4"))
         ff("-f", "lavfi", "-i", "testsrc2=s=480x360:r=1", "-frames:v", "1", str(td / "photo.png"))
+        ff("-f", "lavfi", "-i", f"testsrc2=s={W}x{H}:r={FPS}:d=0.3", "-pix_fmt", "yuv420p", str(td / "short.mp4"))
+        ff("-f", "lavfi", "-i", f"color=black:s={W}x{H}:r={FPS}:d=4", "-vf", "format=yuv420p,geq=lum='16+N*2':cb=128:cr=128",
+           "-pix_fmt", "yuv420p", str(td / "ramp.mp4"))
         cls.joins = cls.make_joins()
         cls.done = {}
 
@@ -143,6 +146,36 @@ class Render(unittest.TestCase):
         with self.assertRaises(tr.Refused) as cm:
             tr.render(j, self.td / "refused-diss", FPS, f"{W}x{H}")
         self.assertTrue(any("motivation" in m for m in cm.exception.missing))
+
+    def test_join_times_outside_the_source_are_refused(self):
+        j = json.loads(json.dumps(self.joins["dissolve"]))
+        j["out"]["t_out"] = 9.0                                  # the outgoing clip is 3 s long
+        with self.assertRaises(tr.Refused) as cm:
+            tr.render(j, self.td / "refused-range", FPS, f"{W}x{H}")
+        self.assertTrue(any("t_out 9 s inside" in m for m in cm.exception.missing), cm.exception.missing)
+        r = self.cli(j, self.td / "refused-range-cli")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        j = json.loads(json.dumps(self.joins["dissolve"]))
+        j["in"]["t_in"] = 3.0                                    # t_in at the very end: nothing to enter
+        with self.assertRaises(tr.Refused):
+            tr.render(j, self.td / "refused-range2", FPS, f"{W}x{H}")
+
+    def test_mostly_padding_is_refused(self):
+        j = json.loads(json.dumps(self.joins["dissolve"]))       # calm: 30 frames, 15 each side of the cut
+        j["out"].update(src=str(self.td / "short.mp4"), t_out=0.3)
+        with self.assertRaises(tr.Refused) as cm:
+            tr.render(j, self.td / "refused-pad", FPS, f"{W}x{H}")
+        self.assertTrue(any("at least half" in m for m in cm.exception.missing), cm.exception.missing)
+
+    def test_photo_from_video_is_the_frame_at_its_time(self):
+        j = json.loads(json.dumps(self.joins["photo-video"]))
+        j["out"].update(src=str(self.td / "ramp.mp4"), t_out=3.0)
+        rec, out = tr.render(j, self.td / "photo-from-video", FPS, f"{W}x{H}"), self.td / "photo-from-video"
+        got = gray_frames(out / "transition.mov")[0][0]
+        src = gray_frames(self.td / "ramp.mp4")[0]
+        mean = lambda f: sum(f) / len(f)  # noqa: E731
+        want = mean(src[90])
+        self.assertLess(abs(mean(got) - want), 6, (mean(got), want, mean(src[61])))
 
     # -- every method
     def test_each_method_renders_its_frames_with_the_cut_recorded(self):
@@ -271,6 +304,64 @@ class Render(unittest.TestCase):
         chk = subprocess.run([sys.executable, str(ROOT / "scripts" / "sound_plan.py"), "check", str(cues),
                               "--duration", "60"], capture_output=True, text=True)
         self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
+
+
+class CuePaths(unittest.TestCase):
+    PAN = {"kind": "video", "audio": "ambience", "motion": {"dir": "right", "speed": 20, "type": "pan"}, "luma": 0.5}
+
+    def test_cues_refuse_what_render_would_refuse(self):
+        wipe = {"id": "w", "t": 30, "intent": "place-change", "tone": "neutral", "transition": "directional-wipe",
+                "out": {"kind": "video"}, "in": {"kind": "video"}}      # no direction to express
+        with tempfile.TemporaryDirectory() as td:
+            f = Path(td) / "j.json"
+            f.write_text(json.dumps(wipe))
+            r = subprocess.run([sys.executable, str(SCRIPT), "cues", str(f)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("direction", r.stderr)
+        plan = tr.film_cues([wipe], [{"id": "w", "choice": "directional-wipe"}])
+        self.assertEqual(plan["cues"], [])
+        self.assertTrue(any("would be refused" in n for n in plan["notes"]), plan["notes"])
+
+    def test_freeze_shifts_later_cues(self):
+        freeze = {"id": "f", "t": 10, "intent": "introduce", "tone": "neutral",
+                  "out": {"kind": "video"}, "in": {"kind": "video", "subject": {"x": 0.5, "y": 0.5}}}
+        whip = {"id": "w", "t": 20, "intent": "place-change", "tone": "energetic", "pace": "fast",
+                "out": self.PAN, "in": self.PAN}
+        plan = tr.film_cues([freeze, whip], [{"choice": "freeze-intro"}, {"choice": "whip"}], 30.0)
+        ev = {e["id"]: e["t"] for e in plan["events"]}
+        added = tr.layout(freeze, "freeze-intro", 30)["frames"] / 30
+        self.assertAlmostEqual(ev["f-cut"], 10.0)
+        self.assertAlmostEqual(ev["w-cut"], 20.0 + added, places=3)
+
+    def test_whoosh_peak_lands_on_the_cut_at_any_fps(self):
+        join = {"id": "w", "t": 5.0, "intent": "place-change", "tone": "energetic", "pace": "fast",
+                "out": self.PAN, "in": self.PAN}
+        with tempfile.TemporaryDirectory() as td:
+            for fps in (24, 30, 60):
+                with self.subTest(fps=fps):
+                    plan = tr.cue_plan(join, "whip", float(fps))
+                    res = sp.check(plan, duration=8)
+                    self.assertEqual(res["problems"], [])
+                    lead_s = 5.0 - res["placed"][0]["_onset"]
+                    self.assertTrue(4 / 30 - 1e-6 <= lead_s <= 8 / 30 + 1e-6, lead_s)
+                    pf = Path(td) / f"p{fps}.json"
+                    pf.write_text(json.dumps(plan))
+                    stem = Path(td) / f"s{fps}.wav"
+                    sp.render(str(pf), 8.0, stem)
+                    self.assertLess(abs(stem_peak(stem) - 5.0), 0.035, fps)
+
+
+def stem_peak(path):
+    with wave.open(str(path)) as wf:
+        sr, n, ch, sw = wf.getframerate(), wf.getnframes(), wf.getnchannels(), wf.getsampwidth()
+        raw = wf.readframes(n)
+    if sw == 3:
+        data = [int.from_bytes(raw[k:k + 3], "little", signed=True) for k in range(0, len(raw), 3)]
+    else:
+        data = struct.unpack(f"<{n * ch}{'h' if sw == 2 else 'i'}", raw)
+    hop = sr // 200
+    rms = [sum(v * v for v in data[k * ch:(k + hop) * ch:ch]) for k in range(0, n - hop, hop)]
+    return (rms.index(max(rms)) + 0.5) * hop / sr
 
 
 class Layout(unittest.TestCase):

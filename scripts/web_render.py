@@ -11,7 +11,10 @@ browser already on this Mac (Google Chrome, or a Playwright Chromium cache). Not
   web_render.py events PAGE [--q ...] [--out events.json] [--timeline TL.json]
   web_render.py readcheck PAGE [--q ...] [--size WxH] [--step 0.04] [--safe 0.05] [--json]
 
-PAGE is a folder holding index.html, an .html file or an http(s) URL. The page contract: window.READY, window.render(t)
+PAGE is a folder holding index.html or an .html file; an http(s) URL only with --allow-remote. Pages are untrusted code:
+Chrome runs sandboxed, a local page is served on loopback from its own folder only (nothing outside it, symlinks
+included), and every other request is blocked (no network, no file:// reads; fonts must be local). A remote page can
+reach only its own origin. The runner runs in its own process group; a timeout stops node, Chrome and ffmpeg together. The page contract: window.READY, window.render(t)
 (deterministic, frame-independent), window.DUR, window.EV (timed events), window.TEXTS(t) (text boxes on screen).
 
 render writes OUT_DIR/<name>.mov (ProRes 4444 with alpha when --alpha, the page drawn over a transparent background;
@@ -32,10 +35,10 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
-from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -106,42 +109,70 @@ def available():
         return False
 
 
+LAST_RUN = {"pid": None}
+
+
+def _stop_group(p, grace=6.0):
+    """SIGTERM the runner's process group (node closes Chrome and kills ffmpeg), then SIGKILL whatever is left."""
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 2.0)):
+        try:
+            os.killpg(p.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            break
+        try:
+            p.communicate(timeout=wait)
+            break
+        except subprocess.TimeoutExpired:
+            continue
+
+
 def run_node(cmd, opts, timeout=1800):
     node = node_bin()
     if not node:
         raise Unavailable(INSTALL_HINT)
-    try:
-        p = subprocess.run([node, str(RUNNER), cmd, json.dumps(opts)], capture_output=True, text=True, timeout=timeout,
-                           cwd=str(WEB))
+    try:                                   # its own process group, so a timeout takes node, Chrome and ffmpeg down
+        p = subprocess.Popen([node, str(RUNNER), cmd, json.dumps(opts)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, cwd=str(WEB), start_new_session=True)
     except FileNotFoundError:
         raise Unavailable(INSTALL_HINT)
+    LAST_RUN["pid"] = p.pid
+    try:
+        stdout, stderr = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise WebError(f"the browser runner did not finish {cmd} within {timeout} s")
+        _stop_group(p)
+        raise WebError(f"the browser runner did not finish {cmd} within {timeout} s (stopped)")
+    except BaseException:
+        _stop_group(p)
+        raise
     if p.returncode == EXIT_UNAVAILABLE:
-        raise Unavailable(f"{p.stderr.strip()}\n{INSTALL_HINT}")
+        raise Unavailable(f"{stderr.strip()}\n{INSTALL_HINT}")
     if p.returncode:
-        raise WebError((p.stderr or p.stdout).strip()[-2000:] or f"runner exit {p.returncode}")
-    lines = [ln for ln in p.stdout.splitlines() if ln.strip()]
+        raise WebError((stderr or stdout).strip()[-2000:] or f"runner exit {p.returncode}")
+    lines = [ln for ln in stdout.splitlines() if ln.strip()]
     if not lines:
         raise WebError("the browser runner printed nothing")
     return json.loads(lines[-1])
 
 
 # ---------------------------------------------------------------- pages
-def page_url(page, q=""):
-    """A folder with index.html, an .html file or an http(s) URL -> URL (+ query)."""
+def page_spec(page, q="", allow_remote=False):
+    """A folder with index.html or an .html file -> {root, rel, query}: the runner serves only that folder on loopback
+    and blocks every other request. An http(s) URL -> {url, allow_remote}, refused unless allow_remote."""
     s = str(page)
-    if re.match(r"https?://", s):
-        url = s
-    else:
-        p = Path(s).expanduser().resolve()
-        if p.is_dir():
-            p = p / "index.html"
-        if not p.is_file():
-            raise WebError(f"no page at {page} (a folder with index.html, an .html file or an http(s) URL)")
-        url = "file://" + quote(str(p))
     q = (q or "").lstrip("?")
-    return url + (("&" if "?" in url else "?") + q if q else "")
+    if re.match(r"https?://", s):
+        if not allow_remote:
+            raise WebError(f"{page} is a remote page: pass --allow-remote to render untrusted remote content "
+                           "(only its own origin will be reachable)")
+        return {"url": s + (("&" if "?" in s else "?") + q if q else ""), "allow_remote": True}
+    if s.startswith("file:"):
+        raise WebError("give a local page as a folder or .html path, not a file:// URL")
+    p = Path(s).expanduser().resolve()
+    if p.is_dir():
+        p = p / "index.html"
+    if not p.is_file():
+        raise WebError(f"no page at {page} (a folder with index.html, an .html file or an http(s) URL)")
+    return {"root": str(p.parent), "rel": p.name, "query": q}
 
 
 def page_name(page):
@@ -170,15 +201,15 @@ def parse_size(s):
 
 
 # ---------------------------------------------------------------- commands
-def stills(page, times, out_dir, size=(1920, 1080), q="", alpha=False):
-    r = run_node("stills", {"url": page_url(page, q), "w": size[0], "h": size[1], "times": [float(t) for t in times],
+def stills(page, times, out_dir, size=(1920, 1080), q="", alpha=False, allow_remote=False):
+    r = run_node("stills", {**page_spec(page, q, allow_remote), "w": size[0], "h": size[1], "times": [float(t) for t in times],
                             "out_dir": str(Path(out_dir).resolve()), "alpha": bool(alpha)})
     return r["files"]
 
 
-def events(page, q="", size=(1920, 1080)):
+def events(page, q="", size=(1920, 1080), allow_remote=False):
     """-> (raw {dur, ev}, av_timeline)."""
-    r = run_node("info", {"url": page_url(page, q), "w": size[0], "h": size[1]})
+    r = run_node("info", {**page_spec(page, q, allow_remote), "w": size[0], "h": size[1]})
     raw = {"dur": r["dur"], "ev": r["ev"]}
     tl = av_timeline.from_web(raw, source=f"web:{page_name(page)}")
     return raw, tl
@@ -229,8 +260,8 @@ def analyse_texts(samples, w, h, step, safe=0.05):
             "unsafe": list(unsafe.values()), "passing": list(passing.values()), "problems": problems}
 
 
-def readcheck(page, q="", size=(1920, 1080), step=0.04, safe=0.05):
-    r = run_node("texts", {"url": page_url(page, q), "w": size[0], "h": size[1], "step": step})
+def readcheck(page, q="", size=(1920, 1080), step=0.04, safe=0.05, allow_remote=False):
+    r = run_node("texts", {**page_spec(page, q, allow_remote), "w": size[0], "h": size[1], "step": step})
     if r.get("no_texts"):
         return {"checked": False, "reason": "the page has no window.TEXTS(t); this is not a pass", "problems": []}
     res = analyse_texts(r["samples"], size[0], size[1], step, safe)
@@ -243,10 +274,13 @@ def ffmpeg_args(fps, size, alpha, mov):
     enc = (["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-alpha_bits", "16"] if alpha else
            ["-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le"])
     return ["-y", "-v", "error", "-f", "image2pipe", "-c:v", "png", "-framerate", str(fps), "-i", "-",
-            "-vf", f"scale={size[0]}:{size[1]}:flags=bicubic", *enc, "-vendor", "apl0", "-r", str(fps), str(mov)]
+            "-vf", f"scale={size[0]}:{size[1]}:flags=bicubic", *enc, "-vendor", "apl0", "-r", str(fps),
+            *(["-metadata", f"comment=splice-web-tag={os.environ['SPLICE_WEB_TAG']}"] if os.environ.get("SPLICE_WEB_TAG") else []),
+            str(mov)]
 
 
-def render(page, out, fps=30, size=(1920, 1080), q="", alpha=False, seq_in=0.0, do_readcheck=True, log=print):
+def render(page, out, fps=30, size=(1920, 1080), q="", alpha=False, seq_in=0.0, do_readcheck=True, log=print,
+           allow_remote=False):
     import resource_ledger
     import storage
     import storage_plan
@@ -254,8 +288,8 @@ def render(page, out, fps=30, size=(1920, 1080), q="", alpha=False, seq_in=0.0, 
     if out.exists() and any(out.iterdir()):
         raise WebError(f"{out} is not empty: render into a new folder (bump _vNN) so a cached render in Premiere is "
                        "never replaced in place")
-    url = page_url(page, q)
-    info = run_node("info", {"url": url, "w": size[0], "h": size[1]})
+    spec = page_spec(page, q, allow_remote)
+    info = run_node("info", {**spec, "w": size[0], "h": size[1]})
     dur = float(info["dur"] or 0)
     if not dur > 0:
         raise WebError(f"window.DUR must be a positive number of seconds (got {info['dur']!r})")
@@ -272,12 +306,12 @@ def render(page, out, fps=30, size=(1920, 1080), q="", alpha=False, seq_in=0.0, 
                 stack.enter_context(resource_ledger.claim("web_render", name, need, str(out)))
             except ValueError as e:
                 raise WebError(f"not enough room to render {name} safely alongside other jobs: {e}")
-            r = run_node("frames", {"url": url, "w": size[0], "h": size[1], "fps": fps, "alpha": bool(alpha),
+            r = run_node("frames", {**spec, "w": size[0], "h": size[1], "fps": fps, "alpha": bool(alpha),
                                     "ffmpeg": ffmpeg_args(fps, size, alpha, mov)})
         raw = {"dur": dur, "ev": r.get("ev") or []}
         tl = av_timeline.from_web(raw, source=f"web:{name}")
         (out / "events.json").write_text(json.dumps(tl, indent=1))
-        rc = readcheck(page, q, size) if do_readcheck else None
+        rc = readcheck(page, q, size, allow_remote=allow_remote) if do_readcheck else None
         warnings = []
         if rc and rc.get("checked") and rc["problems"]:
             warnings += [f"readcheck {p['kind']}: {p['id']} {p['detail']}" for p in rc["problems"]]
@@ -352,6 +386,7 @@ def main(argv=None):
     k.add_argument("--json", action="store_true")
     for p in (s, r, e, k):
         p.add_argument("--q", default="", help="query string passed to the page (k=v&k2=v2)")
+        p.add_argument("--allow-remote", action="store_true", help="accept an http(s) page (untrusted remote content)")
         p.add_argument("--size", default="1920x1080")
     for p in (s, r):
         p.add_argument("--alpha", action="store_true", help="transparent background (ProRes 4444 with alpha)")
@@ -373,16 +408,17 @@ def main(argv=None):
             return 0
         size = parse_size(a.size)
         if a.cmd == "stills":
-            for f in stills(a.page, a.times, a.out, size, a.q, a.alpha):
+            for f in stills(a.page, a.times, a.out, size, a.q, a.alpha, a.allow_remote):
                 print(f)
             return 0
         if a.cmd == "render":
-            man = render(a.page, a.out, a.fps, size, a.q, a.alpha, a.seq_in, not a.no_readcheck)
+            man = render(a.page, a.out, a.fps, size, a.q, a.alpha, a.seq_in, not a.no_readcheck,
+                         allow_remote=a.allow_remote)
             for w in man["warnings"]:
                 print(f"  warning: {w}", file=sys.stderr)
             return 0
         if a.cmd == "events":
-            raw, tl = events(a.page, a.q, size)
+            raw, tl = events(a.page, a.q, size, a.allow_remote)
             if a.timeline:
                 Path(a.timeline).write_text(json.dumps(tl, indent=1))
             text = json.dumps(raw, indent=1)
@@ -393,7 +429,7 @@ def main(argv=None):
                 print(text)
             return 0
         if a.cmd == "readcheck":
-            rc = readcheck(a.page, a.q, size, a.step, a.safe)
+            rc = readcheck(a.page, a.q, size, a.step, a.safe, a.allow_remote)
             if a.json:
                 print(json.dumps(rc, indent=1))
                 return 2 if not rc.get("checked") else 1 if rc["problems"] else 0

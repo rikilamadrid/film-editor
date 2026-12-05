@@ -1601,7 +1601,9 @@ def footage_asset(k, item, tag="clip"):
     with open(src, "rb") as fh:
         head = fh.read(1 << 20)
     h = hashlib.sha1(head + f"|{src.stat().st_size}|{t_in:.4f}".encode()).hexdigest()[:10]
-    rel = f"assets/{tag}-{src.stem[:24]}-{h}"
+    k.footage = getattr(k, "footage", {})
+    slot = len(k.footage)                                # one record per slot: the same clip and in-point twice still plays twice
+    rel = f"assets/{tag}-{src.stem[:24]}-{h}-s{slot}"
     d = k.out / rel
     d.mkdir(parents=True, exist_ok=True)
     poster = d / "poster.jpg"
@@ -1615,7 +1617,7 @@ def footage_asset(k, item, tag="clip"):
     if rec["audio"] and not info["audio"]:
         k.warnings.append(f"{src.name}: audio asked but the clip has no audio stream")
         rec["audio"] = False
-    k.footage = getattr(k, "footage", {})
+    rec["slot"] = slot
     k.footage[rec["poster"]] = rec
     k.meta.setdefault("assets", []).append({"role": tag, "source": rec["source"], "copy": rel, "size": [w, hh], "kind": "video frames"})
     return rec["poster"], w, hh
@@ -1638,25 +1640,47 @@ def attach_footage(k, cards, end):
         rec = recs.get(L.get("image"))
         if not rec:
             continue
-        if "start_f" not in rec:
+        if "start_f" not in rec:                         # planned now; decoded by decode_footage (after the storage claim)
             start = max(0, k.f(c["t"]))
             want = max(1, k.f(end) - start + 1)
             avail = int((rec["src_duration"] - rec["in"]) * k.fps + 1e-6)
             n = max(1, min(want, avail))
-            d = k.out / rec["dir"]
-            ff("-ss", f"{rec['in']:.4f}", "-i", rec["source"], "-an", "-vf", f"fps={k.fps},{rec['scale']}", "-frames:v", n,
-               "-q:v", "3", "-start_number", 1, d / "%05d.jpg")
-            got = len(list(d.glob("[0-9]" * 5 + ".jpg")))
-            if got < 1:
-                raise KitError(f"no frames decoded from {rec['source']} at {rec['in']} s")
-            if got < want:
-                k.warnings.append(f"{Path(rec['source']).name}: {got / k.fps:.2f} s of footage for a {want / k.fps:.2f} s slot; "
-                                  f"its last frame holds from {(start + got) / k.fps:.2f} s")
-            rec.update(start_f=start, frames=got, out=round(rec["in"] + got / k.fps, 4), held=got < want)
+            rec.update(start_f=start, want=want, frames=n, out=round(rec["in"] + n / k.fps, 4), held=n < want)
         L["frames"] = f"{rec['dir']}/%05d.jpg"
         L["frameStart"] = rec["start_f"]
         L["frameCount"] = rec["frames"]
         rec.setdefault("layers", []).append(L["id"])
+        rec.setdefault("refs", []).append(L)
+
+
+def footage_estimate(k):
+    """Bytes the planned frame sequences will take (the poster's size per frame, plus a margin)."""
+    tot = 0
+    for rec in getattr(k, "footage", {}).values():
+        if "start_f" in rec and not rec.get("decoded"):
+            tot += int((k.out / rec["poster"]).stat().st_size * 1.1 + 4096) * rec["frames"]
+    return tot
+
+
+def decode_footage(k):
+    """Decode every planned slot's frames into the render's assets; the layers follow what was really decoded."""
+    for rec in getattr(k, "footage", {}).values():
+        if "start_f" not in rec or rec.get("decoded"):
+            continue
+        d = k.out / rec["dir"]
+        ff("-ss", f"{rec['in']:.4f}", "-i", rec["source"], "-an", "-vf", f"fps={k.fps},{rec['scale']}", "-frames:v", rec["frames"],
+           "-q:v", "3", "-start_number", 1, d / "%05d.jpg")
+        got = len(list(d.glob("[0-9]" * 5 + ".jpg")))
+        if got < 1:
+            raise KitError(f"no frames decoded from {rec['source']} at {rec['in']} s")
+        want = rec["want"]
+        if got < want:
+            k.warnings.append(f"{Path(rec['source']).name}: {got / k.fps:.2f} s of footage for a {want / k.fps:.2f} s slot; "
+                              f"its last frame holds from {(rec['start_f'] + got) / k.fps:.2f} s")
+        rec.update(frames=got, out=round(rec["in"] + got / k.fps, 4), held=got < want, decoded=True,
+                   bytes=sum(f.stat().st_size for f in d.iterdir() if f.is_file()))
+        for L in rec["refs"]:
+            L["frameCount"] = got
 
 
 def footage_manifest(k, seq_in=0.0):
@@ -1668,7 +1692,7 @@ def footage_manifest(k, seq_in=0.0):
         t0 = rec["start_f"] / k.fps
         row = {"slot": i, "layers": rec["layers"], "source": rec["source"], "in": rec["in"], "out": rec["out"], "frames": rec["frames"],
                "graphic_t0": round(t0, 4), "graphic_t1": round(t0 + rec["frames"] / k.fps, 4), "fps": k.fps, "src_fps": rec["src_fps"],
-               "frames_dir": rec["dir"], "held_last_frame": rec["held"], "audio": "location item" if rec["audio"] else
+               "frames_dir": rec["dir"], "frames_bytes": rec.get("bytes"), "held_last_frame": rec["held"], "audio": "location item" if rec["audio"] else
                ("muted (clip has audio: set \"audio\": true on the slot for a location item)" if rec["has_audio"] else "none")}
         if rec["src_fps"] and abs(rec["src_fps"] - k.fps) > 0.01:
             row["note"] = f"resampled from {rec['src_fps']} to {k.fps} fps (frames dropped or repeated)"
@@ -1842,12 +1866,18 @@ def photo_exits(k, cards, end, exit_map=None):
         lead = life.choose_photo(cards[0]["enter"], k.tone, k.index, pref)
         for c in cards:
             ex = pref if pref in life.PHOTO_EXITS else life.photo_exit_for(c["enter"], lead["relation"])
-            c["life"] = dict(lead, enter=c["enter"], exit=(exit_map or {}).get(ex, ex))
+            ex = (exit_map or {}).get(ex, ex)
+            if ex.startswith("swing-") and not c["geom"].get("pivot"):    # a swing needs the fan's pivot
+                alt = life.photo_exit_for(c["enter"], life.PHOTO_EXITS[ex][1])
+                c["fallback"] = f"{ex} needs a fan pivot: {c['enter']} card leaves by {alt}"
+                ex = alt
+            c["life"] = dict(lead, enter=c["enter"], exit=ex)
             c["arrived_f"] = k.f(c["t"] + c["land"])
         done = life.choreograph_photos(cards, f_gone, k.fps)
     except life.LifecycleError as e:
         raise KitError(str(e)) from None
     rec = []
+    fallbacks = sorted({c["fallback"] for c in cards if c.get("fallback")})
     for rank, (c, f0, f1) in enumerate(done):
         ex = c["life"]["exit"]
         for x in c.get("extras", []):
@@ -1869,7 +1899,8 @@ def photo_exits(k, cards, end, exit_map=None):
         rec.append({"id": c["layer"]["id"], "enter": c["enter"], "hold": "still", "exit": ex, "order": rank,
                     "last": bool(c.get("last"))})
     k.meta.setdefault("lifecycle", []).append({"kind": "photo", "exit_t": round(f_gone / k.fps, 3), "tone": k.tone,
-                                               "relation": lead["relation"], "layers": rec})
+                                               "relation": lead["relation"], "layers": rec, **({"fallbacks": fallbacks} if fallbacks else {})})
+    k.warnings += [f"photo exit: {x}" for x in fallbacks]
     k.meta["photo_exit"] = sorted({r["exit"] for r in rec})
     return lead
 
@@ -1895,8 +1926,9 @@ def fit_focus(aspect, w, h, focus, push=0.0):
         raise KitError("focus must be [fx, fy] or [x, y, w, h] fractions of the image")
     bx, by = clamp(f[0], 0, 0.99), clamp(f[1], 0, 0.99)
     bw, bh = clamp(f[2], 0.01, 1 - bx), clamp(f[3], 0.01, 1 - by)
-    s = min(1.0 + max(0.0, push), 1.0 / (max(bw, bh) * 1.005))
-    m = s * 1.005                                       # a hair of slack so rounding never shaves the box's edge
+    big = max(bw, bh)
+    s = max(1.0, min(1.0 + max(0.0, push), 1.0 / (big * 1.005)))
+    m = max(s, min(s * 1.005, 1.0 / big))               # a hair of slack so rounding never shaves the box's edge
     lo, hi = aspect * bw * m, aspect / (bh * m)          # window aspects whose crop still holds the box at full push
     if w / h > hi:
         w = h * hi
@@ -1908,6 +1940,13 @@ def fit_focus(aspect, w, h, focus, push=0.0):
     def anchor(c, v):
         return 0.5 if v >= 1 else clamp((c - v / 2) / (1 - v), 0, 1)
     return w, h, [round(anchor(bx + bw / 2, vw), 4), round(anchor(by + bh / 2, vh), 4)], round(s - 1, 4)
+
+
+def card_focus(aspect, w, h, fr, focus, push=0.0):
+    """The renderer focus point (and the push it allows) for a whole-image card of outer size w x h: a focus box is
+    converted, never passed raw (the renderer reads two values as an anchor)."""
+    _, _, pt, push = fit_focus(aspect, w - 2 * fr["border"], h - fr["border"] - fr["bottom"], focus, push)
+    return pt, push
 
 
 def c_photo_card(k, ct):
@@ -1930,15 +1969,13 @@ def c_photo_card(k, ct):
     t0, land = 0.0, 0.75 * k.tempo                     # already arriving on frame 0
     room = photo_room(k, frm, 1)
     end = t0 + land + hold + room
-    fpt, pcap = ct.get("focus"), 0.10
-    if fpt and len(fpt) == 4:                          # a box: the card takes a window that holds it whole, push capped
-        iw_, ih_ = w - 2 * fr["border"], h - fr["border"] - fr["bottom"]
-        iw2, ih2, fpt, pcap = fit_focus(iw / ih, iw_, ih_, fpt, 0.10)
-        w, h = iw2 + 2 * fr["border"], ih2 + fr["border"] + fr["bottom"]
+    if cap and not fr["caption_in"]:                   # a caption under the card needs time to arrive and leave first
+        end = max(end, t0 + land + 0.5 + 0.9 + 1.2 + 0.6 * room)
+    push = clamp(float(ct.get("push", max(k.mo.get("push", 0.06), 0.06))), 0.05, 0.10)
+    fpt, push = card_focus(iw / ih, w, h, fr, ct.get("focus"), push)    # a large focus box caps the push
     L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, cap, tilt, fpt)
     e = k.ez("settle")
     a = entrance_anim(k, frm, t0, land, cx, cy, w, h, tilt, e)
-    push = min(clamp(float(ct.get("push", max(k.mo.get("push", 0.06), 0.06))), 0.05, 0.10), pcap)
     a["scale"] = [{"f": k.f(t0 + land), "v": 1.0}, {"f": k.f(end), "v": round(1 + push, 3), "ease": "inOutCubic"}]
     L["animate"] = a
     L = k.add(L, "photo")
@@ -1946,7 +1983,7 @@ def c_photo_card(k, ct):
     photo_exits(k, [{"layer": L, "enter": frm, "t": t0, "land": land, "geom": card_geom(k, cx, cy, w, h, tilt, -1), "extras": extras}], end)
     if cap and not fr["caption_in"]:
         k.text("label", cap, cy + h / 2 + 50, size=34, color=k.sub_ink, t=t0 + land + 0.5, reveal="fade", dur=0.9,
-               exit_t=max(t0 + land + 3.0, end - 0.6 * room), maxw=0.8, base="caption", case="upper")
+               exit_t=min(end, max(t0 + land + 3.0, end - 0.6 * room)), maxw=0.8, base="caption", case="upper")
     k.meta["entrance"] = frm
     record_treatment(k, "photo_card", "single", [frm], fr["kind"])
     return end
@@ -2101,7 +2138,7 @@ def c_photo_stack(k, ct):
             if mode == "slide" and i % 2:
                 side = 1
                 a["cardX"] = [{"f": f0, "v": round(k.wu * 0.5 + w / 2 + 20, 1)}, {"f": f1, "v": 0, "ease": e}]
-        L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, None, rot, items[order[i]].get("focus"))
+        L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, None, rot, card_focus(aw / ah, w, h, fr, items[order[i]].get("focus"))[0])
         L["animate"] = a
         L = k.add(L, "card")
         extras = entrance_extras(k, mode, t, land, cx, cy, w, h, rot, fr) if mode in ("tape", "develop") else []
@@ -2120,7 +2157,7 @@ def c_photo_stack(k, ct):
         cx, cy, w, h, rot = geo[fi]
         box_w, box_h = k.wu * (0.88 if k.vertical else 0.60), k.hu * (0.66 if k.vertical else 0.84)
         W2, H2 = card_geometry(k, aw / ah, box_w, box_h, fr["border"], fr["border"] if fr["kind"] != "polaroid" else fr["bottom"])
-        L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, None, rot, items[focus].get("focus"))
+        L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, None, rot, card_focus(aw / ah, w, h, fr, items[focus].get("focus"))[0])
         sc = round(W2 / w, 3)
         L["animate"] = {"opacity": [{"f": 0, "v": 0}, {"f": k.f(t_f), "v": 0}, {"f": k.f(t_f) + 1, "v": 1}],
                         "cardScale": [{"f": k.f(t_f), "v": 1}, {"f": k.f(t_f) + k.f(1.0), "v": sc, "ease": k.ez("enter")}],
@@ -2307,7 +2344,7 @@ def compose(k, ct, layout, items):
         for i, ((asset, aw, ah), it) in enumerate(zip(assets, items)):
             cx, cy, w, h = boxes[i]
             t = gap * i
-            L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, None, rots[i], it.get("focus") if it.get("focus") and len(it["focus"]) == 2 else None)
+            L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, None, rots[i], card_focus(aw / ah, w, h, fr, it.get("focus"))[0])
             L["animate"] = entrance_anim(k, "tape", t, land, cx, cy, w, h, rots[i], e)
             L = k.add(L, "print")
             extras = entrance_extras(k, "tape", t, land, cx, cy, w, h, rots[i], fr)
@@ -3257,6 +3294,16 @@ def subject_source(k, ct):
                 raise KitError(f"cannot read subject report {p}: {e}")
             if rep.get("refused"):
                 raise KitError(f"refused: the subject report says {rep['refused']}")
+            if ct.get("image"):                    # a stale report must not put another photograph on screen
+                img = Path(ct["image"]).expanduser()
+                if not img.is_file():
+                    raise KitError(f"image not found: {img}")
+                sha, src = rep.get("source_sha256"), rep.get("source_image")
+                if sha:
+                    if hashlib.sha256(img.read_bytes()).hexdigest() != sha:
+                        raise KitError(f"refused: the subject report {p} was made from another image ({src}), not {img}")
+                elif not src or Path(src).expanduser().resolve() != img.resolve():
+                    raise KitError(f"refused: the subject report {p} does not name {img} as its source")
             photo, cut = rep.get("photo") or p.parent / "photo.jpg", rep.get("cutout") or p.parent / "cutout.png"
             if not (Path(photo).is_file() and Path(cut).is_file()):
                 raise KitError(f"subject report {p}: its photograph and cut-out are missing (expected beside it)")
@@ -3345,14 +3392,21 @@ def subject_faces(ct, rep):
     if ct.get("detections"):
         p = Path(ct["detections"]).expanduser()
         try:
-            n0 = len(faces)
-            for line in p.read_text().splitlines():
-                if line.strip():
-                    faces += [[float(v) for v in b[:4]] for b in json.loads(line).get("faces") or []]
-            if len(faces) > n0:
-                src.append("detections")
+            frames = [json.loads(line) for line in p.read_text().splitlines() if line.strip()]
         except (OSError, ValueError) as e:
             raise KitError(f"cannot read detections {p}: {e}")
+        if ct.get("detections_clip"):
+            frames = [f for f in frames if f.get("clip") == ct["detections_clip"]]
+        if len(frames) > 1 and ct.get("detections_t") is None:
+            raise KitError(f"detections {p} has {len(frames)} frames: give detections_t (the still's time in the clip, seconds) "
+                           "so only that frame's faces are used")
+        if frames:
+            t = float(ct.get("detections_t") or 0)
+            near = min(frames, key=lambda f: abs(float(f.get("t", 0)) - t))
+            fs = [[float(v) for v in b[:4]] for b in near.get("faces") or []]
+            if fs:
+                faces += fs
+                src.append("detections")
     rf = [[float(v) for v in b[:4]] for b in rep.get("faces") or []]
     if rf:
         faces += rf
@@ -3587,13 +3641,22 @@ def _word_rec(w, t0, t1):
     return {"w": w, "t0": t0, "t1": max(t1, t0 + 0.04)}
 
 
+def _utf8(s):
+    """Token bytes joined back into characters (lone surrogate escapes from a split character become the character)."""
+    try:
+        return s.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    except UnicodeEncodeError:
+        return s.encode("utf-8", "replace").decode("utf-8", "replace")
+
+
 def words_from_transcript(path):
     """Word timings from a transcript file. Accepts {"words": [{w|word|text, t0|start, t1|end}]} (or the bare list), and
     whisper.cpp full JSON (-oj -ojf, what transcribe.py keeps in its cache): tokens are merged into words at their
     leading space and timed by the token offsets, which whisper.cpp estimates per token (approximate, not a forced
     alignment). Segment-only timing is refused: it cannot place a word."""
     try:
-        data = json.loads(Path(path).expanduser().read_text(errors="replace"))
+        # whisper.cpp splits a UTF-8 character across tokens: keep the raw bytes (surrogateescape) and join them per word
+        data = json.loads(Path(path).expanduser().read_bytes().decode("utf-8", "surrogateescape"))
     except (OSError, ValueError) as e:
         raise KitError(f"cannot read transcript {path}: {e}")
     if isinstance(data, dict) and isinstance(data.get("words"), list):
@@ -3613,6 +3676,7 @@ def words_from_transcript(path):
         out, cur = [], None
         has_tokens = False
         for seg in data["transcription"]:
+            seg_start = len(out)
             for tok in seg.get("tokens") or []:
                 txt = tok.get("text") or ""
                 off = tok.get("offsets") or {}
@@ -3630,6 +3694,13 @@ def words_from_transcript(path):
             if cur and cur["w"].strip():
                 out.append(cur)
             cur = None
+            mine = out[seg_start:]
+            for x in mine:
+                x["w"] = _utf8(x["w"])
+            said = _utf8(seg.get("text") or "").split()       # the segment's text is whole characters: trust it word for word
+            if any("\ufffd" in x["w"] for x in mine) and len(said) == len(mine):
+                for x, w in zip(mine, said):
+                    x["w"] = w
         if not has_tokens:
             raise KitError("transcript has segment timing only; kinetic words need word timing: whisper.cpp full JSON "
                            "(-oj -ojf, the transcribe.py cache file) or an explicit words list")
@@ -3791,7 +3862,7 @@ def c_kinetic_words(k, ct):
         spread = gap * (n - 1)
         arrive_first, arrive_last = ph[0]["f0"] + KINETIC_ARRIVE_F, ph[-1]["f0"] + KINETIC_ARRIVE_F
         R = int(math.ceil(life.reading_time(n) * k.fps))
-        x0 = max(k.f(ph[-1]["t1"] + KINETIC_LINGER_S), arrive_first + R, arrive_last + 1)
+        x0 = max(k.f(ph[-1]["t1"] + KINETIC_LINGER_S), arrive_first + R, arrive_last + int(math.ceil(life.WORD_MIN_S * k.fps)))
         G = x0 + spread + exit_f
         squeezed = None
         if nxt is not None and G > nxt:
@@ -3817,10 +3888,13 @@ def c_kinetic_words(k, ct):
                "exit": lf["exit"], "relation": lf["relation"], "held_s": round(held, 2), "needs_s": life.reading_time(n)}
         if squeezed:
             rec["note"] = squeezed
-        if held + 1e-6 < life.reading_time(n):
-            short.append(rec)
-            k.warnings.append(f"kinetic_words: \"{rec['phrase']}\" is readable for {held:.1f} s, {n} words need {life.reading_time(n):.1f} s "
-                              "(the next phrase follows; slow the cut or lower max_on_screen)")
+        # the audit's own measure, on this phrase alone: the phrase's reading time and each word's own minimum
+        found = [x for x in life.audit({"fps": k.fps, "frames": 0, "layers": [w["layer"] for w in ph]}) if x["kind"] == "short-hold"]
+        for x in found:
+            short.append(dict(rec, check=x["layer"], detail=x["detail"]))
+        if found:
+            k.warnings.append(f"kinetic_words: \"{rec['phrase']}\": " + "; ".join(x["detail"] for x in found)
+                              + " (the next phrase follows; slow the cut or lower max_on_screen)")
         for r in k._pool:
             if r["layer"] in [w["layer"] for w in ph]:
                 r["exit"] = G / k.fps
@@ -3906,7 +3980,8 @@ COMPONENTS = {
     "type_behind": {"fn": c_type_behind, "opaque": True, "job": "set a title behind the subject of a photograph", "schema": {
         "text": "the title (short: two lines at most, three vertical)", "image": "the photograph (Apple Vision isolates its subject unless subject or cutout is given)",
         "subject?": "a subject_mask.py report (photo + cut-out + measurements)", "cutout?": "an RGBA cut-out of image, same pixel size (mask source: supplied)",
-        "faces?": "[[x, y, w, h], ...] image fractions the text must never cover", "detections?": "vision_dense.swift JSONL (the reframe input): its faces",
+        "faces?": "[[x, y, w, h], ...] image fractions the text must never cover", "detections?": "vision_dense.swift JSONL (the reframe input): the faces of the frame nearest detections_t",
+        "detections_t?": "seconds: required when the JSONL has more than one frame", "detections_clip?": "keep only this clip's lines",
         "position?": "auto | upper | middle | lower", "align?": "auto | center | left | right", "text_y?": "fixed block centre (fraction); refused if it covers a face or under 35 % stays readable",
         "depth?": "0.025: extra scale of the cut-out over its photograph (0-0.08)", "push?": "0.04: the photograph's slow push", "reveal?": "mask-up | type | tracking | stagger-words",
         "hold_s?": "4", "person?": "true: people only (person segmentation)"}},
@@ -3932,7 +4007,7 @@ def resolve_component(name):
     return name
 
 
-def build(component, style, content, size, fps, out):
+def build(component, style, content, size, fps, out, defer_footage=False):
     name = resolve_component(component)
     comp = COMPONENTS[name]
     opaque = comp["opaque"]
@@ -3968,6 +4043,8 @@ def build(component, style, content, size, fps, out):
         raise KitError("ground must be flat or paper")
     end = comp["fn"](k, content)
     k.end(end)
+    if not defer_footage:                                # render_component decodes after it has gated and claimed the space
+        decode_footage(k)
     return k
 
 
@@ -4144,7 +4221,16 @@ def render_component(component, style_path, content_path, out, size=(1920, 1080)
     name = out.name
     out.mkdir(parents=True, exist_ok=True)
     try:
-        k = build(component, style, content, size, fps, out)
+        k = build(component, style, content, size, fps, out, defer_footage=True)
+        fbytes = footage_estimate(k)
+        if fbytes:                                       # decoded clip frames are written before the movie: gate and claim them too
+            need_f = int(fbytes * storage_plan.MARGIN)
+            storage.gate(out, "package", need_gb=max(0.1, need_f / 1e9))
+            try:
+                with resource_ledger.claim("motion_kit", name + ":footage", need_f, str(out)):
+                    decode_footage(k)
+            except ValueError as e:
+                raise KitError(f"not enough room to decode the footage of {name} safely alongside other jobs: {e}")
         spec = k.spec()
         (out / "spec.json").write_text(json.dumps(spec, indent=1))
         win = k.meta.get("window")
@@ -4191,6 +4277,7 @@ def render_component(component, style_path, content_path, out, size=(1920, 1080)
                "lifecycle": {"graphic": k.meta.get("lifecycle"), "audit": life.audit(spec)},
                "treatment": k.meta.get("treatment"),
                "footage": footage_rows or None,
+               "footage_bytes": sum(r["frames_bytes"] or 0 for r in footage_rows) if footage_rows else None,
                "kinetic": k.meta.get("kinetic"),
                "timeline": k.meta.get("timeline"), "preview_t": k.meta.get("preview_t"), "window": {kk: vv for kk, vv in (win or {}).items() if kk != "matte"} or None,
                "attribution": ((k.meta["map_treatment"]["attribution"] if k.meta.get("map_treatment") else geodata.ATTRIBUTION)
