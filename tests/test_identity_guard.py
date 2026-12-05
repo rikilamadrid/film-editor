@@ -26,6 +26,32 @@ class Guard(unittest.TestCase):
         self.assertEqual(len(ig.violations("HEAD", repo=self.repo("person@example.com"))), 1)
         self.assertEqual(ig.violations("HEAD", repo=self.repo("6415272+rikilamadrid@users.noreply.github.com")), [])
 
+    def head(self, repo):
+        return subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+
+    def test_known_published_exempts_exact_sha_only(self):
+        d = self.repo("person@example.com")
+        sha = self.head(d)
+        saved = set(ig.KNOWN_PUBLISHED)
+        self.addCleanup(lambda: (ig.KNOWN_PUBLISHED.clear(), ig.KNOWN_PUBLISHED.update(saved)))
+        ig.KNOWN_PUBLISHED.clear()
+        ig.KNOWN_PUBLISHED.add(sha[:10])                     # a prefix must NOT exempt
+        self.assertEqual(len(ig.violations("HEAD", repo=d)), 1)
+        ig.KNOWN_PUBLISHED.clear()
+        ig.KNOWN_PUBLISHED.add(sha)                          # the exact full SHA does
+        self.assertEqual(ig.violations("HEAD", repo=d), [])
+        env = dict(os.environ, GIT_AUTHOR_EMAIL="person@example.com", GIT_COMMITTER_EMAIL="person@example.com",
+                   GIT_AUTHOR_NAME="x", GIT_COMMITTER_NAME="x")
+        subprocess.run(["git", "-C", d, "commit", "-q", "--allow-empty", "-m", "next"], check=True, env=env)
+        bad = ig.violations("HEAD", repo=d)                  # a later commit with the same email is still refused
+        self.assertEqual(len(bad), 1)
+        self.assertFalse(bad[0].startswith(sha[:10]))
+
+    def test_exemptions_are_full_shas(self):
+        for sha in ig.KNOWN_PUBLISHED:
+            self.assertRegex(sha, r"^[0-9a-f]{40}$")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

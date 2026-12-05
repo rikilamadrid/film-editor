@@ -10,6 +10,9 @@ bot and web-merge addresses). Corporate and personal mailbox addresses are never
 
 Install the hook once per clone (worktrees share it):  ln -sf ../../tools/identity_guard.py .git/hooks/pre-push
 Allowed identities: tools/identity_guard.py ALLOWED / ALLOWED_SUFFIX (edit only on the owner's word).
+Already-published exceptions: KNOWN_PUBLISHED, exact full SHAs only (see the comment there).
+Integration merges are made locally (`git merge --no-ff` under the noreply identity, then push through this hook),
+never with GitHub's web merge, which authors the merge with the account's primary email.
 """
 import subprocess, sys
 from pathlib import Path
@@ -18,6 +21,12 @@ ALLOWED = {"6415272+rikilamadrid@users.noreply.github.com",   # the owner's GitH
            "noreply@github.com"}                              # GitHub web merges and squash commits
 ALLOWED_SUFFIX = ("[bot]@users.noreply.github.com",)          # dependabot and other GitHub apps
 ZERO = "0" * 40
+# Commits ALREADY PUBLISHED on origin/main that carry an unapproved email. Each entry is one full 40-character SHA,
+# never a prefix, range or email pattern: the exemption covers exactly that commit and nothing else, so strict
+# checking stays on for every other commit. Exempting a commit does not remove the address from public history.
+KNOWN_PUBLISHED = {
+    "cab5eb196112c9be4086a5dbdd7ec5fe90702eaf",   # PR #71 GitHub web merge (2026-12-05); integration now merges locally
+}
 
 
 def git(*args, repo=None):
@@ -33,6 +42,8 @@ def violations(*revs, repo=None):
     out = []
     for line in git("log", "--format=%H%x09%ae%x09%ce", *revs, repo=repo).splitlines():
         sha, author, committer = line.split("\t")
+        if sha in KNOWN_PUBLISHED:
+            continue                                   # already public; exempt by exact full SHA only
         bad = [f"{role} {e}" for role, e in (("author", author), ("committer", committer)) if not allowed(e)]
         if bad:
             out.append(f"{sha[:10]}: " + ", ".join(bad))
