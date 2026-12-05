@@ -15,13 +15,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
-# An isolated data home BEFORE session.py is imported: the register, the machine index and the Premiere lease
-# all live under it, so nothing here can touch a real production's leases.
-_ISO = tempfile.mkdtemp(prefix="fe-rec-home-")
-for _var in ("SPLICE87_HOME", "FILM_EDITOR_HOME"):
-    os.environ[_var] = _ISO
 import session as S  # noqa: E402
-assert str(S.DATA).startswith(_ISO) and str(S.PREMIERE_LEASE).startswith(_ISO), "data home is not isolated"
 
 PARENT = ("import os, sys, time\n"
           "pid = os.fork()\n"
@@ -202,14 +196,19 @@ class Gate(unittest.TestCase):
         self.me = {"pid": self.me_proc.pid, "pid_started": started(self.me_proc.pid), "harness": "claude-code",
                    "config_dir": "c", "account": "a", "thread_id": None, "server_pid": None}
         self.premiere = self.tmp / "premiere-lease.json"
-        self._saved = (S.PREMIERE_LEASE, S.environment, S.require_authorised, S.other_sessions)
+        # Every machine-wide file session.py writes (register, index, Premiere lease) is pointed into this temp dir,
+        # whatever data home the process was started with; restored in tearDown.
+        self._saved = (S.PREMIERE_LEASE, S.environment, S.require_authorised, S.other_sessions,
+                       S.DATA, S.REGISTER, S.OUTSTANDING)
+        S.DATA, S.REGISTER, S.OUTSTANDING = self.tmp, self.tmp / "environments.json", self.tmp / "outstanding.json"
         S.PREMIERE_LEASE = self.premiere
         S.environment = lambda override=None: self.me
         S.require_authorised = lambda env: True
         S.other_sessions = lambda project, env: []
 
     def tearDown(self):
-        S.PREMIERE_LEASE, S.environment, S.require_authorised, S.other_sessions = self._saved
+        (S.PREMIERE_LEASE, S.environment, S.require_authorised, S.other_sessions,
+         S.DATA, S.REGISTER, S.OUTSTANDING) = self._saved
         self.me_proc.kill()
         self.me_proc.wait()
         import shutil
