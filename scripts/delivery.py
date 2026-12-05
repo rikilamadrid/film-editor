@@ -21,7 +21,15 @@ Package (exports/delivery.json, paths relative to the project root):
    "metadata": {"title": "exports/publication/title.txt", "description": "exports/publication/description.md",
                 "credits": "exports/publication/credits.md"},
    "premiere_project": "My Film.prproj",
-   "creative_review": {"file": "editing/review-notes.md", "reviewer": "...", "author": "..."}}
+   "creative_review": {"file": "editing/review-notes.md", "reviewer": "...", "author": "...",
+                       "record": "editing/review-record.json",     (bound to the master's sha256: story_review.py)
+                       "plan": "editing/plan.json",                (optional: also checks the plan hash at review)
+                       "exception": {"reason": "...", "approved_by": "...", "at": "YYYY-MM-DD"}},   (instead of a record)
+   "stage": "definitive"}                                          ("review" for an intermediate review export)
+
+A DEFINITIVE delivery (the default, and what lifecycle approval runs) needs a valid creative review record bound to
+the exact master, or a documented exception; missing creative evidence never passes as a finished film. An
+intermediate review export (`"stage": "review"`) may leave it out, with a warning.
 
 `check` verifies presence, integrity (ffprobe + a full demux for video), dimensions and aspect (YouTube thumbnail
 >= 1280x720, 16:9, JPG under 2 MB; Instagram cover 1080x1920), the safe-area sidecar of every asset (key text and
@@ -35,6 +43,7 @@ Exit codes: 0 ok, 2 the package is incomplete or invalid, 1 usage or tool error.
 """
 import argparse
 import hashlib
+import datetime
 import json
 import math
 import os
@@ -365,7 +374,12 @@ def template(root):
             "metadata": {"title": "exports/publication/title.txt", "description": "exports/publication/description.md",
                          "credits": "exports/publication/credits.md"},
             "premiere_project": f"{name}.prproj",
-            "creative_review": {"file": "editing/review-notes.md", "reviewer": "", "author": ""}}
+            "creative_review": {"file": "editing/review-notes.md", "reviewer": "", "author": "",
+                                "record": "editing/review-record.json"},
+            "stage": "definitive"}
+
+
+STAGES = ("review", "definitive")
 
 
 def check(root, package=None):
@@ -525,7 +539,8 @@ def check(root, package=None):
     pj = path(pkg.get("premiere_project"), "editable Premiere project")
     if pj and pj.suffix != ".prproj":
         problems.append(f"editable Premiere project: {pj.name} is not a .prproj")
-    cr = pkg.get("creative_review") or {}
+    cr = pkg.get("creative_review")
+    cr = cr if isinstance(cr, dict) else {}
     if path(cr.get("file"), "independent creative review"):
         if not (cr.get("reviewer") or "").strip() or not (cr.get("author") or "").strip():
             problems.append("independent creative review: name the reviewer and the author")
@@ -533,9 +548,32 @@ def check(root, package=None):
             problems.append("independent creative review: the reviewer must not be the author")
         else:
             verified.append(f"independent creative review by {cr['reviewer']}")
+    stage = pkg.get("stage", "definitive")
+    exceptions = []
+    if stage not in STAGES:
+        problems.append(f"stage {stage!r}: use one of {', '.join(STAGES)}")
     if not cr.get("record"):
-        verified.append("WARNING: the creative review is not bound to the master (no creative_review.record): "
-                        "write one with story_review.py review-init")
+        waiver = cr.get("exception")
+        if stage == "review":
+            verified.append("WARNING: an intermediate review export: the creative review is not bound to it "
+                            "(no creative_review.record); a definitive delivery needs one")
+        elif waiver is not None:
+            if not (isinstance(waiver, dict) and all(isinstance(waiver.get(k), str) and waiver[k].strip()
+                                                     for k in ("reason", "approved_by", "at"))):
+                problems.append("creative review exception: give a reason, who approved it (approved_by) and when (at)")
+            else:
+                try:
+                    datetime.date.fromisoformat(waiver["at"])
+                except ValueError:
+                    problems.append("creative review exception: `at` must be a date (YYYY-MM-DD)")
+                exceptions.append(dict(waiver, what="creative review"))
+                verified.append(f"WARNING: the creative review is waived by {waiver['approved_by']} on {waiver['at']}: "
+                                f"{waiver['reason']} (recorded as an exception, not a pass)")
+        else:
+            problems.append("a definitive delivery needs a creative review bound to the delivered master "
+                            "(creative_review.record, from story_review.py review-init), or a documented exception "
+                            "(creative_review.exception: reason, approved_by, at); missing creative evidence is "
+                            "not an approved finished film")
     if cr.get("record"):                       # a dated review record bound to the exact master (story_review.py)
         rec_path, master = path(cr["record"], "creative review record"), path(pkg.get("master"), "final master")
         if rec_path and master:
@@ -546,11 +584,14 @@ def check(root, package=None):
                 rec = None
                 problems.append("creative review record: not valid JSON")
             if rec is not None:
-                found = story_review.review_check(rec, master)   # the plan hash is checked by story_review.py review-check --plan
+                plan_rel = cr.get("plan")                         # optional: also checks the plan hash recorded at review
+                plan_file = path(plan_rel, "creative review plan") if plan_rel else None
+                found = story_review.review_check(rec, master, plan_file)
                 problems += [f"creative review record: {x}" for x in found]
                 if not found:
                     verified.append("creative review record bound to the final master (sha256)")
-    return {"ok": not problems, "problems": problems, "verified": verified, "package": str(pkg_path)}
+    return {"ok": not problems, "problems": problems, "verified": verified, "package": str(pkg_path),
+            "stage": stage, "exceptions": exceptions}
 
 
 # ---------------------------------------------------------------- CLI

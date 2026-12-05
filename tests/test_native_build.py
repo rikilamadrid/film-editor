@@ -17,6 +17,7 @@ from pathlib import Path
 
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / "scripts"))
+from test_build_resume import PNG  # noqa: E402
 import native_build as nb  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fe_testkit import ModuleEnv  # noqa: E402
@@ -300,7 +301,7 @@ class Build(unittest.TestCase):
                                   {"prop": "opacity", "t_seq": 1.0, "value": 100}]}]}))
         self.pkg = pkg_dir / "spec.json"
         for name in ("title_plate.mov", "title_type.mov"):
-            (pkg_dir / name).write_bytes(b"")
+            (pkg_dir / name).write_bytes(PNG)
         self.plan = self.tmp / "plan.json"
         self.plan.write_text(json.dumps({
             "size": [1920, 1080], "fps": 30,
@@ -413,7 +414,7 @@ class Build(unittest.TestCase):
                                         "native_keyframes": [{"prop": "rotation", "t_seq": 1, "value": -3}]}])
         self.pkg.write_text(json.dumps(spec))
         (self.pkg.parent / "photos").mkdir()
-        (self.pkg.parent / "photos" / "ph1.png").write_bytes(b"")
+        (self.pkg.parent / "photos" / "ph1.png").write_bytes(PNG)
         rc, out, err = self.build()
         self.assertEqual(rc, 0, out + err)
         imp = [c["arguments"] for c in self.calls("import_media") if c["arguments"]["filePaths"][0].endswith("ph1.png")]

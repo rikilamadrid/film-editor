@@ -30,6 +30,28 @@ ENV.install(globals())
 
 SCRIPT = SKILL / "scripts" / "native_build.py"
 FAKE = SKILL / "tests" / "fake_premiere_mcp.py"
+
+
+def _png():
+    import struct
+    import zlib
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    raw = zlib.compress(b"\x00\x80\x80\x80")
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", raw) + chunk(b"IEND", b""))
+
+
+def _png_other():
+    import struct
+    import zlib
+    body = b"Comment\x00another file, another size"
+    text = struct.pack(">I", len(body)) + b"tEXt" + body + struct.pack(">I", zlib.crc32(b"tEXt" + body))
+    return PNG[:-12] + text + PNG[-12:]
+
+
+PNG = _png()                         # a real 1x1 picture: source files are preflighted before assembly
 DEAD_PID = 2 ** 22 + 12345          # beyond pid_max on macOS and Linux: no such process
 
 
@@ -140,7 +162,7 @@ class Base(unittest.TestCase):
         self.media = self.tmp / "media"
         self.media.mkdir()
         for n in ("g1.png", "g2.png", "g3.png", "g4.png"):
-            (self.media / n).write_bytes(n.encode() * 10)
+            (self.media / n).write_bytes(PNG)
         self.state, self.leasefile, self.runs = self.tmp / "fake-state.json", self.tmp / "lease.txt", 0
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("FAKE_", "FILM_EDITOR_CONNECTOR_"))}
         self.env.update(FILM_EDITOR_HOME=str(self.home), FAKE_STATE=str(self.state),
@@ -461,7 +483,7 @@ class ImportBatching(Base):
         self.build()
         other = self.tmp / "media2"
         other.mkdir()
-        (other / "g1.png").write_bytes(b"another file, another size")
+        (other / "g1.png").write_bytes(_png_other())
         plan = self.write_plan("plan_other.json", video=[
             self.item("g1", "g1.png", 0, 2) | {"path": str(other / "g1.png")}])
         rc, out, err = self.build(name="Test v02", plan=plan)
@@ -477,7 +499,7 @@ class ImportBatching(Base):
         (self.media / "g1.png").unlink()                 # the item's file is gone from disk
         rc, out, err = self.build(name="Test v03")
         self.assertEqual(rc, 2, out + err)
-        self.assertIn("no readable media path", err)
+        self.assertIn("does not exist or cannot be read", err)      # the source preflight names it before any call
         self.assertEqual(self.mutations(), [])
 
     def test_a_timeout_reads_back_what_arrived_records_it_and_stops_with_exit_4(self):

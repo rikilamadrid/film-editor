@@ -30,6 +30,8 @@ Behaviour from the environment:
   FAKE_SEQUENCE   name of an existing sequence (4 audio tracks) for export/finish tests
   FAKE_STATE      file: the project state is loaded from it and saved to it after every call, so a second server
                   process (a re-run after an interruption) sees what the first one did
+  FAKE_PICTURE_LOST  an item name whose video overwrite reports success but leaves only the linked audio on the timeline
+  FAKE_CLIP_OFFLINE  an item name whose video clips come back flagged offline (media failed to import or decode)
   FAKE_OFFLINE    an item name that find_project_items reports offline
   FAKE_HANG_AT    N: the Nth mutating call is applied (and saved), then never answered (a timeout that may have applied)
   FAKE_IMPORT_HANG_AT  N: the Nth import_media imports its files, then answers only after FAKE_HANG_SECS (default 3)
@@ -322,14 +324,23 @@ def tool(name, args):
         if kind == "audio" and has_v:
             seq()["videoTracks"] += 1                     # linked video lands on a new top track
             placed.append(overwrite(n, "video", unlocked("video", seq()["videoTracks"] - 1), *bounds))
+        if n == os.environ.get("FAKE_CLIP_OFFLINE"):
+            for c in placed:
+                if c["trackType"] == "video":
+                    c["offline"] = True
         placed_ids = {c["clipId"] for c in placed}
+        reported_extra = []
+        if n == os.environ.get("FAKE_PICTURE_LOST") and kind == "video":
+            for c in [c for c in placed if c["trackType"] == "video"]:
+                clips().remove(c)
+                reported_extra.append(c)
         for c in placed:
             c["linkedIds"] = sorted(placed_ids - {c["clipId"]})
         # The connector also returns preexisting instances of this item at the same time.
         # Faults in the fake retain the placement IDs in the response even when the readback has drifted.
         reported = [c for c in timeline_details() if c["clipId"] in placed_ids or
                     (c["projectItemId"] == args["nodeId"] and abs(c["start"] - bounds[0]) < 1 / seq().get("fps", 30))]
-        return text({"placed": reported}, {"changes": sorted(placed_ids)})
+        return text({"placed": reported + reported_extra}, {"changes": sorted(placed_ids)})
     if name == "set_track_locked":
         key = (args["trackType"], args["trackIndex"])
         (state["locked"].add if args["locked"] else state["locked"].discard)(key)
@@ -356,6 +367,8 @@ def tool(name, args):
         return text({"removed": args["clipId"]}, {"changes": [args["clipId"]]})
     if name == "get_clip_info":
         details = timeline_details()
+        if "clipId" in args and not any(c["clipId"] == args["clipId"] for c in details):
+            return text({"error": f"clip {args['clipId']} not found"}, error=True)
         if "clipId" in args:
             clip = next(c for c in details if c["clipId"] == args["clipId"])
         else:
