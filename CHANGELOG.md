@@ -42,6 +42,9 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 ### Changed (Creative Lab)
 - Kit exits are no longer a uniform 0.55 s fade; existing specs re-rendered with this kit move differently at the end. Use `"exit": "legacy"` to reproduce the old output.
 
+### Fixed (Studio Evolution increment 01, audio measurement integrity)
+- Export QA fails when FFmpeg cannot complete the required loudness and true-peak measurements. Native finishing stops before gain correction or publication when it lacks a usable measurement. A successful measurement of digital silence is reported separately.
+
 
 ## 1.16.1 — 2026-12-03
 

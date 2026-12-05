@@ -185,6 +185,7 @@ From one personal production (Premiere 26.3, macOS), director-approved; the code
 | Native build: package photos, `freeze_at` stills, crop keyframes, motion re-basing, track-name sanitising, per-clip safety limiter | **Tested** (behaviours **verified** in production on 26.3) | generalised from the production builder; tested against the fake server |
 | Native plan build (`native_build.py`): linked-half removal, cover-fit from Premiere's dimensions, Lumetri by index, tiered track allocation, readback | **Tested** (behaviours **verified** in production on 26.3) | generalised from a production builder; the skill's script is tested against a fake server, not yet re-run live |
 | Native gain-only finish (`native_finish.py`), Hard Limiter and Level scales (`premiere_levels.py`) | **Tested** (scales **verified** in production) | conversions tested; export/measure/offset loop tested with a fake export |
+| Required export audio measurements (`verify_export.py`, `native_finish.py`) | **Tested offline** | synthetic export QA and failure injection; native gain and publication guards exercised with the fake Premiere connector |
 | HLG through XML import needs SDR Conform | **Verified** | measured on the export before and after |
 | Audio-only pre-mix measurement (`export_audio` + `audio_qa.py`) | **Demonstrated** | located the clips over −2 dBTP before the picture render |
 

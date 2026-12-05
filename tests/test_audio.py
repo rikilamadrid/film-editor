@@ -82,6 +82,79 @@ def audio_aware(td):
     return ok
 
 
+def export_measurement_evidence(td):
+    summary = "Summary:\n  Integrated loudness:\n    I: -16.5 LUFS\n  Loudness range:\n    LRA: 1.0 LU\n"
+    peak = "  True peak:\n    Peak: -3.0 dBFS"
+    ok = True
+    for label, stderr, status in (
+        ("partial decode", summary + peak, 1),
+        ("missing summary", "I: -16.5 LUFS\n" + peak, 0),
+        ("missing integrated loudness", "Summary:\n  Loudness range:\n    LRA: 1.0 LU\n" + peak, 0),
+        ("missing true peak", summary, 0),
+        ("split measurement", summary + peak + "\n" + summary + peak, 0),
+    ):
+        out = td / f"qa-{label}"
+        env = dict(os.environ, PATH=fake_audio_meter(td, stderr, status))
+        p = subprocess.run([sys.executable, "-I", str(S / "verify_export.py"), str(td / "tone.mp4"), str(out)],
+                           capture_output=True, text=True, env=env)
+        report = json.loads((out / "tone.qa.json").read_text())
+        rows = {r["check"]: r["level"] for r in report["results"]}
+        ok &= check(f"verify_export blocks {label}",
+                    p.returncode == 1 and report["verdict"] == "FAIL" and rows.get("audio measurement") == "FAIL"
+                    and rows.get("abrupt audio change") != "PASS" and rows.get("true peak") != "PASS")
+
+    out = td / "measurement-qa"
+    dropout = "\nsilence_start: 2\nsilence_end: 3\n"
+    env = dict(os.environ, PATH=fake_audio_meter(td, summary + peak + dropout))
+    subprocess.run([sys.executable, "-I", str(S / "verify_export.py"), str(td / "tone.mp4"), str(out)],
+                   capture_output=True, text=True, env=env, check=True)
+    report = json.loads((out / "tone.qa.json").read_text())
+    rows = {r["check"]: r["level"] for r in report["results"]}
+    ok &= check("verify_export reports a measured dropout even if momentary samples are missing",
+                rows.get("true peak") == "PASS" and rows.get("audio silence") == "WARN"
+                and rows.get("abrupt audio change") == "WARN")
+
+    for label, audio, warning in (
+        ("silent", ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-c:a", "pcm_s16le"], "audio silence"),
+        ("video-only", [], "audio stream"),
+    ):
+        file = td / f"{label}.mkv"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
+                        *audio, "-c:v", "libx264", "-shortest", str(file)], check=True)
+        p = run(S / "verify_export.py", file, out)
+        report = json.loads((out / f"{label}.qa.json").read_text())
+        ok &= check(f"verify_export reports {label} without a measurement failure",
+                    p.returncode == 0 and report["verdict"] == "PASS with warnings"
+                    and any(r["level"] == "WARN" and r["check"] == warning for r in report["results"]))
+
+    intact = td / "intact.mkv"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=2",
+                    "-f", "lavfi", "-i", "sine=r=48000:d=2", "-c:v", "libx264", "-c:a", "pcm_s16le",
+                    "-shortest", str(intact)], check=True)
+    truncated = td / "truncated.mkv"
+    payload = intact.read_bytes()
+    truncated.write_bytes(payload[:len(payload) * 3 // 4])
+    p = run(S / "verify_export.py", truncated, out)
+    report = json.loads((out / "truncated.qa.json").read_text())
+    ok &= check("verify_export blocks real truncated audio even when FFmpeg prints a plausible summary",
+                p.returncode == 1 and any(r["check"] == "audio measurement" and r["level"] == "FAIL"
+                for r in report["results"]))
+
+    multitrack = td / "multitrack.mkv"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1",
+                    "-f", "lavfi", "-i", "sine=r=48000:d=1", "-f", "lavfi", "-i",
+                    "aevalsrc=0.95*sin(2*PI*440*t)|0.95*sin(2*PI*440*t):s=48000:d=1",
+                    "-map", "0:v", "-map", "1:a", "-map", "2:a", "-disposition:a:0", "0",
+                    "-disposition:a:1", "default", "-c:v", "libx264", "-c:a", "pcm_s16le",
+                    str(multitrack)], check=True)
+    p = run(S / "verify_export.py", multitrack, out)
+    report = json.loads((out / "multitrack.qa.json").read_text())
+    ok &= check("verify_export measures the default mix instead of a quieter alternate audio stream",
+                p.returncode == 1 and report["spec"]["audio"]["channels"] == 2
+                and any(r["check"] == "true peak" and r["level"] == "FAIL" for r in report["results"]))
+    return ok
+
+
 def main():
     ok = True
     r = run(S / "audio_qa.py", "--self-test")
@@ -113,6 +186,7 @@ def main():
         c3 = r.returncode == 0 and j["summary"]["integrated_lufs"] is not None and len(j["series_1s"]["S"]) >= 5
         print(("PASS  " if c3 else "FAIL  ") + "audio_qa on a video file")
         ok &= c3
+        ok &= export_measurement_evidence(td)
         ok &= audio_aware(td)
     print("tests", "PASSED" if ok else "FAILED")
     return 0 if ok else 1
@@ -120,7 +194,7 @@ def main():
 
 # the same run under unittest discovery (python3 -m unittest discover -s tests)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fe_testkit import main_testcase  # noqa: E402
+from fe_testkit import fake_audio_meter, main_testcase  # noqa: E402
 Main = main_testcase(__name__, main)
 
 

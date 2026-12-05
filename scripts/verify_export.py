@@ -20,8 +20,11 @@ pre-delivery audio gate run audio_qa.py.
 --black-ok takes one range per flag; repeat it for several ranges (no comma lists).
 Writes OUT_DIR/<stem>.qa.json, OUT_DIR/<stem>.qa.md and OUT_DIR/<stem>_qa_NN.jpg.
 """
-import argparse, json, re, statistics, subprocess, sys, tempfile
+import argparse, json, math, re, statistics, subprocess, sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from audio_qa import audio_measurement_error, parse_ebur128_summary  # noqa: E402
 
 PLATFORMS = {"youtube": (1920, 1080), "reel": (1080, 1920), "square": (1080, 1080)}
 LOUDNESS = {"youtube": (-16.5, -17.5, -16.0), "reel": (-16.0, -17.0, -15.0),   # target, low, high
@@ -39,6 +42,79 @@ def frac(s):
         return float(n) / float(d) if float(d) else 0.0
     except Exception:
         return 0.0
+
+
+def check_audio(path, stream_index, duration, args, add, spec):
+    rc, metadata, stderr = sh([
+        "ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-loglevel", "level+info", "-xerror",
+        "-abort_on", "empty_output", "-i", str(path), "-map", f"0:{stream_index}", "-vn",
+        "-af", "ebur128=peak=true:metadata=1,ametadata=mode=print:key=lavfi.r128.M:file=-,"
+               "silencedetect=n=-50dB:d=0.3",
+        "-f", "null", "-",
+    ])
+    spec.update(integrated_lufs=None, true_peak_dbtp=None, audio_measurement="failed")
+    error = audio_measurement_error(rc, stderr)
+    if error:
+        add("FAIL", "audio measurement", error)
+        return
+    summary = parse_ebur128_summary(stderr)
+    if summary is None:
+        add("FAIL", "audio measurement", "incomplete EBU R128 summary for integrated loudness and true peak")
+        return
+    integrated, peak = summary["I"], summary["TP"]
+    if peak == -math.inf:
+        spec["integrated_lufs"] = integrated if math.isfinite(integrated) else None
+        spec["audio_measurement"] = "digital_silence"
+        add("WARN", "audio silence", "the measured audio stream is digitally silent (true peak −∞ dBTP)")
+        return
+    if not (math.isfinite(integrated) and math.isfinite(peak)):
+        add("FAIL", "audio measurement", "incomplete EBU R128 summary for integrated loudness and true peak")
+        return
+    spec.update(integrated_lufs=integrated, true_peak_dbtp=peak, audio_measurement="measured")
+    add("PASS" if peak <= args.tp_limit else "FAIL", "true peak", f"{peak:.1f} dBTP (limit {args.tp_limit:g})")
+    delta = integrated - args.lufs_target
+    inside = args.lufs_lo - 0.05 <= integrated <= args.lufs_hi + 0.05
+    add("INFO" if inside else "WARN", "loudness",
+        f"{integrated:.1f} LUFS integrated ({delta:+.1f} LU vs {args.lufs_target:g} target, "
+        f"accepted {args.lufs_lo:g} to {args.lufs_hi:g}; fix with a gain change after the mix, not a limiter push)")
+
+    starts = re.findall(r"silence_start: (-?[\d.]+)", stderr)
+    ends = re.findall(r"silence_end: ([\d.]+)", stderr)
+    for start, end in zip(map(float, starts), map(float, ends)):
+        if start > 0.5 and end < duration - 0.5:
+            add("WARN", "audio silence", f"{start:.2f}–{end:.2f}s below -50 dBFS inside the programme: dropout or intended?")
+
+    buckets = {}
+    for pts, value in re.findall(r"pts_time:(\S+)[ \t]*\r?\nlavfi\.r128\.M=(\S+)", metadata):
+        try:
+            t, momentary = float(pts), float(value)
+        except ValueError:
+            continue
+        if math.isfinite(t) and (math.isfinite(momentary) or momentary == -math.inf):
+            buckets.setdefault(round(t, 1), max(-70.0, momentary))
+    if not buckets:
+        add("WARN", "abrupt audio change", "momentary loudness metadata unavailable")
+        return
+
+    jumps, last = [], -9
+    compared = False
+    for t in sorted(buckets):
+        if t < 0.8 or t > duration - 0.5:  # Skip the warm-up and tail.
+            continue
+        previous = buckets.get(round(t - 0.4, 1))
+        if previous is None:
+            continue
+        compared = True
+        delta = buckets[t] - previous
+        if abs(delta) >= 12 and max(buckets[t], previous) > -45 and t - last > 1.0:
+            jumps.append((t, delta))
+            last = t
+    for t, delta in jumps[:12]:
+        add("INFO", "abrupt audio change", f"{t:.1f}s: {delta:+.0f} LU within 0.4 s (hard cut, intended accent, or missing fade?)")
+    if not compared:
+        add("INFO", "abrupt audio change", "too little momentary loudness data to compare")
+    elif not jumps:
+        add("PASS", "abrupt audio change", "none ≥ 12 LU within 0.4 s")
 
 
 def main():
@@ -86,7 +162,9 @@ def main():
         add("FAIL", "probe", e.strip()[-300:]); return finish(f, out, res, {})
     pj = json.loads(o)
     v = next((s for s in pj["streams"] if s.get("codec_type") == "video"), None)
-    au = next((s for s in pj["streams"] if s.get("codec_type") == "audio"), None)
+    # Match FFmpeg's automatic audio selection, with ties left in stream order.
+    au = max((s for s in pj["streams"] if s.get("codec_type") == "audio"),
+             key=lambda s: (s.get("disposition", {}).get("default", 0), s.get("channels") or 0), default=None)
     dur = float(pj["format"].get("duration") or 0)
     spec = {"duration": dur, "size": None}
     if not v:
@@ -162,64 +240,8 @@ def main():
         if not any(s >= bs - 0.1 and x <= be + 0.1 for bs, be in blacks):
             add("INFO", "frozen picture", f"{s:.2f}–{x:.2f}s (still image, freeze-frame or stalled render?)")
 
-    # ---- audio: loudness, true peak, silence, abrupt jumps
     if au:
-        with tempfile.TemporaryDirectory() as td:
-            mf = Path(td) / "m.txt"
-            rc, _, e = sh(["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-v", "info", "-i", str(f), "-vn",
-                           "-af", f"ebur128=peak=true:metadata=1,ametadata=mode=print:key=lavfi.r128.M:file='{mf}',silencedetect=n=-50dB:d=0.3",
-                           "-f", "null", "-"])
-            mtxt = mf.read_text() if mf.exists() else ""
-        I = re.findall(r"I:\s+(-?[\d.]+) LUFS", e)
-        tp = re.findall(r"True peak:\s*\n\s*Peak:\s+(-?[\d.]+|-inf) dBFS", e)
-        I = float(I[-1]) if I else None
-        tpv = float(tp[-1]) if tp and tp[-1] != "-inf" else None
-        spec["integrated_lufs"], spec["true_peak_dbtp"] = I, tpv
-        if tpv is None:
-            add("WARN", "true peak", "not measured (silent?)")
-        else:
-            add("PASS" if tpv <= a.tp_limit else "FAIL", "true peak", f"{tpv:.1f} dBTP (limit {a.tp_limit:g})")
-        if I is not None:
-            d = I - a.lufs_target
-            inside = a.lufs_lo - 0.05 <= I <= a.lufs_hi + 0.05
-            add("INFO" if inside else "WARN", "loudness",
-                f"{I:.1f} LUFS integrated ({d:+.1f} LU vs {a.lufs_target:g} target, accepted {a.lufs_lo:g} to {a.lufs_hi:g}; "
-                "fix with a gain change after the mix, not a limiter push)")
-        sil = list(zip([float(x) for x in re.findall(r"silence_start: (-?[\d.]+)", e)],
-                       [float(x) for x in re.findall(r"silence_end: ([\d.]+)", e)]))
-        for s, x in sil:
-            if s > 0.5 and x < dur - 0.5:
-                add("WARN", "audio silence", f"{max(s, 0):.2f}–{x:.2f}s below -50 dBFS inside the programme: dropout or intended?")
-        # momentary loudness series -> abrupt changes
-        pts, ser = None, []
-        for line in mtxt.splitlines():
-            m = re.search(r"pts_time:(\S+)", line)
-            if m:
-                pts = float(m.group(1))
-            m = re.search(r"lavfi\.r128\.M=(\S+)", line)
-            if m and pts is not None:
-                try:
-                    ser.append((pts, max(-70.0, float(m.group(1)))))
-                except ValueError:
-                    pass
-        buckets = {}
-        for t, mv in ser:
-            buckets.setdefault(round(t, 1), mv)
-        ts = sorted(buckets)
-        jumps, last = [], -9
-        for t in ts:
-            if t < 0.8 or t > dur - 0.5:  # momentary window (0.4 s) is still filling at the head
-                continue
-            prev = buckets.get(round(t - 0.4, 1))
-            if prev is None:
-                continue
-            dlt = buckets[t] - prev
-            if abs(dlt) >= 12 and max(buckets[t], prev) > -45 and t - last > 1.0:
-                jumps.append((t, dlt)); last = t
-        for t, dlt in jumps[:12]:
-            add("INFO", "abrupt audio change", f"{t:.1f}s: {dlt:+.0f} LU within 0.4 s (hard cut, intended accent, or missing fade?)")
-        if not jumps:
-            add("PASS", "abrupt audio change", "none ≥ 12 LU within 0.4 s")
+        check_audio(f, au["index"], dur, a, add, spec)
 
     # ---- colour consistency (mean colour every ~2 s)
     step = 2.0 if dur > 8 else max(dur / 4, 0.5)

@@ -34,8 +34,8 @@ Exit codes: 0 delivered within target, 1 usage, 2 refused or tool failed, 3 conn
 """
 import argparse
 import json
+import math
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -43,6 +43,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from audio_qa import audio_measurement_error, parse_ebur128_summary  # noqa: E402
 import premiere_client as prc  # noqa: E402
 import song_manifest  # noqa: E402
 import storage  # noqa: E402
@@ -52,18 +53,22 @@ from native_build import BuildError, assumed_lease, check_lease, check_open_proj
 def measure(path):
     """Integrated loudness (LUFS), loudness range (LU) and true peak (dBTP) with ffmpeg's ebur128."""
     try:
-        err = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-af", "ebur128=peak=true",
-                              "-f", "null", "-"], capture_output=True, text=True).stderr
+        result = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-loglevel", "level+info", "-xerror",
+                                 "-abort_on", "empty_output", "-i", str(path), "-vn", "-sn", "-dn",
+                                 "-af", "ebur128=peak=true", "-f", "null", "-"], capture_output=True, text=True)
     except FileNotFoundError:
         raise BuildError("ffmpeg is not installed: the export exists but cannot be measured", 2)
-    summary = err[err.rfind("Summary:"):]
-    try:
-        i = float(re.search(r"I:\s+(-?[\d.]+|-inf) LUFS", summary).group(1))
-        lra = float(re.search(r"LRA:\s+(-?[\d.]+) LU", summary).group(1))
-        tp = float(re.search(r"Peak:\s+(-?[\d.]+|-inf) dBFS", summary).group(1))
-    except AttributeError:
-        raise BuildError(f"could not measure {path}: {err.strip()[-300:]}", 2)
-    return {"I": i, "LRA": lra, "TP": tp}
+    error = audio_measurement_error(result.returncode, result.stderr)
+    if error:
+        raise BuildError(f"could not measure {path}. {error}", 2)
+    summary = parse_ebur128_summary(result.stderr)
+    if summary is None or summary["LRA"] is None:
+        raise BuildError(f"could not measure {path}: incomplete EBU R128 summary", 2)
+    if summary["TP"] == -math.inf:
+        raise BuildError(f"could not finish {path}: the measured audio stream is digitally silent", 2)
+    if not all(math.isfinite(value) for value in summary.values()):
+        raise BuildError(f"could not measure {path}: incomplete EBU R128 summary", 2)
+    return summary
 
 
 def probe(path):
