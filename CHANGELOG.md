@@ -8,6 +8,10 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+### Added (increment 04, contextual media and factual integrity)
+
+- `scripts/fact_check.py`: plan claims (dates, places, people, counts) and media context checked against capture time, GPS and confirmed people; undisclosed stock or generated material; chronology. Unknown stays unknown: no evidence is a warning, never a pass or a guess.
+
 ### Added (media presence, command status, creative approval and brief compliance)
 
 - `scripts/media_presence.py`: source preflight (progressive, CMYK, lossless and truncated JPEGs, empty or undecodable files, judged by their bytes, with the fix), timeline presence (every planned picture is a picture clip of its own media covering its span, enabled and online; audio kept without its picture is reported as such) and sampled exported frames. `native_build.py` runs the preflight before any import and the presence check at every checkpoint and the final readback; a placement that returns only linked audio stops as "the picture is missing". Regression tests cover linked media, overwrites, offline media and targeted repairs.
