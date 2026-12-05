@@ -62,3 +62,66 @@ session.py task done --project ROOT --id picture-lock-v02
 - When the harness exposes routing choices, pass a `--routing` JSON snapshot with `harness`, `default_model` and `models` mapping available model IDs to available effort strings. Set `--profile mechanical`, `standard` or `complex` for the preferred effort, or request a discovered `--model` and `--effort` explicitly. Record actual settings with `--actual-model` and `--actual-effort` at completion when exposed by the harness. Requested and observed settings are recorded independently.
 - Capture an observable budget with `--budget-tokens` and usage with `--observed-tokens`. The run record preserves an overage and the phase records peak active workers. Unavailable settings or counts are recorded as unknown.
 - Settle a run from its harness completion with both IDs and its owned outputs. The task record hashes the evidence at completion and checks it again before closing the phase. Use `--reuse-evidence` when an existing proof still applies. Use `--outcome failed` or `cancelled` with a note when the run stopped without its outputs. Resume through `task list` and `task reclaim` when the old owner is confirmed gone. Reclaim keeps the active run records available for reconciliation. The record launches no polling processes.
+
+## Keep the orchestrator productive
+
+Delegation must shorten the critical path. It must never add waiting. While a worker, render or export runs, the
+orchestrator keeps doing the next independent work. Examples: native edits that do not depend on the pending asset,
+placeholder placement at the asset's final timing, the next section's assembly, or QA of an earlier export. Before
+waiting, list what is blocked and what is not. Wait only when nothing independent remains. Then wait on completion
+notifications with a bounded timeout. Never loop on a marker file.
+
+Ask workers for incremental delivery where the work divides: first usable asset, then the rest. Integrate each component
+as it lands. If a worker or render seems stalled, check actual progress before deciding: process CPU, output size or
+frame count growing, and the latest log line. A process with no CPU and no output growth for several minutes is stalled.
+Record it in the task ledger and recover or reassign it. Do not keep waiting. Native operations on the same application
+stay serialized under the lease holder. Workers never touch them.
+
+## Checkpoints and usage limits (every host)
+
+Context and account usage run out without warning, and a new session (Claude Code or Codex) must be able to continue
+from files alone. Treat these as separate measures: context-window use, the account's usage allowance, measured tokens
+(`task --observed-tokens`), and anything only estimated. Use a percentage only when the host shows it. Never estimate one,
+and never claim a monitor the host does not have.
+
+Write a checkpoint with `session.py task update --project ROOT --id ID --note TEXT`, plus `session.py handoff` when
+ownership changes. Each checkpoint records:
+
+- host and harness;
+- branch or worktree and the verified commit;
+- uncommitted changes;
+- active workers with their owned outputs;
+- leases held;
+- running renders and their PIDs;
+- finished artifacts and test or QA results, with exit codes;
+- what is blocked and on what;
+- the next concrete operation.
+
+Keep checkpoints short and incremental. Append to them; do not rewrite them. Private paths and production names stay in
+the project's `.film-editor/` and the private coordination state. Never commit them to the public repository.
+
+Checkpoint before:
+
+- delegating substantial work, or starting a major implementation;
+- an expensive native operation or a long render;
+- integration or release;
+- any known context reset, transfer or usage limit.
+
+When reliable remaining-usage figures exist:
+
+- **below 20%:** finish what is in progress and drop discretionary investigation;
+- **below 10%:** start no new workers or unrelated work, write a complete checkpoint, and keep to bounded fixes, tests and a
+  safe handoff;
+- **below 5%:** start nothing substantial. Preserve changes and evidence, record blockers and the next step, and stop at a
+  recoverable boundary.
+
+Do not spend the end of an allowance polishing reports.
+
+**Resume:**
+
+1. Read the last checkpoint.
+2. Verify it against reality: git state, the files on disk, `session.py task list` and `session.py recover`.
+3. Establish who owns each surviving process from its working directory and parent, not its name. Never stop another
+   session's process.
+4. Reuse finished worker outputs whose evidence still holds.
+5. Continue with the recorded next operation.

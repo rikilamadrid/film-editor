@@ -8,6 +8,10 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+### Added (orchestration)
+
+- `references/orchestration.md`: two new sections. "Keep the orchestrator productive" covers independent work while workers and renders run, bounded waits, incremental delivery, and stall detection from actual CPU and output growth. "Checkpoints and usage limits" is a host-independent protocol that uses the existing `session.py task` and `handoff` records. It covers checkpoint contents and triggers, behavior at 20/10/5% remaining when the host reports usage (never estimated), and resuming from files in Claude Code or Codex.
+
 ### Added (Project Independence: independent builds; refs #72)
 
 - `scripts/independent_build.py check|build` builds a canonical production on FableCut or Kdenlive/MLT. The backend is never chosen silently. Negotiation covers every element and the whole plan. Unsupported elements are refused by name. Rendered overlays are counted apart from native elements. Staging and rendering each run as measured processes with build_receipt /2 receipts. Renders are checked with ffprobe.
