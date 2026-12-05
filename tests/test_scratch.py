@@ -83,6 +83,44 @@ class JobDirs(unittest.TestCase):
                 raise RuntimeError("step failed")
         self.assertFalse(Path(d.path).exists())
 
+    def test_disconnect_and_replacement_does_not_remove_another_job_folder(self):
+        with SC.job_dir("disconnect", quiet=True) as d:
+            original = d.path.with_name("detached-job")
+            d.path.rename(original)
+            with self.assertRaises(S.StorageRefused):
+                d.check()
+            original.rename(d.path)
+            self.assertGreaterEqual(d.check(), 0)
+            d.path.rename(original)
+            write(d.path / "unrelated", 8)
+            with self.assertRaises(S.StorageRefused):
+                d.check()
+        self.assertTrue((d.path / "unrelated").is_file())
+
+    def test_drive_path_replacement_during_gate_does_not_create_a_standin(self):
+        media = ROOT / "drive"
+        media.mkdir(parents=True)
+        detached = ROOT / "detached"
+
+        def detach(*_args, **_kwargs):
+            media.rename(detached)
+            media.mkdir()
+            return {"tier": "external"}
+
+        with mock.patch.object(S, "gate", side_effect=detach):
+            with self.assertRaises(S.StorageRefused):
+                with SC.job_dir("disconnect-before-create", root=media / "previews", quiet=True):
+                    self.fail("job accepted the replacement path")
+        self.assertFalse((media / "previews").exists())
+
+    def test_io_limit_is_shared_by_scratch_jobs_on_the_same_device(self):
+        with SC.job_dir("first", quiet=True, io_limit=1):
+            with self.assertRaisesRegex(S.StorageRefused, "already has"):
+                with SC.job_dir("second", root=ROOT / "another", quiet=True, io_limit=1):
+                    self.fail("same device accepted another I/O job")
+        with SC.job_dir("after-release", quiet=True, io_limit=1) as d:
+            self.assertTrue(d.path.is_dir())
+
     def test_budget_refuses_past_the_limit(self):
         with self.assertRaises(SC.BudgetExceeded):
             with SC.job_dir("sim", budget_gib=2 * MB / SC.GIB, quiet=True) as d:

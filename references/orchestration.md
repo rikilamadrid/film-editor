@@ -34,3 +34,19 @@ Confirm the intended project ID and, for sequence-targeted work, the active sequ
 ## Record actual work
 
 Keep the dispatch record with the project in its existing state or task record. Record actual agent or thread ID, harness and mechanism, model and reasoning setting when exposed, owned outputs, dependencies, start and end times, and current status. Record further runs separately when a worker resumes. Mark fields the harness does not expose as unknown. Report concurrency from overlapping observed intervals and name any planned work that ran serially. Preserve the project and harness handoff procedure in `environments.md`.
+
+For a phase with explicit completion evidence, the coordinator uses the existing `session.py task` record under the project lease.
+
+```sh
+session.py task start --project ROOT --id picture-lock-v02 --criteria editing/review-v02.json
+session.py task dispatch --project ROOT --id picture-lock-v02 --worker-id AGENT --run-id RUN \
+  --mechanism native --files editing/review-v02.json
+session.py task complete-worker --project ROOT --id picture-lock-v02 --worker-id AGENT --run-id RUN \
+  --evidence editing/review-v02.json
+session.py task done --project ROOT --id picture-lock-v02
+```
+
+- The coordinator can make a small correction directly. Phases permit one active worker run by default. `--max-workers` raises the limit for independent work. `--application premiere` binds an owner phase to the current Premiere lease generation. Reclaim the phase after a new lease is established. The other Adobe adapters continue to use their operation-level leases.
+- When the harness exposes routing choices, pass a `--routing` JSON snapshot with `harness`, `default_model` and `models` mapping available model IDs to available effort strings. Set `--profile mechanical`, `standard` or `complex` for the preferred effort, or request a discovered `--model` and `--effort` explicitly. Record actual settings with `--actual-model` and `--actual-effort` at completion when exposed by the harness. Requested and observed settings are recorded independently.
+- Capture an observable budget with `--budget-tokens` and usage with `--observed-tokens`. The run record preserves an overage and the phase records peak active workers. Unavailable settings or counts are recorded as unknown.
+- Settle a run from its harness completion with both IDs and its owned outputs. The task record hashes the evidence at completion and checks it again before closing the phase. Use `--reuse-evidence` when an existing proof still applies. Use `--outcome failed` or `cancelled` with a note when the run stopped without its outputs. Resume through `task list` and `task reclaim` when the old owner is confirmed gone. Reclaim keeps the active run records available for reconciliation. The record launches no polling processes.

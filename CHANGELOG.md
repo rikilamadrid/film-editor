@@ -6,7 +6,7 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
-## Unreleased
+## 1.17.0 — 2026-12-05
 
 ### Added (Creative Lab)
 
@@ -25,7 +25,7 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 - `scripts/story_review.py`: plan QA for cropped story details, titles that cover a detail or leave the phone safe area, small type, missing entrance or exit, reading time, dangling graphics, flash shots, static holds, monotone pacing and missing or misordered story beats; creative reviews as dated records bound to the export's sha256 (story, framing, pacing, title lifecycle and sound, evidenced passes, independent reviewer), evidence carry-over for unchanged spans, and bounded reusable listening extracts. `delivery.py check` validates a `creative_review.record` against the final master.
 
-### Added
+### Added (native build integrity and host memory)
 
 - Host memory gate for native builds (`scripts/host_memory.py`, issue #47 P0). Between items and before every import batch, `native_build.py` reads system memory pressure, swap use and growth, and the Premiere process's resident size (read-only), and pauses with exit 8 when the host is unsafe. Bounded runs (`--max-ops`), verified periodic checkpoints (`--checkpoint-every`, saved only under `--save`), a resume that refuses a timeline older than the last checkpoint, and a recycle-preconditions verifier that never touches an application.
 
@@ -47,6 +47,24 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ### Changed (Creative Lab)
 - Kit exits are no longer a uniform 0.55 s fade; existing specs re-rendered with this kit move differently at the end. Use `"exit": "legacy"` to reproduce the old output.
+
+### Fixed (Studio Evolution increment 01, audio measurement integrity)
+- Export QA fails when FFmpeg cannot complete the required loudness and true-peak measurements. Native finishing stops before gain correction or publication when it lacks a usable measurement. A successful measurement of digital silence is reported separately.
+
+### Added (Studio Evolution increment 04, contextual media and factual integrity)
+- The media catalogue reports enumeration and retrieval apart from local sample decode and content inspection. Context search can use recorded signage or timestamped acoustic classifier candidates. Song and title checks also detect out-of-bounds chapters and undocumented repeats of a source range.
+
+### Fixed (Studio Evolution increment 04, contextual media and factual integrity)
+- Photos retrieval can publish originals on volumes without hard links. Managed copies preserve per-original provenance, and an interrupted exclusive copy leaves an existing destination intact.
+
+### Added (Studio Evolution increment 05, storage and retention)
+- Export QA can register verified editions for a reversible retention plan that keeps the latest and a rollback per format and protects approved, shared and unknown assets. Native finish records its export rounds as they arrive. FFmpeg previews use owned, budgeted scratch and a device-specific I/O reservation.
+
+### Added (Studio Evolution increment 06, phase and worker orchestration)
+- Session tasks can track phase completion evidence and worker runs by their harness identities. Phase records preserve requested and observed routing, budgets, concurrency and application ownership across a handoff.
+
+### Fixed (Studio Evolution increment 07, native portability and independent fallback)
+- Premiere hand-off probes the actual interchange movie against its recorded metadata. Offline relink preserves URL encoding when restored folders contain reserved characters, and the synthetic recovery flow verifies analysis, XML references and an FFmpeg preview. Adobe readiness reports a denied Automation probe before recipe dispatch.
 
 
 ## 1.16.1 — 2026-12-03

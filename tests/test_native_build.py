@@ -20,7 +20,7 @@ sys.path.insert(0, str(SKILL / "scripts"))
 from test_build_resume import PNG  # noqa: E402
 import native_build as nb  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fe_testkit import ModuleEnv  # noqa: E402
+from fe_testkit import ModuleEnv, fake_audio_meter  # noqa: E402
 # storage gate: tests are not a low-disk production. Applied while the tests run, never at import (fe_testkit)
 ENV = ModuleEnv(FILM_EDITOR_STORAGE_POLICY=os.environ.get("FILM_EDITOR_STORAGE_POLICY") or str(Path(__file__).resolve().parent / "fixtures" / "storage-policy-tests.json"))
 ENV.install(globals())
@@ -713,11 +713,47 @@ class Finish(unittest.TestCase):
         qa = json.loads(Path(f"{self.out}.qa.json").read_text())
         self.assertTrue(qa["loudness_ok"] and qa["true_peak_ok"], qa)
         self.assertGreaterEqual(len(qa["rounds"]), 2)                  # corrected, then re-exported and measured
+        for n in range(1, len(qa["rounds"]) + 1):
+            path = nf.round_path(self.out, n)
+            record = json.loads(Path(f"{path}.round.json").read_text())
+            self.assertEqual(record["round"], n)
+            self.assertEqual(record["sha256"], nf.file_sha256(path if path.exists() else self.out))
         self.assertAlmostEqual(nf.measure(self.out)["I"], qa["final"]["I"], places=1)
         vols = self.volume_calls()
         self.assertEqual(len(vols), 4)
         self.assertEqual(len({v["volumeDb"] for v in vols}), 1)        # one delta for every track: balance kept
         self.assertTrue(self.out.exists())
+
+    def test_invalid_audio_measurement_stops_before_gain_or_publish(self):
+        summary = "Summary:\n  Integrated loudness:\n    I: -22 LUFS\n  Loudness range:\n    LRA: 1.0 LU\n"
+        peak = "  True peak:\n    Peak: -10.0 dBFS"
+        for label, stderr, status in (
+            ("partial decode", summary + peak, 1),
+            ("missing peak", summary, 0),
+            ("digital silence", summary + "  True peak:\n    Peak: -inf dBFS", 0),
+        ):
+            with self.subTest(label=label):
+                self.out = self.tmp / "exports" / f"{label}.wav"
+                self.log.unlink(missing_ok=True)
+                rc, out, err = self.finish(PATH=fake_audio_meter(self.tmp, stderr, status))
+                self.assertEqual(rc, 2, out + err)
+                self.assertTrue(self.exported())
+                self.assertEqual(self.volume_calls(), [])
+                self.assertFalse(self.out.exists())
+                self.assertFalse(Path(f"{self.out}.qa.json").exists())
+
+    def test_measurement_rejects_split_summary_after_audio_format_change(self):
+        pieces = []
+        for rate in (44100, 48000):
+            part = self.tmp / f"part-{rate}.aac"
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", f"sine=r={rate}:d=1",
+                            "-c:a", "aac", "-f", "adts", str(part)], check=True)
+            pieces.append(part.read_bytes())
+        stream = self.tmp / "format-change.aac"
+        stream.write_bytes(b"".join(pieces))
+        with self.assertRaises(nb.BuildError) as error:
+            nf.measure(stream)
+        self.assertEqual(error.exception.code, 2)
 
     def test_never_overwrites_an_export(self):
         self.out.parent.mkdir(parents=True)

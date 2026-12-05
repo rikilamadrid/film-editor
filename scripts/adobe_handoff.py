@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 import math
+import subprocess
 from fractions import Fraction
 from pathlib import Path
 
@@ -19,6 +20,14 @@ from adobe_common import AdobeError, atomic_json
 
 ALPHA_FORMATS = ('rgba', 'argb', 'bgra', 'abgr', 'yuva', 'gbrap')
 REC709 = ('bt709', 'unknown', 'unspecified', '', None)
+
+
+def probe_movie(path):
+    result = subprocess.run(['ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json', str(path)],
+                            capture_output=True, text=True, timeout=60)
+    if result.returncode or result.stderr.strip():
+        raise AdobeError('The interchange movie could not be probed: ' + result.stderr.strip()[-180:])
+    return json.loads(result.stdout)
 
 
 def rate(value):
@@ -54,7 +63,7 @@ def check(package, sequence_fps, sequence_size):
     target = out / 'premiere-handoff.json'
     if target.is_symlink():
         raise AdobeError('premiere-handoff.json must not be a symlink')
-    probe = evidence.get('probe') or {}
+    probe = probe_movie(movie)
     video = next((s for s in probe.get('streams', []) if s.get('codec_type') == 'video'), None)
     if not video:
         raise AdobeError('Render evidence has no video stream')
@@ -78,6 +87,11 @@ def check(package, sequence_fps, sequence_size):
     size = (video.get('width'), video.get('height'))
     record('frame size', size == (width, height), f'render {size[0]}x{size[1]}, sequence {width}x{height}'
            + ('' if size == (width, height) else ' (place at 100 % only when sizes match; rebuild at the sequence size)'))
+    reported = next((s for s in (evidence.get('probe') or {}).get('streams', []) if s.get('codec_type') == 'video'), {})
+    fields = ('codec_name', 'profile', 'pix_fmt', 'width', 'height', 'avg_frame_rate', 'r_frame_rate',
+              'color_primaries', 'color_transfer', 'color_space')
+    changed = [key for key in fields if video.get(key) != reported.get(key)]
+    record('render metadata', not changed, 'matches recorded evidence' if not changed else 'different fields: ' + ', '.join(changed))
     tags = {k: video.get(k) for k in ('color_primaries', 'color_transfer', 'color_space')}
     tagged_other = {k: v for k, v in tags.items() if v not in REC709}
     record('colour', not tagged_other, 'untagged or Rec. 709' if not tagged_other else 'tagged ' + json.dumps(tagged_other)
@@ -96,6 +110,9 @@ def check(package, sequence_fps, sequence_size):
                   'Verify with export_frame at the busiest frame of the overlay and with verify_export.py on the exported film.',
               ],
               'scope': 'offline metadata check of the decoded render; Premiere import and on-picture approval are separate'}
+    with movie.open('rb') as handle:
+        if hashlib.file_digest(handle, 'sha256').hexdigest() != evidence['output_sha256']:
+            raise AdobeError('The interchange movie changed during hand-off verification')
     atomic_json(target, result)
     return result
 
@@ -118,7 +135,7 @@ def main(argv=None):
     a = p.parse_args(argv)
     try:
         result = check(a.package, a.sequence_fps, a.sequence_size)
-    except (AdobeError, OSError, ValueError, KeyError) as exc:
+    except (AdobeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         p.exit(2, str(exc) + '\n')
     print(json.dumps(result, indent=2))
     raise SystemExit(0 if result['status'] == 'ready' else 1)

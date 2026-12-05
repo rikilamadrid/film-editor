@@ -17,6 +17,8 @@ let KEEP: Set<String> = ["cheering", "applause", "crowd", "laughter", "baby_laug
 
 final class Obs: NSObject, SNResultsObserving {
     var events: [[String: Any]] = []
+    var error: Error?
+    func request(_ request: SNRequest, didFailWithError error: Error) { self.error = error }
     func request(_ request: SNRequest, didProduce result: SNResult) {
         guard let r = result as? SNClassificationResult else { return }
         var c: [String: Double] = [:]
@@ -41,6 +43,7 @@ for line in lines {
         req.windowDuration = CMTime(seconds: 1.5, preferredTimescale: 48000)
         req.overlapFactor = 0.5
         let o = Obs(); try an.add(req, withObserver: o); an.analyze()
+        if let error = o.error { throw error }
         let d = try JSONSerialization.data(withJSONObject: ["clip": clip, "events": o.events])
         out.write(d); out.write("\n".data(using: .utf8)!)
     } catch { FileHandle.standardError.write("\(clip): \(error)\n".data(using: .utf8)!) }

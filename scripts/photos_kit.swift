@@ -15,7 +15,7 @@
 // 64 usage error. Subcommands are dispatched by name; none writes inside a .photoslibrary package.
 // export (media_catalog.py fetch) writes a hidden temporary name in DIR with PHAssetResourceManager.writeData, checks
 // the byte count, makes the file read-only (0444) and publishes it exclusively under NAME (default: the resource's
-// original file name) with link(2), then removes the temporary name and prints "<path> <bytes>". Same exit codes as
+// original file name) with an exclusive rename, which needs no hard-link support. Prints "<path> <bytes>". Same exit codes as
 // hash; 64 also for a destination inside a .photoslibrary package or a NAME with a path separator. An existing NAME
 // is never replaced or accepted (exit 1, also when it appears during the download): media_catalog.py verifies an
 // existing copy by SHA-256 (`hash`) before adopting it.
@@ -24,6 +24,7 @@
 // Authorization is only ever read (PHPhotoLibrary.authorizationStatus(for: .readWrite)), never requested:
 // a request would show a dialog that a non-interactive agent cannot answer.
 import CryptoKit
+import Darwin
 import Foundation
 import Photos
 
@@ -187,7 +188,7 @@ func export(_ args: [String]) {
     }
     let final = dir.appendingPathComponent(name)
     var st = stat()
-    if lstat(final.path, &st) == 0 {                    // checked again, atomically, by link() below
+    if lstat(final.path, &st) == 0 {                    // checked again by the exclusive rename below
         fail("error: \(final.path) exists; not overwritten (verify it by hash before adopting it)", 1)
     }
     let tmp = dir.appendingPathComponent(".\(name).\(getpid()).part")
@@ -210,13 +211,12 @@ func export(_ args: [String]) {
         let e = errno; _ = unlink(tmp.path)
         fail("error: cannot make \(tmp.path) read-only: \(String(cString: strerror(e)))", 1)
     }
-    // exclusive publish: link(2) fails with EEXIST instead of replacing a file that appeared during the download
-    if link(tmp.path, final.path) != 0 {
+    // Both names are on the same volume. An exclusive rename also works without hard links.
+    if renamex_np(tmp.path, final.path, UInt32(RENAME_EXCL)) != 0 {
         let e = errno; _ = unlink(tmp.path)
         fail(e == EEXIST ? "error: \(final.path) exists; not overwritten"
                          : "error: cannot publish \(final.path): \(String(cString: strerror(e)))", 1)
     }
-    _ = unlink(tmp.path)
     print(final.path, want)
 }
 

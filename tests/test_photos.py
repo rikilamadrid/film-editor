@@ -2,6 +2,7 @@
 """Apple Photos import tests with a fake osxphotos. No Photos library, personal fixtures or network."""
 import contextlib
 import datetime
+import errno
 import io
 import json
 import time
@@ -98,7 +99,7 @@ class PhotosTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.addCleanup(lambda: [p.chmod(0o644) for p in self.root.rglob('*') if p.is_file()])
 
     def run_cli(self, fake, *args):
@@ -111,6 +112,33 @@ class PhotosTests(unittest.TestCase):
     def manifest(self):
         return json.loads((self.root / P.MANIFEST).read_text())
 
+    def test_no_hardlinks_copy_keeps_other_files_and_cleans_failed_copy(self):
+        staged = self.root / "seed.jpg"
+        staged.write_bytes(b"original")
+        dest = self.root / "copies"
+        dest.mkdir()
+        final = dest / staged.name
+        def partial_copy(source, target, _length):
+            target.write(source.read(2))
+            raise OSError(errno.ENOSPC, "synthetic full volume")
+
+        with patch.object(P.os, "link", side_effect=OSError(errno.ENOTSUP, "no hardlinks")):
+            with patch.object(P.shutil, "copyfileobj", side_effect=partial_copy), self.assertRaises(OSError):
+                P.publish(self.root, dest.name, staged, "abcdef01", set())
+            self.assertFalse(final.exists())
+            self.assertEqual(P.publish(self.root, dest.name, staged, "abcdef01", set())["bytes"], 8)
+            self.assertEqual(final.read_bytes(), staged.read_bytes())
+
+        final.chmod(0o644)
+        final.unlink()
+        def race(*_args):
+            final.write_bytes(b"another owner")
+            raise OSError(errno.ENOTSUP, "no hardlinks")
+
+        with patch.object(P.os, "link", side_effect=race), self.assertRaises(FileExistsError):
+            P.publish(self.root, dest.name, staged, "abcdef01", set())
+        self.assertEqual(final.read_bytes(), b"another owner")
+
     def test_missing_osxphotos_is_a_clear_block_and_never_installs(self):
         with patch.dict(os.environ, {'FILM_EDITOR_OSXPHOTOS': ''}), patch.object(P.shutil, 'which', return_value=None), \
                 patch.object(P, 'RUN', side_effect=AssertionError('no subprocess without osxphotos')):
@@ -120,6 +148,27 @@ class PhotosTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn('missing dependency: osxphotos', err.getvalue())
         self.assertIn('never', err.getvalue())
+
+    def test_primary_uses_the_original_name_when_companion_has_the_same_size(self):
+        class CompanionFirst(FakeOsxphotos):
+            def __call__(self, cmd, **kw):
+                result = super().__call__(cmd, **kw)
+                if cmd[1] == 'export':
+                    report = Path(cmd[cmd.index('--report') + 1])
+                    report.write_text(json.dumps(list(reversed(json.loads(report.read_text())))))
+                return result
+
+        rc, imported, err = self.run_cli(CompanionFirst([LIBRARY[1]]), 'import', *WINDOW)
+        self.assertEqual(rc, 0, err)
+        photo, = imported['assets']
+        self.assertEqual((self.root / photo['local_path']).read_bytes(), b'photo-two')
+        self.assertEqual((self.root / photo['companions'][0]['local_path']).read_bytes(), b'live-part')
+
+        altered = dict(LIBRARY[1], uuid='AAAA1111-0000-0000-0000-000000000057', _data=b'short')
+        rc, imported, err = self.run_cli(CompanionFirst([altered]), 'import', *WINDOW)
+        self.assertEqual(rc, 2, err)
+        self.assertTrue(any(row['uuid'] == altered['uuid'] and 'size differs' in row['reason']
+                            for row in imported['unresolved_assets']))
 
     def test_inspect_is_read_only_and_reports_what_it_would_download(self):
         fake = FakeOsxphotos(LIBRARY)

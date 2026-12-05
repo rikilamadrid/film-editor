@@ -14,6 +14,9 @@ Not a test module (the name does not match test*.py). Each test file must pass b
 """
 import json
 import os
+import shlex
+import shutil
+import sys
 import tempfile
 import unittest
 os.environ.setdefault("SPLICE87_APP_BOUNDARY", "fake")   # unit tests never launch or drive real apps
@@ -22,6 +25,21 @@ os.environ.setdefault("FILM_EDITOR_MEMORY_SAMPLES", os.path.join(os.path.dirname
                                                                  "fixtures", "memory-healthy.jsonl"))
 
 UNSET = object()
+
+
+def fake_audio_meter(folder, stderr, status=0):
+    """Intercept EBU R128 invocations and run real FFmpeg for all other subprocesses."""
+    ffmpeg = shutil.which("ffmpeg")
+    wrapper = folder / "ffmpeg"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        f"  *ebur128=peak=true*) printf '%s\\n' {shlex.quote(stderr)} >&2; exit {status} ;;\n"
+        f'  *) exec {shlex.quote(ffmpeg)} "$@" ;;\n'
+        "esac\n"
+    )
+    wrapper.chmod(0o755)
+    return os.pathsep.join((str(folder), os.environ["PATH"]))
 
 
 class ModuleEnv:

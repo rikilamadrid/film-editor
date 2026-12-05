@@ -4,7 +4,7 @@ description: SPLICE 87 (formerly Film Editor) — an autonomous creative studio 
 license: MIT
 compatibility: Designed for Claude Code and Codex on macOS. Premiere editing needs Adobe Premiere Pro with the prmcp premiere-connector MCP server and panel; analysis, music, audio and QA scripts need Python 3.11+ and ffmpeg/ffprobe; motion graphics and OCR use Swift on macOS.
 metadata:
-  version: "1.16.1"
+  version: "1.17.0"
   author: "Lamadrid Labs"
   repository: "https://github.com/rikilamadrid/splice87"
 ---
@@ -29,7 +29,7 @@ Skill files live next to this one (`references/`, `assets/templates/`, `scripts/
 
 - **Premiere connector** (`premiere-connector` MCP server from prmcp, plus its panel open in Premiere). `scripts/session.py connector --check` shows whether this machine's server path is recorded; `session.py startup --project <root>` proves it live and takes the exclusive lease (required at every production start). Without it, say plainly that timeline editing, frame export from Premiere and Premiere exports are unavailable. Do not substitute an FFmpeg render for a Premiere edit the director asked for. Analysis, catalogues, treatments, paper edits, music analysis and QA of existing exports still work; offer those, and offer an FFmpeg preview only as a labelled sketch, never as the edit.
 - **ffmpeg/ffprobe** for analysis, audio and QA scripts; **Swift** (macOS) for `motion_render.swift`, `ocr_frames.swift`, `vision_dense.swift` and `sound_events.swift`. A local VLM server (llama.cpp) is optional, for attribute and per-frame questions only. If one is missing, the script says so; report it and ask before installing anything.
-- Never report a timeline edit, render or export as done until it has been re-read or measured (`get_timeline_clips`, `verify_export.py`).
+- Never report a timeline edit, render or export as done until it has been re-read or measured (`get_timeline_clips`, `verify_export.py`). Resolve failed audio measurements before delivery and use the audio review guidance in `references/delivery-qa.md` for listening approval.
 
 ## Routing
 

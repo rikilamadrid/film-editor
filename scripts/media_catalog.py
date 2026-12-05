@@ -43,12 +43,14 @@ Commands
             assets.photos_evidence for catalogued files inside the project
   dupes     CATALOG               duplicate groups: same managed-copy hash, or same name and size across sources
   status    CATALOG               coverage of every processing stage
+  decode    CATALOG               decode one local picture frame per available asset without writing media
+  sound     CATALOG --asset ID --sha256 HASH --events FILE    record local acoustic classifier candidates
   query     CATALOG SQL           read-only convenience
 
 Nothing here writes to a Photos library or a source folder. osxphotos is only run with `query`.
 See references/media-sources.md.
 """
-import argparse, datetime as dt, hashlib, json, os, re, shutil, sqlite3, subprocess, sys, time
+import argparse, datetime as dt, hashlib, json, math, os, re, shutil, sqlite3, subprocess, sys, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -91,7 +93,8 @@ CREATE INDEX IF NOT EXISTS mom_asset ON moments(asset_id);
 # Columns other tools add on demand (triage_sheets: code; boundaries: window/role columns).
 EXTRA_COLS = (("meta", "TEXT"), ("poster", "TEXT"), ("triage", "TEXT"), ("priority", "REAL"), ("code", "TEXT"),
               ("in_window", "INTEGER"), ("excluded", "TEXT"), ("subject_role", "TEXT"), ("role_basis", "TEXT"),
-              ("photos_id", "TEXT"), ("resource_size", "INTEGER"), ("photos_evidence", "TEXT"))
+              ("photos_id", "TEXT"), ("resource_size", "INTEGER"), ("photos_evidence", "TEXT"),
+              ("decode_state", "TEXT DEFAULT 'pending'"), ("decode_stamp", "TEXT"), ("decode_error", "TEXT"))
 VIDEO_EXT = {".mov", ".mp4", ".m4v", ".mts"}
 MEDIA_EXT = VIDEO_EXT | {".heic", ".jpg", ".jpeg", ".png", ".dng"}
 
@@ -214,7 +217,8 @@ def index_records(a, libhash):
                          created=when.isoformat(timespec="seconds") if when else None,
                          original_filename=p["name"], filesize=p.get("size"),
                          src_fingerprint="pk:" + hashlib.sha1(json.dumps(sig).encode()).hexdigest()[:16],
-                         in_cloud_only=int(p.get("local") is False), photos_id=p["id"], resource_size=p.get("size"),
+                         in_cloud_only=None if p.get("local") is None else int(not p["local"]),
+                         photos_id=p["id"], resource_size=p.get("size"),
                          meta=dict(duration=p.get("dur") or None, resources=len(rows)))
     return out, doc
 
@@ -325,7 +329,9 @@ def discover_photos(con, a):
         if ch:
             changed += 1
             con.execute("UPDATE assets SET fetch_state='pending', probe_state='pending', tech_state='pending', "
-                        "transcribe_state='pending', visual_state='pending' WHERE id=?", (aid,))
+                        "transcribe_state='pending', visual_state='pending', decode_state='pending', "
+                        "decode_stamp=NULL, decode_error=NULL WHERE id=?", (aid,))
+            con.execute("DELETE FROM segments WHERE asset_id=? AND kind='sound'", (aid,))
     con.commit()
     res = dict(source="photos", via="+".join(via), library=str(lib), returned=len(recs), new=new, already=seen,
                changed=changed)
@@ -344,7 +350,8 @@ def discover_fs(con, a):
         if p.suffix.lower() not in MEDIA_EXT or any(part.startswith(".") for part in rel.parts) or not p.is_file():
             continue
         st = p.stat(); aid = "fs:" + hashlib.sha1(str(p).encode()).hexdigest()[:16]
-        fp = f"{st.st_size}:{int(st.st_mtime)}"
+        old_format = f"{st.st_size}:{int(st.st_mtime)}"
+        fp = decode_stamp(st)
         kind = "video" if p.suffix.lower() in VIDEO_EXT else "photo"
         old = con.execute("SELECT src_fingerprint FROM assets WHERE id=?", (aid,)).fetchone()
         if old is None:
@@ -356,11 +363,15 @@ def discover_fs(con, a):
             new += 1
         else:
             seen += 1
-            if old[0] != fp:
+            if old[0] == old_format:
+                con.execute("UPDATE assets SET src_fingerprint=? WHERE id=?", (fp, aid))
+            elif old[0] != fp:
                 changed += 1
                 con.execute("UPDATE assets SET src_fingerprint=?, filesize=?, changed=1, probe_state='pending', "
-                            "tech_state='pending', transcribe_state='pending', visual_state='pending' WHERE id=?",
+                            "tech_state='pending', transcribe_state='pending', visual_state='pending', "
+                            "decode_state='pending', decode_stamp=NULL, decode_error=NULL WHERE id=?",
                             (fp, st.st_size, aid))
+                con.execute("DELETE FROM segments WHERE asset_id=? AND kind='sound'", (aid,))
             con.execute("UPDATE assets SET last_seen=? WHERE id=?", (t, aid))
     con.commit()
     res = dict(source="fs", dir=str(root), new=new, already=seen, changed=changed)
@@ -603,6 +614,90 @@ def probe(con, a):
     con.commit(); print(json.dumps(dict(probed=n, considered=len(rows))))
 
 
+def decode_stamp(st):
+    return f"{st.st_dev}:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}"
+
+
+def decode(con, _args):
+    need("ffmpeg", "Install FFmpeg (macOS: brew install ffmpeg) and retry.")
+    rows = con.execute("SELECT id, local_path, decode_state, decode_stamp FROM assets WHERE fetch_state='done' "
+                       "AND local_path IS NOT NULL AND privacy='ok' ORDER BY id").fetchall()
+    counts = dict(sampled=0, reused=0, errors=0)
+    for aid, local_path, state, old_stamp in rows:
+        path = Path(local_path).resolve()
+        stamp = None
+        try:
+            stamp = decode_stamp(path.stat())
+            if stamp == old_stamp and state == "sampled":
+                counts["reused"] += 1
+                continue
+            sample = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", path,
+                                     "-map", "0:v:0", "-vf", "scale=2:2,format=gray", "-frames:v", "1",
+                                     "-threads", "1", "-f", "rawvideo", "-"], capture_output=True, timeout=30)
+            if sample.returncode or sample.stderr or len(sample.stdout) != 4:
+                raise ValueError("could not decode a picture sample")
+            if stamp != decode_stamp(path.stat()):
+                raise ValueError("media changed during sample decode")
+            state, error = "sampled", None
+            counts["sampled"] += 1
+        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+            state, error = "error", str(e)[:400]
+            counts["errors"] += 1
+        sound = con.execute("SELECT src FROM segments WHERE asset_id=? AND kind='sound' LIMIT 1", (aid,)).fetchone()
+        if sound:
+            try:
+                current = "sound-analysis:" + PL.sha256_file(path)
+            except OSError:
+                current = None
+            if sound[0] != current:
+                con.execute("DELETE FROM segments WHERE asset_id=? AND kind='sound'", (aid,))
+        con.execute("UPDATE assets SET decode_state=?, decode_stamp=?, decode_error=? WHERE id=?",
+                    (state, stamp, error, aid))
+        con.commit()
+    print(json.dumps(counts))
+    return int(bool(counts["errors"]))
+
+
+def index_sound(con, a):
+    row = con.execute("SELECT local_path, duration FROM assets WHERE id=? AND fetch_state='done' "
+                      "AND probe_state='done' AND privacy='ok' AND audio=1", (a.asset,)).fetchone()
+    if not row or not row[0] or not row[1]:
+        sys.exit("sound indexing needs an available, probed audio-bearing catalogue asset")
+    path, duration = Path(row[0]), row[1]
+    try:
+        before = decode_stamp(path.stat())
+        if PL.sha256_file(path) != a.sha256:
+            raise ValueError("asset bytes differ from the sound analysis input SHA-256")
+        dataset = [json.loads(line) for line in Path(a.events).read_text().splitlines() if line.strip()]
+        matches = [record for record in dataset if isinstance(record, dict) and record.get("clip") == a.asset]
+        if len(matches) != 1 or not isinstance(matches[0].get("events"), list):
+            raise ValueError("sound event file needs exactly one row named by the catalogue asset ID")
+        if matches[0].get("media_sha256") != a.sha256:
+            raise ValueError("sound events do not record the current media SHA-256")
+        samples = {}
+        for event in matches[0]["events"]:
+            if not isinstance(event, dict):
+                raise ValueError("invalid acoustic event")
+            t, labels = event.get("t"), event.get("c")
+            if type(t) not in (int, float) or not math.isfinite(t) or not 0 <= t < duration or not isinstance(labels, dict):
+                raise ValueError("invalid acoustic sample time or labels")
+            for label, score in labels.items():
+                if not label.strip() or type(score) not in (int, float) or not 0 <= score <= 1:
+                    raise ValueError("invalid acoustic label or confidence")
+                key = (t, label)
+                samples[key] = max(score, samples.get(key, 0))
+        if decode_stamp(path.stat()) != before:
+            raise ValueError("asset changed while indexing acoustic events")
+    except (OSError, ValueError) as e:
+        sys.exit(f"sound: {e}")
+    source = f"sound-analysis:{a.sha256}"
+    with con:
+        con.execute("DELETE FROM segments WHERE asset_id=? AND kind='sound'", (a.asset,))
+        con.executemany("INSERT INTO segments(asset_id,t0,t1,kind,text,conf,src) VALUES(?,?,?,'sound',?,?,?)",
+                        ((a.asset, t, t, label, score, source) for (t, label), score in sorted(samples.items())))
+    print(json.dumps({"sound_samples": len(samples), "asset": a.asset}))
+
+
 # ---------------------------------------------------------------- posters (experimental)
 def posters(con, a):
     """Poster frames for assets that have no source preview (the fs source). Photos keep their own."""
@@ -712,8 +807,10 @@ def status(con, a):
     q = lambda s: con.execute(s).fetchall()
     out = {
         "assets": q("SELECT kind, count(*), round(sum(filesize)/1e9,2) FROM assets GROUP BY kind"),
+        "enumeration": q("SELECT source, kind, in_cloud_only, count(*) FROM assets GROUP BY 1,2,3"),
         "fetch": q("SELECT kind, fetch_state, count(*) FROM assets GROUP BY 1,2"),
         "probe": q("SELECT probe_state, count(*) FROM assets WHERE kind='video' GROUP BY 1"),
+        "decode": q("SELECT kind, decode_state, count(*) FROM assets GROUP BY 1,2"),
         "tech": q("SELECT tech_state, count(*) FROM assets WHERE kind='video' GROUP BY 1"),
         "transcribe": q("SELECT transcribe_state, count(*) FROM assets WHERE kind='video' GROUP BY 1"),
         "visual": q("SELECT visual_state, count(*) FROM assets WHERE kind='video' GROUP BY 1"),
@@ -757,7 +854,7 @@ def query(a):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("init", "discover", "fetch", "probe", "posters", "status", "privacy", "evidence", "dupes", "query"):
+    for name in ("init", "discover", "fetch", "probe", "decode", "sound", "posters", "status", "privacy", "evidence", "dupes", "query"):
         p = sp.add_parser(name); p.add_argument("catalog")
         if name in ("discover", "fetch"):
             p.add_argument("--photokit", help="PhotoKit helper binary (default: compile scripts/photos_kit.swift)")
@@ -780,6 +877,10 @@ def main(argv=None):
                            help="run although the storage gate refuses (only on the director's explicit word)")
         if name == "posters":
             p.add_argument("--dest", required=True); p.add_argument("--force", action="store_true")
+        if name == "sound":
+            p.add_argument("--asset", required=True)
+            p.add_argument("--sha256", required=True, help="SHA-256 of the bytes that were analysed")
+            p.add_argument("--events", required=True, help="action_events.py --analyse JSONL keyed by catalogue asset ID")
         if name == "privacy":
             p.add_argument("--hold-albums"); p.add_argument("--hold-words")
             p.add_argument("--hold", help="ids or codes to hold manually (comma-separated)")
@@ -795,7 +896,8 @@ def main(argv=None):
     con = db(a.catalog)
     if a.cmd == "discover":
         return (discover_photos if a.source == "photos" else discover_fs)(con, a) or 0
-    return {"init": lambda c, a: print("ok"), "fetch": fetch, "probe": probe, "posters": posters, "status": status,
+    return {"init": lambda c, a: print("ok"), "fetch": fetch, "probe": probe, "decode": decode, "sound": index_sound,
+            "posters": posters, "status": status,
             "privacy": privacy, "evidence": evidence, "dupes": dupes}[a.cmd](con, a) or 0
 
 

@@ -21,6 +21,7 @@ Exit codes: 0 ok, 2 invalid manifest or consistency problems, 1 usage or tool er
 import argparse
 import difflib
 import json
+import math
 import os
 import re
 import subprocess
@@ -343,16 +344,69 @@ def _segments_in(clip, a, b):
     return hits, max(0.0, (b - a) - covered)
 
 
+def plan_extent(plan):
+    if plan.get("duration") is not None:
+        return float(plan["duration"])
+    items = list(plan.get("audio") or []) + [v for v in plan.get("video") or []
+                                             if not v.get("song") and v.get("role") not in TITLE_ROLES]
+    ends = [float(v["t1"]) for v in items if v.get("t1") is not None]
+    for _, spec in plan.get("_packages", []):
+        for layer in spec.get("graphics_layers") or []:
+            if layer.get("role") not in TITLE_ROLES and not layer.get("song"):
+                span = _span(layer)
+                if span:
+                    ends.append(span[1])
+    return max(ends, default=0.0)
+
+
+def factual_problems(plan, seq, duration):
+    problems, ranges = [], {}
+    for i, marker in enumerate(plan.get("markers") or []):
+        if marker.get("type") != "chapter":
+            continue
+        t, length = marker.get("time", marker.get("t")), marker.get("duration", 0)
+        if (type(t) not in (int, float) or type(length) not in (int, float)
+                or not (math.isfinite(t) and math.isfinite(length) and 0 <= t < duration and 0 <= length <= duration - t)):
+            problems.append(dict(kind="chapter-bounds", sequence=seq, title=None, where=f"markers[{i}]",
+                                 why=f"chapter time or duration is outside the {duration:g}s sequence"))
+    clips = sorted(enumerate(plan.get("video") or []), key=lambda row: float(row[1].get("t0", 0)))
+    for i, clip in clips:
+        if clip.get("kind", "clip") != "clip" or not clip.get("src") or clip.get("freeze_at") is not None:
+            continue
+        t0, t1 = float(clip["t0"]), float(clip["t1"])
+        src_in = float(clip.get("sourceIn") or 0)
+        src_out = clip.get("sourceOut")
+        src_out = float(src_out) if src_out is not None else src_in + t1 - t0
+        if not (math.isfinite(src_in) and math.isfinite(src_out) and src_out > src_in):
+            continue
+        key = (clip.get("path") or clip["src"], round(src_in, 4), round(src_out, 4))
+        placements = ranges.setdefault(key, set())
+        if (t0, t1) in placements:
+            continue
+        reason = clip.get("repeat_reason")
+        if placements and not (isinstance(reason, str) and reason.strip()):
+            problems.append(dict(kind="duplicate-range", sequence=seq, title=None, where=f"video[{i}]",
+                                 why=f"{clip['src']} repeats {src_in:g}–{src_out:g}s without a repeat_reason"))
+        placements.add((t0, t1))
+    return problems
+
+
 def check(doc, plans, allow_probable=False, allow_no_titles=False):
     """plans: {sequence name: plan dict}. Every segment of the audio under each title's whole span must be that
     song. Problems: [{kind, sequence, title, why, ...}]. No titles at all is a problem unless allow_no_titles."""
     problems, titled, count = [], {}, 0
     for seq, plan in plans.items():
+        duration = plan_extent(plan)
+        problems.extend(factual_problems(plan, seq, duration))
         titles, probs = _plan_titles(plan)
         problems.extend(dict(p, sequence=seq, title=None) for p in probs)
         for t in titles:
             count += 1
             base = {"sequence": seq, "title": t["song"], "where": t["where"], "t0": t["t0"], "t1": t["t1"]}
+            if not (math.isfinite(duration) and 0 <= t["t0"] < t["t1"] <= duration):
+                kind = "no-audio" if 0 <= duration <= t["t0"] < t["t1"] < math.inf else "title-bounds"
+                problems.append(dict(base, kind=kind, why=f"title is outside the {duration:g}s sequence"))
+                continue
             for src, a, b, qa, qb in _source_ranges(plan, t["t0"], t["t1"]):
                 if src is None:
                     problems.append(dict(base, kind="no-audio", why=f"no audio under the title at {qa:.2f}-{qb:.2f} s"))

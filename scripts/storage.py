@@ -78,6 +78,7 @@ DEFAULT_POLICY = {
     "intermediate_max_age_days": 14,
     "hygiene_age_days": 1,
     "job_scratch_root": None,                         # scratch.py job folders; None: $TMPDIR/splice87-jobs
+    "per_device_io_jobs": 1,                          # adopted I/O-intensive jobs sharing one filesystem device
 }
 DISK_JOBS = {"export", "render", "package", "import", "extract", "download", "scratch"}   # scratch: scratch.py job dirs
 IN_USE_SECONDS = 3600

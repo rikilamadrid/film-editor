@@ -1,4 +1,5 @@
 import json
+import hashlib
 import os
 import sys
 import tempfile
@@ -60,12 +61,20 @@ class Holding(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.p = Path(self.tmp.name) / 'prod'
-        for d in ('exports/superseded', 'graphics/a', '00 Source'):
+        patcher = mock.patch.dict(os.environ, {'FILM_EDITOR_HOME': str(Path(self.tmp.name) / 'home')})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for d in ('exports/superseded', 'exports/qa', 'graphics/a', '00 Source'):
             (self.p / d).mkdir(parents=True)
+        (self.p / 'fixture.prproj').write_bytes(b'<PremiereData/>')
         for i in range(4):
             f = self.p / 'exports/superseded' / ('v%d.mp4' % i)
             f.write_bytes(b'x' * 100)
             os.utime(f, (1000 + i, 1000 + i))
+            (self.p / 'exports/qa' / f'v{i}.qa.json').write_text(json.dumps({
+                'edition': {'format': 'test', 'version': f'v{i + 1:02d}'},
+                'sha256': hashlib.sha256(f.read_bytes()).hexdigest(),
+                'results': [{'level': 'PASS', 'check': 'decode'}]}))
         (self.p / 'graphics/a/a.mov').write_bytes(b'y' * 500)
         (self.p / '00 Source/c.mov').write_bytes(b'z' * 900)
 

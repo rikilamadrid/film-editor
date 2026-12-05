@@ -26,7 +26,8 @@ def ff(*args):
 
 
 def py(script, *args, ok=True):
-    p = subprocess.run([sys.executable, str(SCRIPTS / script), *map(str, args)], capture_output=True, text=True)
+    env = dict(os.environ, FILM_EDITOR_HOME=str(Path(args[0]).resolve().parent / "test-home"))
+    p = subprocess.run([sys.executable, str(SCRIPTS / script), *map(str, args)], capture_output=True, text=True, env=env)
     if ok and p.returncode != 0:
         raise AssertionError(f"{script} {args}: {p.stdout}\n{p.stderr}")
     return p

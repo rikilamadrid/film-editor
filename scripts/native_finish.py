@@ -34,8 +34,8 @@ Exit codes: 0 delivered within target, 1 usage, 2 refused or tool failed, 3 conn
 """
 import argparse
 import json
+import math
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -43,27 +43,33 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from audio_qa import audio_measurement_error, parse_ebur128_summary  # noqa: E402
 import premiere_client as prc  # noqa: E402
 import song_manifest  # noqa: E402
 import storage  # noqa: E402
+import storage_plan  # noqa: E402
 from native_build import BuildError, assumed_lease, check_lease, check_open_project, read_generation  # noqa: E402
 
 
 def measure(path):
     """Integrated loudness (LUFS), loudness range (LU) and true peak (dBTP) with ffmpeg's ebur128."""
     try:
-        err = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-af", "ebur128=peak=true",
-                              "-f", "null", "-"], capture_output=True, text=True).stderr
+        result = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-loglevel", "level+info", "-xerror",
+                                 "-abort_on", "empty_output", "-i", str(path), "-vn", "-sn", "-dn",
+                                 "-af", "ebur128=peak=true", "-f", "null", "-"], capture_output=True, text=True)
     except FileNotFoundError:
         raise BuildError("ffmpeg is not installed: the export exists but cannot be measured", 2)
-    summary = err[err.rfind("Summary:"):]
-    try:
-        i = float(re.search(r"I:\s+(-?[\d.]+|-inf) LUFS", summary).group(1))
-        lra = float(re.search(r"LRA:\s+(-?[\d.]+) LU", summary).group(1))
-        tp = float(re.search(r"Peak:\s+(-?[\d.]+|-inf) dBFS", summary).group(1))
-    except AttributeError:
-        raise BuildError(f"could not measure {path}: {err.strip()[-300:]}", 2)
-    return {"I": i, "LRA": lra, "TP": tp}
+    error = audio_measurement_error(result.returncode, result.stderr)
+    if error:
+        raise BuildError(f"could not measure {path}. {error}", 2)
+    summary = parse_ebur128_summary(result.stderr)
+    if summary is None or summary["LRA"] is None:
+        raise BuildError(f"could not measure {path}: incomplete EBU R128 summary", 2)
+    if summary["TP"] == -math.inf:
+        raise BuildError(f"could not finish {path}: the measured audio stream is digitally silent", 2)
+    if not all(math.isfinite(value) for value in summary.values()):
+        raise BuildError(f"could not measure {path}: incomplete EBU R128 summary", 2)
+    return summary
 
 
 def probe(path):
@@ -93,16 +99,9 @@ def deliver(src, out):
     """Move our own round file to --out without ever replacing a file there: a hard link where the filesystem
     has them, else an exclusive-create copy (exFAT and many external drives have no hard links)."""
     try:
-        os.link(src, out)
+        storage_plan.publish_output(src, out)
     except FileExistsError:
         raise BuildError(f"{out} appeared during the run; the result stays at {src}", 1)
-    except OSError:
-        try:
-            with open(src, "rb") as fin, open(out, "xb") as fout:
-                shutil.copyfileobj(fin, fout, 1024 * 1024)
-        except FileExistsError:
-            raise BuildError(f"{out} appeared during the run; the result stays at {src}", 1)
-    os.unlink(src)
 
 
 def round_path(out, n):
@@ -179,7 +178,9 @@ def main(argv=None):
             raise BuildError("--out must be an absolute path")
         if a.rounds < 1:
             raise BuildError("--rounds must be at least 1")
-        clash = [str(p) for p in [out, *(round_path(out, n) for n in range(1, a.rounds + 1))] if p.exists()]
+        outputs = [out, *(round_path(out, n) for n in range(1, a.rounds + 1))]
+        clash = [str(p) for p in outputs + [Path(f"{p}.round.json") for p in outputs[1:]]
+                 if p.exists() or p.is_symlink()]
         if clash:
             raise BuildError(f"would overwrite {', '.join(clash)}: exports are never overwritten; bump the version")
         music_notes = music_check(a)
@@ -209,6 +210,12 @@ def main(argv=None):
                 s.call_json("export_sequence", outputPath=str(path), preset=a.preset, sequence=sq["id"])
                 if not path.is_file():
                     raise BuildError(f"export_sequence reported success but {path} does not exist", 2)
+                if lease:
+                    lease()
+                with Path(f"{path}.round.json").open("x") as record:
+                    json.dump(dict(kind="film-editor/native-export-round", sequence=a.sequence, round=n,
+                                   file=str(path), sha256=file_sha256(path), bytes=path.stat().st_size), record, indent=1)
+                    record.write("\n")
                 m = dict(measure(path), file=str(path))
                 rounds.append(m)
                 print(f"round {n}: I {m['I']} LUFS · LRA {m['LRA']} LU · TP {m['TP']} dBTP")
@@ -246,9 +253,9 @@ def main(argv=None):
         Path(f"{out}.qa.json").write_text(json.dumps(qa, indent=1) + "\n")
         print(json.dumps({k: qa[k] for k in ("final", "gain_applied_db", "loudness_ok", "true_peak_ok", "notes")}))
         return 0 if qa["loudness_ok"] and qa["true_peak_ok"] else 6
-    except (BuildError, prc.ClientError) as e:
+    except (BuildError, prc.ClientError, OSError) as e:
         print(f"native_finish: {e}", file=sys.stderr)
-        return e.code
+        return getattr(e, "code", 2)
 
 
 if __name__ == "__main__":

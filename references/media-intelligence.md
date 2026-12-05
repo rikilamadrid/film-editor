@@ -101,6 +101,8 @@ An exclusion's `status` says how sure it is: `confirmed by the director`, `infer
 
 ## Visual search (label vocabulary, Apple Vision)
 
+When OCR was recorded during indexing, `visual_search.py query "building" --visible-text "Central Arcade"` can narrow context by visible signage. Label confidences and recognized text are locators for a permitted review of the frame.
+
 When a library is too big to view clip by clip, or the director describes a shot to find ("the boats on the canal"), index it and query before opening anything. `scripts/visual_search.py` runs Apple's on-device Vision framework through `scripts/visual_index.swift` (compiled once into the data folder's `cache/bin/` by `swift_tools.py`). No model is downloaded, nothing is installed, nothing is uploaded and no URL is opened: the script and helper import no network library and call no URL.
 
 ```bash
@@ -131,6 +133,8 @@ For a fetched, permitted clip, `deep_sheets.py` samples timestamps from three so
 Every look is stored once in the catalogue's `visual` table (`asset_id`, `t0`, `t1`, `note`, `people`, `tags`, `scores`, `reviewer`, `sheet`, `created`). Poster notes use `reviewer='poster-triage'` and are replaced on re-import. For deep review, write one row per observed passage with its time range, set `visual_state='done'`, and record the environment in `reviewer`. Before viewing a sheet, check for existing notes and an unchanged digest; do not view the same material twice. Selects go to `moments` with tier (`essential`, `strong`, `useful`), in/out, categories, why, and any dialogue quoted from `segments`. No script writes deep-review rows or moments yet: the root session inserts them with Python's `sqlite3` (one writer at a time, parameterised statements, `updated` set on change), after the reviewer's notes are checked.
 
 ## Local transcription
+
+For acoustic context, run `action_events.py --analyse` with catalogue IDs as clip keys. The generated `sound_events.jsonl` records the SHA-256 of the original media used. `media_catalog.py sound CATALOG --asset ID --sha256 HASH --events SOUND.jsonl` checks that digest and adds the time, label and classifier confidence to the catalogue's `segments` table. Search with `media_catalog.py query CATALOG "SELECT asset_id,t0,conf FROM segments WHERE kind='sound' AND text='laughter'"`. This evidence describes classifier samples. Accuracy, runtime and licensing for any additional model need separate evaluation on authorized data before promotion.
 
 Optional. Needs whisper.cpp (`brew install whisper-cpp`, MIT) and a ggml model in the data folder's `models/` (default `~/.splice87/models/ggml-large-v3-turbo.bin`, about 1.6 GB; the Silero VAD model `ggml-silero-v5.1.2.bin` is optional and reduces hallucinated text in silence). The same discovery serves `song_manifest.py` (`scripts/whisper_local.py`): `--model`, else `FILM_EDITOR_WHISPER_MODEL`; `--whisper-cli`, else `FILM_EDITOR_WHISPER_CLI`, else `whisper-cli`. Both are installations: ask first, check disk, and let the director download the model. Without them, `transcribe.py` stops with `missing dependency`.
 
