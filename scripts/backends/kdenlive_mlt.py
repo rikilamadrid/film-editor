@@ -8,7 +8,7 @@ from pathlib import Path
 
 import production_model as pm
 from backend_plan import read_choice
-from backends import Unsupported
+from backends import Unsupported, audio
 from storage_plan import digest_file
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -17,21 +17,26 @@ import kdenlive_project as mapper  # noqa: E402
 from kdenlive_readback import readback as read_native  # noqa: E402
 
 BACKEND_ID = "kdenlive-mlt"
-TRACKS = ("V1", "V2", "A1", "A2")
+VIDEO_TRACKS = ("V1", "V2")   # audio tracks map onto the generator layout: A1 music + effects, A2 clip sound
 FIELDS = {
     "clips": {"media", "in", "out", "audio", "fit", "keyframes"},
     "titles": {"text", "font", "size", "color", "pos", "entrance", "exit"},
     "transitions": {"from", "to", "type"},
+    "music": {"media", "in", "out", "gain_db", "fade_in", "fade_out", "duck"},
+    "sfx": {"media", "in", "gain_db", "cue", "anchor_t", "anchor_event", "relation", "offset_ms"},
 }
+SKIPPED = {"markers": "an editorial marker: the MLT route renders and keeps no editable timeline for it"}
 METADATA = {"id", "track", "provenance", "backend", "editability", "role"}
-TIMING = {"start", "duration", "start_frame", "duration_frames", "in_frame", "out_frame"}
+TIMING = {"start", "duration", "start_frame", "duration_frames", "in_frame", "out_frame", "fade_in_frames",
+          "fade_out_frames"}
 
 
 def capabilities():
     path = ROOT / "references" / "backends" / f"{BACKEND_ID}.json"
     manifest = json.loads(path.read_text())
     manifest["editable_workflow"] = False
-    supported = {"clip", "clip.move", "title", "transition.crossfade"}
+    supported = {"clip", "clip.move", "title", "transition.crossfade", "audio.music", "audio.fade", "audio.duck",
+                 "audio.sfx"}
     candidates = manifest["ops"]["supported"]
     manifest["ops"]["supported"] = [op for op in candidates if op["op"] in supported]
     manifest["ops"]["unsupported"] += [
@@ -47,6 +52,8 @@ def plan(element):
         return Unsupported("the element requests a different backend")
     if section == "sections":
         return {"metadata": True}
+    if section in SKIPPED:
+        return {"skipped": SKIPPED[section]}
     if row.get("editability"):
         return Unsupported("the MLT route has no verified editable workflow")
     if section not in FIELDS:
@@ -76,11 +83,13 @@ def compile_plan(production, sources, variant="default"):
         return Unsupported(str(error))
     scope = production if variant == "default" else production["variants"][variant]
     grid = pm.scope_rate(scope, production)
-    if grid.denominator != 1 or any(track["id"] not in TRACKS for track in production["tracks"]):
-        return Unsupported("the direct MLT route requires an integer timeline rate and V1/V2/A1/A2 tracks")
+    if grid.denominator != 1 or any(track["kind"] == "video" and track["id"] not in VIDEO_TRACKS
+                                    for track in production["tracks"]):
+        return Unsupported("the direct MLT route requires an integer timeline rate and V1/V2 video tracks")
     compiled = {"name": scope.get("name") or production.get("name") or "Production",
                 "width": scope["width"], "height": scope["height"], "fps": grid.numerator,
-                "media": production.get("media", []), "clips": [], "titles": [], "transitions": []}
+                "media": production.get("media", []), "clips": [], "titles": [], "transitions": [], "sfx": [],
+                "skipped": []}
     root = Path(sources).resolve()
     verified = {}
     for media in compiled["media"]:
@@ -96,16 +105,28 @@ def compile_plan(production, sources, variant="default"):
             return Unsupported(f"{element['key']}: {decision.reason}", decision.alternatives)
         if decision.get("metadata"):
             continue
+        if decision.get("skipped"):
+            compiled["skipped"].append({"key": element["key"], "reason": decision["skipped"]})
+            continue
         row, section = decision["placement"], element["section"]
+        if section == "music":
+            compiled["music"] = row
+            continue
         if section == "clips":
             _, kind = verified[row["media"]]
-            if kind not in ("video", "image") or (kind == "video" and (row.get("keyframes") or row.get("fit") not in (None, "contain"))):
-                return Unsupported(f"{element['key']}: the direct MLT route fits video and animates only stills")
+            if kind not in ("video", "image") or (kind == "video" and (row.get("keyframes") or
+                                                                         row.get("fit") not in (None, "contain", "cover"))):
+                return Unsupported(f"{element['key']}: the direct MLT route fits or covers video and animates only stills")
             if row.get("in") is not None and pm.frame(row["in"], grid)[0] is None:
                 return Unsupported(f"{element['key']}: source in is off the renderer frame grid")
             if row.get("out") is not None and abs(row["out"] - row.get("in", 0) - row["duration"]) > 1e-8:
                 return Unsupported(f"{element['key']}: source range differs from the timeline duration")
         compiled[section].append(row)
+    if compiled.get("music"):
+        try:
+            compiled["music"] = audio.music(compiled["music"], {clip["id"] for clip in compiled["clips"]})
+        except ValueError as error:
+            return Unsupported(str(error))
     return compiled, verified
 
 
@@ -125,12 +146,15 @@ def verify(production, actual):
         if overlap:
             wanted[("V1", resource, start, source, overlap)] += 1
         wanted[("V1", resource, start + overlap, source + overlap, length - overlap)] += 1
+    for row in ([compiled["music"]] if compiled.get("music") else []) + compiled["sfx"]:
+        start, source, length = (round(value * fps) for value in (row["start"], row.get("in", 0), row["duration"]))
+        wanted[("A1", sources[row["media"]][0], start, source, max(1, length))] += 1
     for title in compiled["titles"]:
         wanted[("V2", title["text"], round(title["start"] * fps), 0, round(title["duration"] * fps))] += 1
     observed = Counter()
     native = actual["saved"]
     for track in native["tracks"]:
-        if track["name"] not in ("V1", "V2"):
+        if track["name"] not in ("V1", "V2", "A1"):
             continue
         for lane in track["lanes"]:
             for entry in lane["entries"]:

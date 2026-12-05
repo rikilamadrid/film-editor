@@ -124,7 +124,8 @@ def generate(edit, media_dir, kver, mver):
     clip_ranges = {c["id"]: (c["start"], c["start"] + c["duration"]) for c in edit["clips"]}
     total = max(max((e for _, e in clip_ranges.values()), default=0),
                 max((t["start"] + t["duration"] for t in edit.get("titles", [])), default=0),
-                edit["music"]["start"] + edit["music"]["duration"] if edit.get("music") else 0)
+                edit["music"]["start"] + edit["music"]["duration"] if edit.get("music") else 0,
+                max((x["start"] + x["duration"] for x in edit.get("sfx", [])), default=0))
     total_f = F(total)
 
     # ---- track models: lists of segments {playlist, start_f, in_f, out_f, producer, filters} ----
@@ -157,13 +158,19 @@ def generate(edit, media_dir, kver, mver):
             x, y, w, h = cover_rect(c["media"], 1, 0, 0)
             vf.append(f'<filter mlt_service="qtblend" in="{in_f}" out="{in_f + n - 1}">' + prop("kdenlive_id", "qtblend")
                       + prop("rect", f"0={x} {y} {w} {h} 1") + prop("rotation", 0) + prop("compositing", 0) + "</filter>")
+        static_vf = []
+        if m["kind"] == "video" and c.get("fit") == "cover":   # constant rect: safe on both halves of a mix
+            x, y, w, h = cover_rect(c["media"], 1, 0, 0)
+            static_vf = vf = [f'<filter mlt_service="qtblend" in="{in_f}" out="{in_f + n - 1}">'
+                              + prop("kdenlive_id", "qtblend") + prop("rect", f"0={x} {y} {w} {h} 1")
+                              + prop("rotation", 0) + prop("compositing", 0) + "</filter>"]
         has_aud = c.get("audio") and i["has_audio"] and m["kind"] == "video"
         label = c["id"]
         vprod = inst(c["media"], "v", label)
         aprod = None   # clip audio stays on its video track (no shared producer across tracks)
         if c["id"] in mixes:      # incoming clip: overlapped head on playlist 1, tail on playlist 0
             x = mixes[c["id"]]; d = F(x["duration"])
-            add_seg(vtrack, 1, start, in_f, d, vprod, [], [prop("kdenlive:mixcut", d)])
+            add_seg(vtrack, 1, start, in_f, d, vprod, static_vf, [prop("kdenlive:mixcut", d)])
             add_seg(vtrack, 0, start + d, in_f + d, n - d, vprod, vf)
             if aprod:
                 add_seg(2, 1, start, in_f, d, aprod, [], [prop("kdenlive:mixcut", d)])
@@ -223,6 +230,13 @@ def generate(edit, media_dir, kver, mver):
         mf = (f'<filter mlt_service="volume" in="{F(m.get("in", 0))}" out="{F(m.get("in", 0)) + mn - 1}">'
               + prop("kdenlive_id", "volume") + prop("level", lvl) + prop("kdenlive:collapsed", 0) + "</filter>")
         add_seg(1, 0, ms, F(m.get("in", 0)), mn, mprod, [mf])
+
+    # sound effects: the second lane of A1, each at its own gain
+    for s_ in edit.get("sfx", []):
+        sn = max(1, F(s_["duration"]))
+        sf = (f'<filter mlt_service="volume" in="{F(s_.get("in", 0))}" out="{F(s_.get("in", 0)) + sn - 1}">'
+              + prop("kdenlive_id", "volume") + prop("level", f"0={s_.get('gain_db', 0):.2f}") + "</filter>")
+        add_seg(1, 1, F(s_["start"]), F(s_.get("in", 0)), sn, inst(s_["media"], "a", s_["id"]), [sf])
 
     # ---- playlists + track tractors ----
     pl_xml, tr_xml, seq_tracks, seq_trans = [], [], [], []

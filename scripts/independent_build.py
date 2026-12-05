@@ -65,27 +65,36 @@ def resolve_backend(requested, project):
     return backend, None
 
 
-def negotiate(production, backend, variant="default"):
+def negotiate(production, backend, variant="default", sources=None):
     """Per element: native (the backend represents it as an editable element), or refused with its reason.
     Elements marked as rendered overlays (editability other than native) are counted apart, never as native."""
     mod = adapter(backend)
     rows = pm.elements(production, variant)
-    native, overlays, refused = [], [], []
+    native, overlays, refused, skipped = [], [], [], []
     for row in rows:
         if row["section"] == "sections":
             continue
         decision = mod.plan(row)
         if isinstance(decision, Unsupported):
             refused.append({"key": row["key"], "reason": decision.reason, "alternatives": list(decision.alternatives)})
+        elif decision.get("skipped"):
+            skipped.append({"key": row["key"], "reason": decision["skipped"]})
         elif row["element"].get("editability") in NATIVE:
             native.append(row["key"])
         else:
             overlays.append(row["key"])
+    if sources is not None and not refused:      # whole-plan checks: media kinds, digests, source windows
+        compiled = mod.compile_plan(production, sources, variant)
+        if isinstance(compiled, Unsupported):
+            key, _, reason = compiled.reason.partition(": ")
+            refused.append({"key": key if reason else None, "reason": reason or compiled.reason,
+                            "alternatives": list(compiled.alternatives)})
     fonts = sorted({r["element"]["font"] for r in rows if isinstance(r["element"].get("font"), str)})
     missing = [f for f in fonts if not font_installed(f)]
     warnings = [f"font {f!r} is not installed: the renderer substitutes another face" for f in missing]
-    return {"backend": backend, "variant": variant, "elements": len(native) + len(overlays) + len(refused),
-            "native": len(native), "overlays": overlays, "refused": refused, "warnings": warnings, "ok": not refused}
+    return {"backend": backend, "variant": variant,
+            "elements": len(native) + len(overlays) + len(refused) + len(skipped), "native": len(native),
+            "overlays": overlays, "refused": refused, "skipped": skipped, "warnings": warnings, "ok": not refused}
 
 
 FONT_DIRS = (Path("/System/Library/Fonts"), Path("/Library/Fonts"), Path.home() / "Library/Fonts",
@@ -222,13 +231,14 @@ def cmd_check(a):
         print(why, file=sys.stderr)
         return 3
     try:
-        report = negotiate(production, backend, a.variant)
+        report = negotiate(production, backend, a.variant, a.sources)
     except pm.ProductionError as e:
         print(f"the production is not valid: {e}", file=sys.stderr)
         return 3
     print(json.dumps(report, indent=2) if a.json else
           f"{backend}: {report['native']} native, {len(report['overlays'])} rendered overlays, "
-          f"{len(report['refused'])} refused" + "".join(f"\n  warning: {w}" for w in report["warnings"]) + "".join(f"\n  refused {r['key']}: {r['reason']}" for r in report["refused"]))
+          f"{len(report['refused'])} refused, {len(report['skipped'])} skipped"
+          + "".join(f"\n  skipped {r['key']}: {r['reason']}" for r in report["skipped"]) + "".join(f"\n  warning: {w}" for w in report["warnings"]) + "".join(f"\n  refused {r['key']}: {r['reason']}" for r in report["refused"]))
     return 0 if report["ok"] else 3
 
 
@@ -239,7 +249,7 @@ def cmd_build(a):
         print(why, file=sys.stderr)
         return 3
     try:
-        report = negotiate(production, backend, a.variant)
+        report = negotiate(production, backend, a.variant, a.sources)
     except pm.ProductionError as e:
         print(f"the production is not valid: {e}", file=sys.stderr)
         return 3

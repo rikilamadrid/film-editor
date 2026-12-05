@@ -8,6 +8,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+### Added (Project Independence: independent builds; refs #72)
+
+- `scripts/independent_build.py check|build` builds a canonical production on FableCut or Kdenlive/MLT. The backend is never chosen silently. Negotiation covers every element and the whole plan. Unsupported elements are refused by name. Rendered overlays are counted apart from native elements. Staging and rendering each run as measured processes with build_receipt /2 receipts. Renders are checked with ffprobe.
+- FableCut adapter: music fades and ducking, SFX and markers. Kdenlive/MLT adapter: music fades and ducking, SFX, cover-fit video, and explicitly skipped markers. Ducking uses a shared envelope (`scripts/backends/audio.py`).
+- Evidence: mixed-media 9 s landscape editions render-validated on both backends with real camera sources. The 220 s long-form plan (10 clips from 6 camera sources, music, SFX, marker) staged with matching readback on both.
+
 ### Added (acceptance-gap audit of issue #47)
 
 - Orchestration is operational: `orchestrate_plan.py dispatch/next/start/done/fail/status` with host detection (Claude Code, Codex, none), host-native delegation instructions, a sequential fallback when delegation is unavailable and a run view `orchestration/1` for Studio Experience. It delegates routing to `session.py` instead of duplicating it: model and effort come from `session.phase_route` (harness-discovered `--routing`, `unknown` otherwise; no built-in model names), the worker cap is the session phase's `max_workers`, and every worker is recorded only through `session.py task dispatch` / `complete-worker`, so the per-phase cap and output-ownership checks apply. Progress is derived from the session task ledger; the plan file stores no progress. Interface change: `dispatch` now needs `--project` (and takes `--phase`, `--routing`); `start`/`done`/`fail` take the project from the plan file (`--project` is only a consistency check), and the plan file no longer holds a status.

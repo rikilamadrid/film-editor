@@ -90,11 +90,28 @@ class IndependentBuildEntrypoint(unittest.TestCase):
         self.assertIsNone(backend)
 
     def test_unsupported_elements_are_refused_by_name_not_dropped(self):
-        doc = deepcopy(self.doc) | {"markers": [{"id": "sync", "t": 0.5}]}
+        doc = deepcopy(self.doc)
+        doc["clips"].append({"id": "spin", "track": "V1", "media": "camera", "start_frame": 30, "duration_frames": 30,
+                             "keyframes": {"rotation": [{"t": 0, "v": 0}, {"t": 1, "v": 90}]}})
         report = self.ib.negotiate(doc, "fablecut")
         self.assertFalse(report["ok"])
-        self.assertEqual([r["key"] for r in report["refused"]], ["default:sync"])
+        self.assertEqual([r["key"] for r in report["refused"]], ["default:spin"])
         self.assertEqual(report["native"], 1)
+
+    def test_mlt_records_markers_as_skipped_and_fablecut_keeps_them(self):
+        doc = deepcopy(self.doc) | {"markers": [{"id": "sync", "t": 0.5, "time_frame": 15}]}
+        mlt = self.ib.negotiate(doc, "kdenlive-mlt")
+        self.assertTrue(mlt["ok"])
+        self.assertEqual([r["key"] for r in mlt["skipped"]], ["default:sync"])
+        fable = self.ib.negotiate(doc, "fablecut")
+        self.assertEqual((fable["native"], fable["skipped"]), (2, []))
+
+    def test_music_ducks_need_a_real_clip_and_get_the_shared_envelope(self):
+        from backends import audio
+        row = audio.music({"id": "bed", "duck": [{"under": "first", "db": -20}]}, {"first"})
+        self.assertEqual(row["duck"], [{"under": "first", "amount_db": -20, "attack": 0.2, "release": 0.5}])
+        with self.assertRaises(ValueError):
+            audio.music({"id": "bed", "duck": [{"under": "gone", "db": -20}]}, {"first"})
 
     def test_rendered_overlays_are_not_counted_as_native(self):
         doc = deepcopy(self.doc)

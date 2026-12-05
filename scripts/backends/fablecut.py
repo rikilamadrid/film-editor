@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 import production_model as pm
 from backend_plan import read_choice
-from backends import Unsupported
+from backends import Unsupported, audio
 from storage_plan import digest_file
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,16 +19,20 @@ import fablecut_driver as driver  # noqa: E402
 import fablecut_project as mapper  # noqa: E402
 
 BACKEND_ID = "fablecut"
-SECTIONS = ("clips", "titles", "transitions", "music")
+SECTIONS = ("clips", "titles", "transitions", "music", "sfx", "markers")
 FIELDS = {
     "clips": {"media", "in", "out", "fit", "audio", "keyframes"},
     "titles": {"text", "font", "size", "color", "pos", "entrance", "exit"},
     "transitions": {"from", "to", "type"},
     "music": {"media", "in", "out", "gain_db", "fade_in", "fade_out", "duck"},
+    "sfx": {"media", "in", "gain_db", "cue", "anchor_t", "anchor_event", "relation", "offset_ms"},
+    "markers": {"t", "label", "color"},
 }
 METADATA = {"id", "track", "provenance", "backend", "editability", "role"}
-TIMING = {"start", "duration", "start_frame", "duration_frames", "in_frame", "out_frame"}
-SUPPORTED_OPS = {"clip", "clip.move", "title", "transition.crossfade", "audio.music", "audio.fade", "audio.duck"}
+TIMING = {"start", "duration", "start_frame", "duration_frames", "in_frame", "out_frame", "fade_in_frames",
+          "fade_out_frames", "time_frame"}
+SUPPORTED_OPS = {"clip", "clip.move", "title", "transition.crossfade", "audio.music", "audio.fade", "audio.duck",
+                 "audio.sfx", "marker"}
 
 
 def capabilities():
@@ -65,7 +69,8 @@ def plan(element):
     if section == "transitions" and row.get("type") not in mapper.TRANS:
         return Unsupported("the transition has no direct FableCut mapping")
     frames = element["frames"]
-    required = ("duration_frames",) if section == "transitions" else ("start_frame", "duration_frames")
+    required = {"transitions": ("duration_frames",), "markers": ("time_frame",)}.get(
+        section, ("start_frame", "duration_frames"))
     if any(frames.get(key) is None for key in required):
         return Unsupported("the element does not have exact timeline frame boundaries")
     if any(row.get(key) is not None and frames.get(f"{key}_frame") is None for key in ("in", "out")):
@@ -86,6 +91,7 @@ def compile_plan(production, sources, variant="default"):
               "width": scope["width"], "height": scope["height"], "fps": float(pm.scope_rate(scope, production)),
               "tracks": production["tracks"], "media": production.get("media", []),
               "clips": [], "titles": [], "transitions": []}
+    sfx, markers = [], []
     root = Path(sources).resolve()
     for media in output["media"]:
         relative = Path(media["file"])
@@ -104,14 +110,26 @@ def compile_plan(production, sources, variant="default"):
         row = decision["placement"]
         if section == "music":
             output["music"] = row
+        elif section == "sfx":
+            sfx.append(row)
+        elif section == "markers":
+            markers.append(row)
         else:
             output[section].append(row)
     try:
+        if output.get("music"):
+            output["music"] = audio.music(output["music"], {clip["id"] for clip in output["clips"]})
         native = mapper.build(output, root, revision=1)
     except (KeyError, ValueError, SystemExit) as error:
         return Unsupported(f"could not represent the plan in FableCut: {error}")
     for native_media, source in zip(native["media"], output["media"], strict=True):
         native_media["src"] = "/media/" + quote(source["file"])
+    for row in sfx:
+        native["clips"].append({"id": row["id"], "mediaId": "m_" + row["media"], "kind": "audio", "track": row["track"],
+                                "start": row["start"], "in": row.get("in", 0), "duration": row["duration"],
+                                "name": row.get("cue") or row["id"], "props": {"gain": row.get("gain_db", 0)}})
+    native["markers"] = [{"t": row["t"], "label": row.get("label", row["id"]), "color": row.get("color", "cyan")}
+                         for row in sorted(markers, key=lambda m: m["t"])]
     return native
 
 
