@@ -142,6 +142,65 @@ class Problems(unittest.TestCase):
         self.assertTrue(any("anchor_event" in w for w in res["warnings"]))
 
 
+class TimelineContract(unittest.TestCase):
+    def exact(self):
+        return {"version": 1, "schema": pm.SCHEMA, "width": 1920, "height": 1080,
+                "rate": {"numerator": 30000, "denominator": 1001}, "duration_frames": 120,
+                "tracks": [{"id": "V1", "kind": "video"}],
+                "media": [{"id": "shot", "kind": "video", "file": "shot.mp4", "sha256": "a" * 64}],
+                "clips": [{"id": "cut", "media": "shot", "track": "V1", "start_frame": 30,
+                           "duration_frames": 60, "in_frame": 100, "out_frame": 160}],
+                "titles": [{"id": "card", "track": "V1", "text": "Title", "start_frame": 0, "duration_frames": 30,
+                            "entrance": {"type": "hold", "duration_frames": 0}}]}
+
+    def test_exact_ntsc_frames_and_source_ranges(self):
+        doc = self.exact()
+        self.assertEqual(pm.validate(doc), [])
+        cut = pm.elements(doc)[0]
+        self.assertEqual(cut["frames"]["in_frame"], 100)
+        self.assertEqual(cut["placement"]["end"]["frame"], 90)
+        self.assertEqual(pm.rate(29.97), pm.rate(doc["rate"]))
+        self.assertIsNone(pm.frame(0.01, pm.rate(29.97))[0])
+
+    def test_off_grid_and_frame_conflicts_are_reported(self):
+        doc = self.exact()
+        doc["clips"][0].update(start=1.0)
+        self.assertTrue(any("conflicts" in e for e in pm.validate(doc)))
+        doc["clips"][0].pop("start_frame")
+        self.assertTrue(any("off the" in e for e in pm.validate(doc)))
+
+    def test_stable_ids_and_media_hashes(self):
+        doc = self.exact()
+        doc["variants"] = {"portrait": {"width": 1080, "height": 1920, "clips": copy.deepcopy(doc["clips"])}}
+        self.assertTrue(any("duplicate id 'cut'" in e for e in pm.validate(doc)))
+        doc["variants"]["portrait"]["clips"][0]["id"] = "cut:dispatch"
+        doc["media"][0].pop("sha256")
+        errors = pm.validate(doc)
+        self.assertTrue(any("reserved" in e for e in errors))
+        self.assertTrue(any("sha256" in e for e in errors))
+
+    def test_one_title_edit_and_moved_clip_keep_stable_keys(self):
+        doc = self.exact()
+        new = copy.deepcopy(doc)
+        new["titles"][0]["text"] = "New title"
+        new["clips"][0]["start_frame"] = 31
+        plan = pm.diff(doc, new)
+        self.assertEqual(plan["changed"], ["default:card"])
+        self.assertEqual(plan["moved"], ["default:cut"])
+        actual = pm.readback(doc, new)
+        self.assertFalse(actual["ok"])
+        self.assertEqual(actual["content"][0]["key"], "default:card")
+        self.assertEqual(actual["misplaced"][0]["key"], "default:cut")
+
+    def test_verified_relink_leaves_media_identity_intact(self):
+        doc = self.exact()
+        actual = copy.deepcopy(doc)
+        actual["media"][0]["file"] = "relinked/shot.mp4"
+        self.assertTrue(pm.readback(doc, actual)["ok"])
+        actual["media"][0]["sha256"] = "b" * 64
+        self.assertEqual(pm.diff(doc, actual)["changed"], ["default:cut"])
+
+
 class Vocabulary(unittest.TestCase):
     """One vocabulary: the schema file, the module and av_timeline agree."""
 
