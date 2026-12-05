@@ -4,16 +4,20 @@ synthetic tasks and workstations; nothing is spawned.
 
     python3 tests/test_orchestrate_plan.py
 """
+import contextlib
+import io
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
 import orchestrate_plan as op  # noqa: E402
+import session  # noqa: E402
 
 CALM = dict(pressure=1, swap_gb=0.0, cpus=10, observed=True)
 
@@ -22,20 +26,50 @@ def task(id_, **kw):
     return dict(id=id_, title=id_, **kw)
 
 
-class Routing(unittest.TestCase):
-    def a(self, t, ws=CALM):
-        return op.plan([t], ws)["assignments"][t["id"]]
+ROUTING = {"harness": "codex", "models": {"observed-a": ["low", "medium", "high"], "observed-b": ["medium"]},
+           "default_model": "observed-a"}
 
-    def test_routine_work_is_the_routine_tier_at_medium(self):
+
+def routed(tmp):
+    f = Path(tmp) / "routing.json"
+    f.write_text(json.dumps(ROUTING))
+    return op.make_route(str(f), "codex")
+
+
+class Routing(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.route = routed(d.name)
+
+    def a(self, t, ws=CALM, route="routed"):
+        return op.plan([t], ws, route=self.route if route == "routed" else None)["assignments"][t["id"]]
+
+    def test_model_and_effort_come_from_session_routing_never_from_a_built_in_name(self):
         x = self.a(task("t", kind="implement", files=2))
-        self.assertEqual((x["tier"], x["model"], x["effort"], x["strategy"]), ("routine", "sonnet", "medium", "subagent"))
+        self.assertEqual((x["tier"], x["model"], x["effort"], x["strategy"]), ("routine", "observed-a", "medium", "subagent"))
+        self.assertEqual(self.a(task("t", kind="implement", files=5, novel=True))["effort"], "high", "session's complex profile")
+
+    def test_without_discovered_options_model_and_effort_are_unknown(self):
+        x = self.a(task("t", kind="implement", files=2), route=None)
+        self.assertEqual((x["model"], x["effort"]), ("unknown", "unknown"))
+        src = (HERE.parent / "scripts" / "orchestrate_plan.py").read_text()
+        self.assertNotIn('"sonnet"', src)
+        self.assertNotIn('"opus"', src)
+
+    def test_an_effort_the_model_does_not_offer_is_unknown_not_invented(self):
+        f = Path(tempfile.mkdtemp()) / "r.json"
+        f.write_text(json.dumps(dict(ROUTING, default_model="observed-b")))
+        route = op.make_route(str(f), "codex")
+        self.assertEqual(route("mechanical"), ("observed-b", "unknown"))
+        with self.assertRaises(op.PlanError):
+            op.make_route(str(f), "codex", model="absent-model")("standard")
 
     def test_only_genuinely_complex_work_gets_the_complex_tier(self):
         self.assertEqual(self.a(task("t", kind="implement", files=5, novel=True))["tier"], "complex")
         self.assertEqual(self.a(task("t", kind="implement", files=1, novel=True))["tier"], "routine")
         self.assertEqual(self.a(task("t", kind="review", files=6))["tier"], "routine", "size alone is not complexity")
         self.assertEqual(self.a(task("t", kind="implement", deep_reasoning=True))["tier"], "complex")
-        self.assertEqual(self.a(task("t", kind="implement", files=5, risk=True))["effort"], "medium", "never above medium by inference")
 
     def test_mechanical_work_is_low_effort(self):
         x = self.a(task("t", kind="mechanical"))
@@ -122,10 +156,10 @@ class Cli(unittest.TestCase):
 
 
 class Dispatch(unittest.TestCase):
+    """Pure planning: nothing is recorded here."""
     TASKS = [task("r1", kind="research", tokens=9000), task("r2", kind="research", tokens=9000),
              task("impl", kind="implement", depends_on=["r1", "r2"], tokens=9000),
              task("pp", kind="premiere", needs_premiere=True, depends_on=["impl"])]
-    WS = dict(cpus=8, pressure=1, swap_used_mb=0, observed=True)
 
     def make(self, host):
         return op.dispatch([dict(t) for t in self.TASKS], host=host, ws=None)
@@ -150,40 +184,172 @@ class Dispatch(unittest.TestCase):
                 break
             self.assertEqual(len(nxt), 1)
             order.append(nxt[0])
-            op.mark(st, nxt[0], "running")
-            op.mark(st, nxt[0], "done")
+            st["items"][nxt[0]]["status"] = "done"
         self.assertEqual(order[-2:], ["impl", "pp"])
         self.assertTrue(op.status(st)["complete"])
 
     def test_a_failed_dependency_blocks_its_dependants_and_nothing_else_starts_them(self):
         st = self.make("none")
-        op.mark(st, "r1", "failed")
+        st["items"]["r1"]["status"] = "failed"
         self.assertNotIn("impl", op.runnable(st))
         self.assertIn("impl", op.status(st)["blocked"])
-
-    def test_illegal_transitions_are_refused(self):
-        st = self.make("none")
-        op.mark(st, "r1", "done")
-        with self.assertRaises(op.PlanError):
-            op.mark(st, "r1", "running")
 
     def test_host_detection_from_the_environment(self):
         self.assertEqual(op.detect_host({"CLAUDECODE": "1"}), "claude-code")
         self.assertEqual(op.detect_host({"CODEX_HOME": "/x"}), "codex")
         self.assertEqual(op.detect_host({}), "none")
 
-    def test_the_cli_round_trip_writes_a_state_file_status_reads(self):
-        with tempfile.TemporaryDirectory() as d:
-            f, state = Path(d) / "t.json", Path(d) / "s.json"
-            f.write_text(json.dumps(self.TASKS))
-            run = lambda *a: subprocess.run([sys.executable, str(HERE.parent / "scripts/orchestrate_plan.py"), *a], capture_output=True, text=True)  # noqa: E731
-            r = run("dispatch", str(f), "--state", str(state), "--host", "none")
-            self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(json.loads(r.stdout)["schema"], "orchestration/1")
-            nxt = json.loads(run("next", "--state", str(state)).stdout)
+
+class Recorded(unittest.TestCase):
+    """Run through session.py's task ledger with synthetic lease and harness identities (nothing real is touched)."""
+    TASKS = [task("a", kind="research", tokens=9000), task("b", kind="research", tokens=9000),
+             task("c", kind="implement", depends_on=["a", "b"], tokens=9000)]
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.project = Path(scratch.name).resolve()
+        (self.project / "CLAUDE.md").write_text("Synthetic project\n")
+        self.env = {"harness": "codex", "config_dir": "synthetic", "pid": 10, "pid_started": "today"}
+        self.lease = {"project": str(self.project), "generation": 1}
+        for patcher in (mock.patch.object(session, "environment", return_value=self.env),
+                        mock.patch.object(session, "require_authorised", return_value=True),
+                        mock.patch.object(session, "lease_state", return_value=("mine", self.lease))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(op, "workstation", return_value=dict(CALM))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.routing = self.project / "routing.json"
+        self.routing.write_text(json.dumps(ROUTING))
+        self.tasks = self.project / "tasks.json"
+        self.state = self.project / "plan.json"
+
+    def cli(self, *args, ok=0):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = op.main(list(args))
+        self.assertEqual(code, ok, out.getvalue() + err.getvalue())
+        return err.getvalue() if ok else json.loads(out.getvalue())
+
+    def dispatch(self, tasks=None, *extra, ok=0):
+        self.tasks.write_text(json.dumps(tasks or self.TASKS))
+        return self.cli("dispatch", str(self.tasks), "--project", str(self.project), "--state", str(self.state),
+                        "--host", "codex", "--phase", "run1", *extra, ok=ok)
+
+    def runs(self):
+        return json.loads(session.tasks_path(self.project).read_text())["tasks"]["run1"]["phase"]["runs"]
+
+    def st(self, cmd, *args, ok=0):
+        return self.cli(cmd, "--state", str(self.state), *args, ok=ok)
+
+    def test_dispatch_creates_a_session_phase_and_the_cap_is_session_s(self):
+        out = self.dispatch(None, "--routing", str(self.routing), "--max-workers", "2")
+        phase = json.loads(session.tasks_path(self.project).read_text())["tasks"]["run1"]["phase"]
+        self.assertEqual(phase["max_workers"], min(2, out["max_concurrent"]))
+        self.assertEqual(out["schema"], "orchestration/1")
+
+    def test_a_worker_beyond_the_phase_cap_is_refused_through_orchestrate_plan(self):
+        self.dispatch(None, "--max-workers", "1")
+        self.st("start", "a")
+        err = self.st("start", "b", ok=2)
+        self.assertIn("concurrent worker limit", err)
+        self.assertEqual(list(self.runs()), ["run1.a"])
+        self.assertEqual(self.st("status")["counts"], {"running": 1, "pending": 2})
+        self.assertEqual(self.st("next", ok=0), [], "nothing else may start while the cap is reached")
+
+    def test_workers_are_recorded_only_through_session_dispatch_and_complete_worker(self):
+        self.dispatch(None, "--routing", str(self.routing))
+        self.st("start", "a", "--worker-id", "agent-a")
+        run = self.runs()["run1.a"]
+        self.assertEqual((run["worker_id"], run["mechanism"], run["outputs"]), ("agent-a", "Codex sub-agent", ["orchestration/run1/a.md"]))
+        self.assertEqual((run["requested_model"], run["requested_effort"]), ("observed-a", "medium"))
+        self.assertEqual(run["budget_tokens"], 9000)
+        self.st("done", "a", "--summary", "found it")
+        self.assertEqual(self.runs()["run1.a"]["status"], "done")
+        self.assertEqual(self.st("status")["counts"]["done"], 1)
+
+    def test_progress_is_read_from_session_records_never_from_the_plan_file(self):
+        self.dispatch()
+        self.st("start", "a")
+        self.assertNotIn("status", json.dumps(json.loads(self.state.read_text())["items"]))
+        session_task = json.loads(session.tasks_path(self.project).read_text())
+        session_task["tasks"]["run1"]["phase"]["runs"]["run1.a"]["status"] = "failed"
+        session.tasks_path(self.project).write_text(json.dumps(session_task))
+        self.assertEqual(self.st("status")["counts"], {"failed": 1, "pending": 2})
+
+    def test_output_ownership_conflicts_are_refused_by_session(self):
+        both = [task("a", kind="research", output="shared.md"), task("b", kind="research", output="SHARED.md")]
+        self.dispatch(both, "--max-workers", "2")
+        self.st("start", "a")
+        err = self.st("start", "b", ok=2)
+        self.assertIn("owns a declared output", err)
+
+    def test_model_and_effort_are_unknown_when_no_options_were_discovered(self):
+        self.dispatch()
+        self.st("start", "a")
+        run = self.runs()["run1.a"]
+        self.assertEqual((run["requested_model"], run["requested_effort"]), ("unknown", "unknown"))
+        self.dispatch_items = json.loads(self.state.read_text())["items"]
+        self.assertEqual(self.dispatch_items["a"]["model"], "unknown")
+
+    def test_a_model_the_harness_did_not_discover_is_refused_not_invented(self):
+        self.dispatch(None, "--model", "made-up", ok=2)
+        self.dispatch(None, "--routing", str(self.routing), "--model", "made-up", ok=2)
+        self.assertFalse(session.tasks_path(self.project).exists())
+
+    def test_sequential_fallback_runs_one_inline_task_at_a_time_in_order(self):
+        self.tasks.write_text(json.dumps(self.TASKS))
+        out = self.cli("dispatch", str(self.tasks), "--project", str(self.project), "--state", str(self.state),
+                       "--host", "none", "--phase", "run1")
+        self.assertTrue(out["fallback"])
+        self.assertEqual(out["max_concurrent"], 1)
+        order = []
+        while True:
+            nxt = self.st("next")
+            if not nxt:
+                break
             self.assertEqual(len(nxt), 1)
-            self.assertEqual(run("done", "--state", str(state), nxt[0]["id"], "--summary", "ok").returncode, 0)
-            self.assertEqual(json.loads(run("status", "--state", str(state)).stdout)["counts"]["done"], 1)
+            self.assertEqual(nxt[0]["mode"], "inline")
+            order.append(nxt[0]["id"])
+            self.st("start", nxt[0]["id"])
+            self.assertEqual(self.runs()[f"run1.{nxt[0]['id']}"]["mechanism"], "inline")
+            self.st("done", nxt[0]["id"], "--summary", "ok")
+        self.assertEqual(order[-1], "c")
+        self.assertTrue(self.st("status")["complete"])
+        self.assertTrue((self.project / "orchestration/run1/c.md").is_file())
+
+    def test_illegal_transitions_and_unmet_dependencies_are_refused(self):
+        self.dispatch()
+        self.st("start", "c", ok=2)
+        self.st("done", "a", ok=2)
+        self.st("start", "a")
+        self.st("start", "a", ok=2)
+        self.st("done", "a")
+        self.st("done", "a", ok=2)
+
+    def test_a_failed_worker_is_recorded_failed_and_blocks_its_dependants(self):
+        self.dispatch(None, "--max-workers", "2")
+        self.st("start", "a")
+        self.st("fail", "a", "--summary", "could not read the source")
+        self.assertEqual(self.runs()["run1.a"]["status"], "failed")
+        self.st("start", "b")
+        self.st("done", "b")
+        s = self.st("status")
+        self.assertEqual(s["blocked"], ["c"])
+        self.assertFalse(s["complete"])
+
+    def test_without_the_project_lease_nothing_is_recorded(self):
+        with mock.patch.object(session, "lease_state", return_value=("other", {})):
+            self.dispatch(ok=2)
+        self.assertFalse(session.tasks_path(self.project).exists())
+
+
+class Cli2(unittest.TestCase):
+    def test_dispatch_needs_a_project(self):
+        r = subprocess.run([sys.executable, str(HERE.parent / "scripts/orchestrate_plan.py"), "dispatch", "x.json",
+                            "--state", "s.json"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
 
 
 if __name__ == "__main__":
