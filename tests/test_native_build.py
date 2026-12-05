@@ -713,6 +713,11 @@ class Finish(unittest.TestCase):
         qa = json.loads(Path(f"{self.out}.qa.json").read_text())
         self.assertTrue(qa["loudness_ok"] and qa["true_peak_ok"], qa)
         self.assertGreaterEqual(len(qa["rounds"]), 2)                  # corrected, then re-exported and measured
+        for n in range(1, len(qa["rounds"]) + 1):
+            path = nf.round_path(self.out, n)
+            record = json.loads(Path(f"{path}.round.json").read_text())
+            self.assertEqual(record["round"], n)
+            self.assertEqual(record["sha256"], nf.file_sha256(path if path.exists() else self.out))
         self.assertAlmostEqual(nf.measure(self.out)["I"], qa["final"]["I"], places=1)
         vols = self.volume_calls()
         self.assertEqual(len(vols), 4)

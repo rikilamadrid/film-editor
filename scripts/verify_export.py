@@ -130,7 +130,12 @@ def main():
     ap.add_argument("--lufs-range", type=float, nargs=2, metavar=("LO", "HI"), default=None,
                     help="accepted integrated range (default by platform; with only --lufs-target, target±1)")
     ap.add_argument("--tp-limit", type=float, default=-2.0, help="true-peak FAIL limit in dBTP (default -2; old default -1)")
+    ap.add_argument("--edition-format", help="retention family for this export, such as YouTube 16:9")
+    ap.add_argument("--edition-version", type=int, help="positive edit version within the retention family")
     a = ap.parse_args()
+    if a.edition_format is not None or a.edition_version is not None:
+        if not (a.edition_format and a.edition_format.strip() and a.edition_version and a.edition_version > 0):
+            ap.error("give --edition-format and a positive --edition-version together")
     tgt, lo, hi = LOUDNESS[a.platform]
     if a.lufs_target is not None:
         tgt, lo, hi = a.lufs_target, a.lufs_target - 1.0, a.lufs_target + 1.0
@@ -142,6 +147,11 @@ def main():
     f, out = Path(a.file), Path(a.out)
     if not f.is_file():
         sys.exit(f"no such file: {f}")
+    edition = None
+    if a.edition_format:
+        from storage import sha256_file
+
+        edition = {"format": a.edition_format.strip(), "version": f"v{a.edition_version:02d}", "sha256": sha256_file(f)}
     out.mkdir(parents=True, exist_ok=True)
     W, H = (a.width, a.height)
     if a.platform in PLATFORMS:
@@ -275,14 +285,24 @@ def main():
         if rc == 0:
             shots.append({"t": round(t, 2), "file": jp.name})
     spec["qa_frames"] = shots
-    return finish(f, out, res, spec)
+    return finish(f, out, res, spec, edition)
 
 
-def finish(f, out, res, spec):
+def finish(f, out, res, spec, edition=None):
+    identity = {}
+    if edition is not None:
+        from storage import sha256_file
+
+        digest = sha256_file(f)
+        if edition["sha256"] != digest:
+            res.append({"level": "FAIL", "check": "export identity", "detail": "file changed during QA"})
+        else:
+            identity = {"sha256": digest, "edition": {k: edition[k] for k in ("format", "version")}}
     fails = [r for r in res if r["level"] == "FAIL"]
     warns = [r for r in res if r["level"] == "WARN"]
     verdict = "FAIL" if fails else ("PASS with warnings" if warns else "PASS")
-    (out / f"{f.stem}.qa.json").write_text(json.dumps({"file": str(f), "verdict": verdict, "results": res, "spec": spec}, indent=1))
+    (out / f"{f.stem}.qa.json").write_text(json.dumps({"file": str(f), "verdict": verdict, "results": res, "spec": spec,
+                                                       **identity}, indent=1))
     lines = [f"# QA: {f.name}", "", f"Verdict: **{verdict}** ({len(fails)} fail, {len(warns)} warn)", ""]
     lines += [f"- {r['level']}: {r['check']} — {r['detail']}" for r in res]
     lines += ["", "QA frames (local; view in an agent session only with cloud visual review permission): " +

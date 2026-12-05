@@ -6,6 +6,7 @@ the real Trash (every apply here passes --quarantine).
     python3 tests/test_cleanup.py
 """
 import gzip
+import errno
 import hashlib
 import json
 import os
@@ -27,6 +28,7 @@ import cleanup as C  # noqa: E402
 import lifecycle as L  # noqa: E402
 import session as SE  # noqa: E402
 import storage as S  # noqa: E402
+import storage_plan as SP  # noqa: E402
 import vault as V  # noqa: E402
 
 ENV = ModuleEnv.temp_home(prefix="fe-cleanup-home-", FILM_EDITOR_STORAGE_POLICY=None)
@@ -74,6 +76,70 @@ def prproj(path, sequences):
 
 
 _MEDIA = {}
+
+
+class EditionRetention(unittest.TestCase):
+    def test_keeps_two_validated_editions_per_format_and_preserves_approval_and_references(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            superseded = root / "exports" / "superseded"
+            superseded.mkdir(parents=True)
+            for name, fmt, version in (("older", "YouTube", 1), ("approved", "YouTube", 2),
+                                       ("referenced", "YouTube", 3), ("rollback", "YouTube", 4),
+                                       ("latest", "YouTube", 5), ("reel", "Reel", 1), ("stale", "YouTube", 6)):
+                path = superseded / f"{name}.mp4"
+                path.write_bytes(name.encode())
+                jwrite(path.with_suffix(".qa.json"), {"edition": {"format": fmt, "version": f"v{version:02d}"},
+                                                       "sha256": S.sha256_file(path),
+                                                       "results": [{"level": "PASS", "check": "decode"}]})
+            (superseded / "stale.mp4").write_bytes(b"changed")
+            prproj(root / "Synthetic.prproj", {"Synthetic v05": [superseded / "referenced.mp4"]})
+            jwrite(root / C.VERSIONS_FILE, {"kind": C.VERSIONS_KIND, "films": {"*": {"approved": "v02"}}})
+            report = SP.retention_report(root)
+            self.assertEqual([Path(row["path"]).stem for row in report["candidates"]], ["older"])
+            self.assertTrue(report["dry_run"])
+            self.assertTrue((superseded / "older.mp4").exists())
+            self.assertEqual({Path(row["path"]).stem for row in report["retained"]},
+                             {"approved", "referenced", "rollback", "latest", "reel", "stale"})
+
+            collision = superseded / "ambiguous-v04.mp4"
+            collision.write_bytes(b"competing edition")
+            jwrite(collision.with_suffix(".qa.json"), {"edition": {"format": "YouTube", "version": "v04"},
+                                                       "sha256": S.sha256_file(collision),
+                                                       "results": [{"level": "PASS", "check": "decode"}]})
+            report = SP.retention_report(root)
+            kept = {Path(row["path"]).stem: row["reason"] for row in report["retained"]}
+            self.assertEqual(kept["referenced"], "latest or rollback edition")
+            self.assertEqual(kept["ambiguous-v04"], "conflicting content for this edition version")
+
+            package = root / "exports" / "delivery.json"
+            package.write_text("{malformed")
+            self.assertEqual(SP.retention_report(root)["candidates"], [])
+            jwrite(package, {"kind": "film-editor/delivery-package", "master": "exports/superseded/latest.mp4",
+                             "exports": [{"file": "exports/superseded/OLDER.mp4"}]})
+            with mock.patch.object(C, "delivery_paths", return_value=(set(), set(), True)):
+                self.assertEqual(SP.retention_report(root)["candidates"], [])
+            package.unlink()
+
+            jwrite(root / C.VERSIONS_FILE, {"kind": C.VERSIONS_KIND, "films": {"*": {"approved": "v02", "keep": ["v01"]}}})
+            self.assertEqual(SP.retention_report(root)["candidates"], [])
+
+            (root / "Synthetic.prproj").write_bytes(b"unreadable project")
+            self.assertEqual(SP.retention_report(root)["candidates"], [])
+
+    def test_no_hardlinks_publishes_by_exclusive_rename(self):
+        with tempfile.TemporaryDirectory() as temp:
+            src, dst = (Path(temp) / name for name in ("complete", "export"))
+            src.write_bytes(b"finished")
+            with mock.patch.object(SP.os, "link", side_effect=OSError(errno.ENOTSUP, "no hardlinks")):
+                SP.publish_output(src, dst)
+                self.assertEqual(dst.read_bytes(), b"finished")
+                self.assertFalse(src.exists())
+                src.write_bytes(b"other")
+                with self.assertRaises(FileExistsError):
+                    SP.publish_output(src, dst)
+                self.assertEqual(dst.read_bytes(), b"finished")
+                self.assertEqual(src.read_bytes(), b"other")
 
 
 def media(path, kind="video", payload=None, variant=0):

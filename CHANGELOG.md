@@ -51,6 +51,9 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 ### Fixed (Studio Evolution increment 04, contextual media and factual integrity)
 - Photos retrieval can publish originals on volumes without hard links. Managed copies preserve per-original provenance, and an interrupted exclusive copy leaves an existing destination intact.
 
+### Added (Studio Evolution increment 05, storage and retention)
+- Export QA can register verified editions for a reversible retention plan that keeps the latest and a rollback per format and protects approved, shared and unknown assets. Native finish records its export rounds as they arrive. FFmpeg previews use owned, budgeted scratch and a device-specific I/O reservation.
+
 
 ## 1.16.1 — 2026-12-03
 

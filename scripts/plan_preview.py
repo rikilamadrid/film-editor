@@ -27,7 +27,7 @@ safety limiter at about -1.5 dBFS (never loudness); integrated loudness is measu
 Long plans render segment by segment (video to libx264 -crf 14 intermediates, sound to PCM), then concatenate.
 Never overwrites without --replace; never writes next to source media; honours the storage gate.
 """
-import argparse, json, os, re, shutil, struct, subprocess, sys, tempfile, zlib
+import argparse, json, os, re, struct, subprocess, sys, zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -290,6 +290,7 @@ def measure(path):
 
 
 def main(argv=None):
+    import scratch
     import storage
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("plan"); ap.add_argument("out")
@@ -298,6 +299,7 @@ def main(argv=None):
     ap.add_argument("--no-label", action="store_true", help="omit the burned label (the metadata comment stays)")
     ap.add_argument("--replace", action="store_true", help="allow overwriting an existing output")
     ap.add_argument("--max-inputs", type=int, default=12, help="inputs per segment before the render is split")
+    ap.add_argument("--scratch-gib", type=float, help="override the estimated preview scratch budget")
     storage.add_override(ap)
     a = ap.parse_args(argv)
     for t in ("ffmpeg", "ffprobe"):
@@ -310,7 +312,8 @@ def main(argv=None):
         sys.exit(f"error: {out} exists; choose another name or pass --replace")
     srcs = {Path(p).resolve() for p in
             [s["path"] for s in plan["shots"]] + [c["path"] for c in plan.get("cards", [])] +
-            [m["path"] for m in plan.get("music", [])] + [g for _, _, g in plan.get("paper_ranges", []) if g]}
+            [m["path"] for m in plan.get("music", [])] + [s["path"] for s in plan.get("sfx", [])] +
+            [g for _, _, g in plan.get("paper_ranges", []) if g]}
     if out in srcs or out.parent in {s.parent for s in srcs}:
         sys.exit(f"error: {out.parent} holds source media; render to a different folder")
 
@@ -331,42 +334,22 @@ def main(argv=None):
         if abs(Wp / Hp - W / H) > 0.01:
             sys.exit(f"error: --size {a.size} changes the aspect of the {W}x{H} plan")
     fx = Wp / W
-    gb = (Wp * Hp / (1920 * 1080)) * 6.0e6 * (E - S) / fps * 1.5 / 1e9      # crf 14 intermediates + final, rough
-    out.parent.mkdir(parents=True, exist_ok=True)
-    storage.gate_or_exit(out.parent, "render", need_gb=round(gb, 2), override=a.storage_override)
+    # Video/audio segments and both concatenates can coexist with the final encode.
+    rate = 6.0e6 * (Wp * Hp * fps / (1920 * 1080 * 30)) + SR * 2 * 4
+    gib = a.scratch_gib if a.scratch_gib is not None else max(0.125, 3 * rate * (E - S) / fps / scratch.GIB)
+    storage.gate_or_exit(out.parent, "render", need_gb=gib * scratch.GIB / storage.GB, override=a.storage_override)
 
     warn = []
     vitems = video_items(plan, fps, fx, Wp, Hp, warn)
     aitems = audio_items(plan)
     cuts = cut_points(vitems, aitems, fps, S, E, a.max_inputs)
-    work = Path(tempfile.mkdtemp(prefix=".plan_preview_", dir=out.parent))
     try:
-        vparts, aparts = [], []
-        for i, (c0, c1) in enumerate(zip(cuts, cuts[1:])):
-            v, au = work / f"v{i:04d}.mp4", work / f"a{i:04d}.wav"
-            render_video(vitems, c0, c1, fps, Wp, Hp, v, work)
-            render_audio(aitems, c0, c1, fps, au, work)
-            vparts.append(v); aparts.append(au)
-            print(f"segment {i + 1}/{len(cuts) - 1}: {c0 / fps:.2f}-{c1 / fps:.2f} s", flush=True)
-        vall, aall = work / "video.mp4", work / "sound.wav"
-        concat(vparts, vall, work, "video")
-        concat(aparts, aall, work, "sound")
-        fc = [f"[1:a]alimiter=limit={LIMIT}:attack=5:release=60:level=0,aresample={SR}[a]"]
-        extra, vmap = [], "0:v"
-        if not a.no_label:
-            png = work / "label.png"
-            label_png(png, Wp * 0.34)
-            extra = ["-i", png]
-            fc.insert(0, f"[0:v][2:v]overlay=x={max(4, Wp // 64)}:y={max(4, Hp // 36)}[v]")
-            vmap = "[v]"
-        tmp = work / "final.mp4"
-        run(ff("-i", vall, "-i", aall, *extra, "-filter_complex", ";".join(fc), "-map", vmap, "-map", "[a]",
-               "-c:v", "libx264", "-crf", 18, "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "256k",
-               "-ar", SR, "-ac", 2, "-t", num((E - S) / fps), "-metadata", f"comment={COMMENT}",
-               "-movflags", "+faststart", tmp), "final encode")
-        os.replace(tmp, out)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+        with scratch.job_dir("plan-preview", budget_gib=gib, root=out.parent,
+                             override=a.storage_override, io_limit=storage.load_policy()["per_device_io_jobs"]) as job:
+            render_preview(job, out, a, vitems, aitems, cuts, Wp, Hp, fps, S, E)
+    except (ValueError, OSError, storage.StorageRefused, scratch.BudgetExceeded) as e:
+        print(f"plan preview: {e}", file=sys.stderr)
+        return 2
     for w in warn:
         print("WARN ", w)
     i, lra, pk = measure(out)
@@ -375,6 +358,45 @@ def main(argv=None):
     print("REMINDER: this is an FFmpeg preview of the plan, a labelled sketch: not a Premiere export and never "
           "the edit." + (" The label is omitted; the metadata comment says so." if a.no_label else ""))
     return 0
+
+
+def render_preview(job, out, args, vitems, aitems, cuts, Wp, Hp, fps, S, E):
+    from storage_plan import publish_output
+
+    work = job.path
+    vparts, aparts = [], []
+    for i, (c0, c1) in enumerate(zip(cuts, cuts[1:])):
+        job.check()
+        v, au = work / f"v{i:04d}.mp4", work / f"a{i:04d}.wav"
+        render_video(vitems, c0, c1, fps, Wp, Hp, v, work)
+        job.check()
+        render_audio(aitems, c0, c1, fps, au, work)
+        vparts.append(v); aparts.append(au)
+        print(f"segment {i + 1}/{len(cuts) - 1}: {c0 / fps:.2f}-{c1 / fps:.2f} s", flush=True)
+    vall, aall = work / "video.mp4", work / "sound.wav"
+    job.check()
+    concat(vparts, vall, work, "video")
+    job.check()
+    concat(aparts, aall, work, "sound")
+    job.check()
+    fc = [f"[1:a]alimiter=limit={LIMIT}:attack=5:release=60:level=0,aresample={SR}[a]"]
+    extra, vmap = [], "0:v"
+    if not args.no_label:
+        png = work / "label.png"
+        label_png(png, Wp * 0.34)
+        extra = ["-i", png]
+        fc.insert(0, f"[0:v][2:v]overlay=x={max(4, Wp // 64)}:y={max(4, Hp // 36)}[v]")
+        vmap = "[v]"
+    tmp = work / "final.mp4"
+    run(ff("-i", vall, "-i", aall, *extra, "-filter_complex", ";".join(fc), "-map", vmap, "-map", "[a]",
+           "-c:v", "libx264", "-crf", 18, "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "256k",
+           "-ar", SR, "-ac", 2, "-t", num((E - S) / fps), "-metadata", f"comment={COMMENT}",
+           "-movflags", "+faststart", tmp), "final encode")
+    job.check()
+    if args.replace:
+        os.replace(tmp, out)
+    else:
+        publish_output(tmp, out)
 
 
 if __name__ == "__main__":

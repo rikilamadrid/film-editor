@@ -58,23 +58,31 @@ def _ledger():
         os.replace(tmp, path)
 
 
-def reserve(agent, production, nbytes, volume='/'):
+def reserve(agent, production, nbytes, volume='/', io_limit=None, space_override=False, expected_device=None):
     """Claim space on a volume before an expensive job; returns a token for release()."""
     if not (isinstance(nbytes, (int, float)) and 0 < nbytes < 1 << 50):
         raise ValueError('Reservation must be a positive number of bytes')
+    if io_limit is not None and (type(io_limit) is not int or io_limit < 1):
+        raise ValueError('Per-device I/O limit must be a positive integer')
     p = Path(volume).resolve()
     while not p.exists():
         p = p.parent
     with _ledger() as led:
         dev = os.stat(p).st_dev       # one disk, however it is reached: claims are keyed by device, not by path text
-        claimed = sum(r['bytes'] for r in led['rows'] if r.get('dev') == dev)
+        if expected_device is not None and dev != expected_device:
+            raise OSError(f'The reserved path moved to a different device: {p}')
+        on_device = [r for r in led['rows'] if r.get('dev') == dev]
+        if io_limit is not None and sum(bool(r.get('io')) for r in on_device) >= io_limit:
+            raise ValueError(f'The device already has {io_limit} I/O-intensive job(s) reserved')
+        claimed = sum(r['bytes'] for r in on_device)
         free = shutil.disk_usage(p).free
-        if free - claimed - nbytes < sp.HEADROOM:
+        if free - claimed - nbytes < sp.HEADROOM and not space_override:
             raise ValueError('Not enough room: %.1f GiB free, %.1f GiB already reserved by other jobs, %.1f GiB asked, '
                              '%d GiB headroom kept' % (free / sp.GiB, claimed / sp.GiB, nbytes / sp.GiB, sp.HEADROOM // sp.GiB))
         token = uuid.uuid4().hex
         led['rows'].append({'token': token, 'agent': agent, 'production': production, 'bytes': int(nbytes),
-                            'volume': str(p), 'dev': dev, 'pid': os.getpid(), 'at': time.time()})
+                            'volume': str(p), 'dev': dev, 'pid': os.getpid(), 'at': time.time(),
+                            'io': io_limit is not None})
     return token
 
 
