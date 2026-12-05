@@ -6,6 +6,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Added
+
+- `build_receipt.py` schema `splice87.build-receipt/2`, the measurement contract for comparing editing backends: optional pre-run gate (free memory, no conflicting render process; exit 75 on timeout), CPU and max RSS from the child's rusage, backend identity (`--backend-version`, `--dep`, `--probe`), explicitly reported benchmark fields (render passes, manual interventions, failed and recovery ops, tool calls, save-reopen, `--events` file), every metric a measured value or null with a reason, interrupt forwarding. `compare` still reads /1 receipts.
+
 ## 1.18.0 — 2026-12-05
 
 ### Changed (behaviour to know)
