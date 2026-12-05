@@ -305,8 +305,8 @@ def tool(name, args):
             time.sleep(float(os.environ.get("FAKE_HANG_SECS", "3")))
         return text({"imported": imported}, {"changes": ["import"]})
     if name == "get_project_item_info":
-        n = [v["name"] for v in state["items"].values() if v["nodeId"] == args["nodeId"]][0]
-        return text({"name": n, "Video Info": ITEMS[n][2]})
+        item = next(v for v in state["items"].values() if v["nodeId"] == args["nodeId"])
+        return text({**item, "Video Info": ITEMS[item["name"]][2]})
     if name == "add_tracks":
         seq()["videoTracks"] += args.get("videoTracks", 0)
         seq()["audioTracks"] += args.get("audioTracks", 0)

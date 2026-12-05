@@ -114,22 +114,30 @@ def host_free_pct(run=host_memory._run):
 
 
 def conflicting_processes(names, run=host_memory._run, own_pid=None):
-    """Running processes matching `names`. A name with a space matches inside the command line ("node server.js");
-    a bare name matches the executable's basename exactly. This process is never reported."""
+    """Report observed conflicts, or None when the process sweep is unavailable."""
     own_pid = os.getpid() if own_pid is None else own_pid
-    found = []
+    found, readable = [], False
     for line in (run(["ps", "-axo", "pid=,command="]) or "").splitlines():
         parts = line.strip().split(None, 1)
-        if len(parts) != 2 or not parts[0].isdigit() or int(parts[0]) == own_pid:
+        if len(parts) != 2 or not parts[0].isdigit():
             continue
-        argv = parts[1].split()
+        readable = True
+        if int(parts[0]) == own_pid:
+            continue
+        try:
+            argv = shlex.split(parts[1])
+        except ValueError:
+            argv = parts[1].split()
+        if not argv:
+            continue
+        executable = os.path.basename(argv[0])
+        arguments = {os.path.basename(arg) for arg in argv[1:]}
         for name in names:
-            hit = name in parts[1] if " " in name else (bool(argv) and os.path.basename(argv[0]) == name)
-            if hit:
+            command, _, argument = name.partition(" ")
+            if executable == command and (not argument or argument in arguments):
                 found.append(f"{parts[0]} {parts[1][:100]}")
                 break
-    return found
-
+    return found if readable else None
 
 def default_gate_sampler(names):
     return lambda: {"free_pct": host_free_pct(), "processes": conflicting_processes(names)}
@@ -144,11 +152,11 @@ def wait_gate(min_free_pct, timeout_s, poll_s, names, sampler=None, sleep=time.s
     while True:
         last = sampler()
         polls += 1
-        free, procs = last.get("free_pct"), list(last.get("processes") or [])
-        if free is not None and free >= min_free_pct and not procs:
-            outcome = "passed"
-        elif interrupted():
+        free, procs = last.get("free_pct"), last.get("processes")
+        if interrupted():
             outcome = "interrupted"
+        elif free is not None and free >= min_free_pct and isinstance(procs, (list, tuple)) and not procs:
+            outcome = "passed"
         elif clock() - t0 >= timeout_s:
             outcome = "timeout"
         else:
@@ -158,11 +166,13 @@ def wait_gate(min_free_pct, timeout_s, poll_s, names, sampler=None, sleep=time.s
         if outcome != "passed":
             reason = ("free memory unreadable" if free is None else
                       f"free memory {free}% < {min_free_pct}%" if free < min_free_pct else None)
-            if procs:
+            if procs is None:
+                reason = (reason + "; " if reason else "") + "process sweep unavailable"
+            elif procs:
                 reason = (reason + "; " if reason else "") + "conflicting process running"
         return {"requested": True, "outcome": outcome, "wait_s": round(clock() - t0, 3), "polls": polls,
                 "timeout_s": timeout_s, "min_free_pct": min_free_pct, "watched_processes": list(names),
-                "free_pct_seen": free, "conflicts": procs[:10], "reason": reason}
+                "free_pct_seen": free, "conflicts": procs[:10] if procs is not None else None, "reason": reason}
 
 
 def folder_bytes(path):

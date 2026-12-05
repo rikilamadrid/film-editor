@@ -192,9 +192,16 @@ class Gate(unittest.TestCase):
         self.assertIn("unreadable", g["reason"])
 
     def test_process_matching(self):
-        ps = "10 /usr/bin/melt -verbose\n11 ffmpeg -i a\n12 node server.js\n13 python build_receipt.py ffmpeg\n14 vim melting.txt\n"
+        ps = "10 /usr/bin/melt -verbose\n11 ffmpeg -i a\n12 node server.js\n13 python build_receipt.py ffmpeg\n14 vim melting.txt\n15 /opt/homebrew/bin/node /tmp/fablecut/server.js\n"
         got = br.conflicting_processes(["melt", "ffmpeg", "node server.js"], run=lambda c, t=5: ps, own_pid=999)
-        self.assertEqual([g.split()[0] for g in got], ["10", "11", "12"])
+        self.assertEqual([g.split()[0] for g in got], ["10", "11", "12", "15"])
+
+    def test_a_missing_process_sweep_blocks_the_gate(self):
+        self.assertIsNone(br.conflicting_processes(["melt"], run=lambda _cmd: ""))
+        g = br.wait_gate(50, 0, 1, ["melt"], lambda: {"free_pct": 90, "processes": None})
+        self.assertEqual(g["outcome"], "timeout")
+        self.assertIn("process sweep unavailable", g["reason"])
+        self.assertIsNone(g["conflicts"])
 
     def test_cli_gate_timeout_exits_75_and_writes_receipt(self):
         with tempfile.TemporaryDirectory() as d:
