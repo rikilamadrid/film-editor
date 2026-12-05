@@ -70,6 +70,7 @@ jobs:
           python3 splice87/tests/test_photo_compositions.py
           python3 splice87/tests/test_subject_mask.py
           python3 splice87/tests/test_map_treatments.py
+          python3 splice87/tests/test_creative_styles.py
       - name: Premiere client and connector preflight (fake MCP server, no Premiere)
         run: |
           python3 splice87/tests/test_premiere_client.py

@@ -1,0 +1,228 @@
+{
+ "id": "swiss-motion",
+ "name": "Swiss motion graphics",
+ "category": "graphic & type",
+ "summary": "a modular grid, one sans family, one signal colour; every move snaps on the beat",
+ "suits": {
+  "film_types": [
+   "documentary",
+   "travel",
+   "music",
+   "reel"
+  ],
+  "tones": [
+   "neutral",
+   "energetic",
+   "tense"
+  ],
+  "intents": [
+   "introduce",
+   "rhythm",
+   "contrast",
+   "place-change"
+  ]
+ },
+ "needs": [],
+ "avoid": "Intimate family memories and grief: the rigour reads cold. Also lyric videos where words should fly.",
+ "visual": {
+  "principles": [
+   "flat paper, black ink, light greys and exactly one saturated signal colour",
+   "everything sits on a 12-column grid with generous white space",
+   "extreme scale contrast: a giant numeral beside small technical notes",
+   "one element breaks the system on purpose, and becomes the character"
+  ],
+  "composition": [
+   "flush-left, ragged-right type on column starts",
+   "a spread: the rule on the left, its effect on the right",
+   "photographs and footage as hard-edged modules on the grid, never floating cards"
+  ],
+  "texture": [
+   "none: no grain, no gradients, no shadows"
+  ]
+ },
+ "typography": {
+  "rules": [
+   "one neo-grotesque family in several weights",
+   "tight tracking (about -2 %) on large type",
+   "captions on a 1 px rule with small medium-weight notes",
+   "titles rise out of a clip box and leave upward"
+  ],
+  "roles": {
+   "display": "heavy grotesque",
+   "label": "medium grotesque caps, wide tracking",
+   "editorial": "regular grotesque"
+  }
+ },
+ "palette": {
+  "logic": "paper, ink, two or three greys and one signal colour chosen for the subject; only the protagonist carries the signal colour",
+  "sets": [
+   {
+    "ground": "#EAE9E5",
+    "ink": "#111111",
+    "subject": "#E30613",
+    "accent": "#E30613",
+    "muted": "#8A8A86",
+    "counter": "#111111"
+   },
+   {
+    "ground": "#F2F0EA",
+    "ink": "#141414",
+    "subject": "#eb5300",
+    "accent": "#eb5300",
+    "muted": "#8C8A84",
+    "counter": "#141414"
+   },
+   {
+    "ground": "#E9ECEF",
+    "ink": "#0B0B0B",
+    "subject": "#1F3FFF",
+    "accent": "#1F3FFF",
+    "muted": "#868B90",
+    "counter": "#0B0B0B"
+   }
+  ]
+ },
+ "motion": {
+  "grammar": [
+   "two curves only: a precise snap ease and linear for drawn lines",
+   "durations are note values; a snap starts early and lands on the beat",
+   "entrances are wipes and clip reveals, never fades; deletions are a knife line then a collapse",
+   "the exception moves linearly and off-grid"
+  ],
+  "tone": "energetic",
+  "exits": "pass-through"
+ },
+ "transitions": {
+  "prefer": [
+   "sound-led",
+   "directional-wipe",
+   "match-graphic",
+   "jump"
+  ],
+  "avoid": [
+   "dissolve",
+   "dip"
+  ]
+ },
+ "maps": {
+  "treatment": "contemporary-infographic",
+  "rules": [
+   "flat land, no relief",
+   "markers are numbered badges on the grid"
+  ]
+ },
+ "photos": {
+  "layouts": [
+   "split",
+   "editorial"
+  ],
+  "rules": [
+   "photographs are rectangles on the grid, no borders, no rotation",
+   "crop to the module, keeping the subject whole"
+  ]
+ },
+ "footage": {
+  "rules": [
+   "footage sits in grid modules with hard cuts between them",
+   "a hard pan by one column is the move between modules"
+  ]
+ },
+ "sound": {
+  "palette": "digital-minimal",
+  "character": "dry, precise ticks and clacks on the beat; a knife-cut swish for deletions; no reverb tails",
+  "events": [
+   "graphic-in on the beat",
+   "rule draw as a short rising tick",
+   "deletion as a knife cut"
+  ]
+ },
+ "formats": {
+  "horizontal": "12-column spread, rule left and artifact right",
+  "vertical": "6-column stack, numeral on top, artifact below, captions on the baseline grid"
+ },
+ "backends": {
+  "kit": "title, lower_third, chapter, counter, photo_stack split/editorial with the art overrides",
+  "web": "assets/web kinetic-typography page (Swiss grid) when the optional web backend is installed",
+  "adobe": "After Effects shape and text layers on a guide grid: planned"
+ },
+ "params": {
+  "signal": {
+   "choices": [
+    "red",
+    "orange",
+    "ultramarine"
+   ],
+   "default": "red",
+   "maps_to": "palette set"
+  },
+  "grid_columns": {
+   "default": 12,
+   "vertical": 6
+  }
+ },
+ "art": {
+  "base_family": "clean-editorial",
+  "type": {
+   "display": {
+    "font": "HelveticaNeue-Bold",
+    "case": "none",
+    "tracking": -2
+   },
+   "label": {
+    "font": "HelveticaNeue-Medium",
+    "case": "upper",
+    "tracking": 6
+   },
+   "editorial": {
+    "font": "HelveticaNeue",
+    "tracking": 0
+   }
+  },
+  "motion": {
+   "enter": "bezier(0.7,0,0.2,1)",
+   "exit": "bezier(0.7,0,0.2,1)",
+   "settle": "outCubic",
+   "tempo": 0.85,
+   "handheld": 0,
+   "step": 0
+  },
+  "texture": {
+   "paper": 0.0,
+   "grain": 0.0,
+   "vignette": 0.0
+  },
+  "photo": {
+   "frame": "none",
+   "border": 0,
+   "shadow": 0.0,
+   "tilt": 0
+  },
+  "kit": {
+   "title_align": "left",
+   "title_reveal": "mask-up",
+   "title_ornament": "rule",
+   "lower_third": "rule",
+   "location_style": "inline-rule",
+   "photo_from": [
+    "slide"
+   ],
+   "stack_layout": "grid",
+   "marker": "badge",
+   "route_style": "solid"
+  },
+  "sound": {
+   "palette": "digital-minimal"
+  }
+ },
+ "provenance": {
+  "kind": "adapted-mit",
+  "source": "https://github.com/lemomo-ai/lemo-opuscar/blob/8814b84/styles/swiss-motion/STYLE.md",
+  "commit": "8814b84",
+  "licence": "MIT",
+  "notice": "Adapted from Lemo-Opuscar by Lemomo (LemoLab), MIT (commit 8814b84, before v2.0.0); see LICENSES/THIRD-PARTY.md",
+  "changed": "condensed to principles; applied to personal films with real photographs and footage; system fonts; mapped onto SPLICE 87 kit, map treatments and sound palettes"
+ },
+ "resources": "light (kit renderer)",
+ "validation": "compose and kit specs tested (tests/test_creative_styles.py); no production use",
+ "status": "working"
+}

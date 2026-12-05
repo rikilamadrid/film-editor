@@ -1,0 +1,218 @@
+{
+ "id": "risograph",
+ "name": "Risograph print",
+ "category": "print & texture",
+ "summary": "two or three translucent spot inks on warm paper, halftone and misregistration",
+ "suits": {
+  "film_types": [
+   "travel",
+   "family",
+   "music",
+   "reel"
+  ],
+  "tones": [
+   "calm",
+   "nostalgic",
+   "comedic",
+   "neutral"
+  ],
+  "intents": [
+   "memory",
+   "introduce",
+   "rhythm"
+  ]
+ },
+ "needs": [],
+ "avoid": "Archive evidence and documents that must read as authentic: the print treatment restyles them. Never apply riso colour to faces in photographs.",
+ "visual": {
+  "principles": [
+   "a tiny palette: two or three spot inks plus paper; other colours come from overprints",
+   "plates never quite line up: thin slivers of paper and coloured halos",
+   "flat shapes without outlines; halftone only in a few stepped bands",
+   "the full overprint is saved for the moment that earns it"
+  ],
+  "composition": [
+   "one horizon, one big flat field, one small figure",
+   "a paper-white knockout halo around the subject",
+   "photographs printed as one or two plates (duotone), framed by paper"
+  ],
+  "texture": [
+   "warm paper fibre",
+   "ink grain, pinholes in solids, feed streaks"
+  ]
+ },
+ "typography": {
+  "rules": [
+   "chunky rounded or grotesque display in ink",
+   "small labels in a second ink",
+   "type misregisters with its plate"
+  ],
+  "roles": {
+   "display": "rounded heavy sans",
+   "label": "condensed caps"
+  }
+ },
+ "palette": {
+  "logic": "paper is warm off-white; inks are chosen so their pairs mix into useful colours and one ink can carry a silhouette alone",
+  "sets": [
+   {
+    "ground": "#F4EEE2",
+    "ink": "#1F3F7A",
+    "subject": "#FF48B0",
+    "accent": "#0078BF",
+    "muted": "#7F8BA6",
+    "counter": "#0078BF"
+   },
+   {
+    "ground": "#F4EEE2",
+    "ink": "#00585D",
+    "subject": "#FF7477",
+    "accent": "#00838A",
+    "muted": "#6E9C9E",
+    "counter": "#FF7477"
+   },
+   {
+    "ground": "#F3ECDF",
+    "ink": "#2E406B",
+    "subject": "#FF665E",
+    "accent": "#3D5588",
+    "muted": "#7F8AA3",
+    "counter": "#3D5588"
+   }
+  ]
+ },
+ "motion": {
+  "grammar": [
+   "plates can arrive one at a time, as if printed",
+   "held frames keep a subtle plate jitter (a pixel or two), never a smooth wobble",
+   "stepped motion at 12 fps feels printed; smooth moves feel digital"
+  ],
+  "tone": "nostalgic",
+  "exits": "soft"
+ },
+ "transitions": {
+  "prefer": [
+   "dissolve",
+   "photo-video",
+   "match-graphic",
+   "l-cut"
+  ],
+  "avoid": [
+   "whip",
+   "speed-ramp"
+  ]
+ },
+ "maps": {
+  "treatment": "vintage-postcard",
+  "rules": [
+   "two-ink land and water",
+   "routes in the second ink, never a third"
+  ]
+ },
+ "photos": {
+  "layouts": [
+   "scrapbook",
+   "polaroid-row"
+  ],
+  "rules": [
+   "duotone in the film's inks only for illustrative photos; family photographs keep their own colour inside a printed frame"
+  ]
+ },
+ "footage": {
+  "rules": [
+   "footage stays photographic; riso lives in the frames, titles and transitions around it"
+  ]
+ },
+ "sound": {
+  "palette": "paper",
+  "character": "tactile paper and stamp sounds, a soft drum-roll of a duplicator on reveals, warm room tone",
+  "events": [
+   "plate arrival as a soft press",
+   "title land as a stamp"
+  ]
+ },
+ "formats": {
+  "horizontal": "wide field with one small subject",
+  "vertical": "stacked inks, title on the paper band at the top"
+ },
+ "backends": {
+  "kit": "kit with paper texture, misregistration via stepped motion and duotone-friendly palettes",
+  "web": "riso print shader page: planned",
+  "adobe": "Photoshop duotone + halftone pattern overlay: planned"
+ },
+ "params": {
+  "inks": {
+   "choices": [
+    0,
+    1,
+    2
+   ],
+   "maps_to": "palette set"
+  },
+  "misregistration_px": {
+   "default": 3,
+   "range": [
+    0,
+    8
+   ]
+  }
+ },
+ "art": {
+  "base_family": "travel-journal",
+  "type": {
+   "display": {
+    "font": "ArialRoundedMTBold",
+    "case": "none",
+    "tracking": 0
+   },
+   "label": {
+    "font": "AvenirNextCondensed-DemiBold",
+    "case": "upper",
+    "tracking": 5
+   }
+  },
+  "motion": {
+   "enter": "bezier(0.22,1,0.36,1)",
+   "exit": "bezier(0.64,0,0.78,0)",
+   "step": 2,
+   "handheld": 0,
+   "tempo": 1.0
+  },
+  "texture": {
+   "paper": 0.22,
+   "grain": 0.18,
+   "vignette": 0.0
+  },
+  "photo": {
+   "frame": "print",
+   "border": 18,
+   "shadow": 0.12,
+   "tilt": 2
+  },
+  "kit": {
+   "title_reveal": "stagger-words",
+   "title_ornament": "dots",
+   "photo_from": [
+    "drop",
+    "tape"
+   ],
+   "stack_layout": "scrapbook",
+   "marker": "dot-ring",
+   "route_style": "dashed"
+  },
+  "sound": {
+   "palette": "paper"
+  }
+ },
+ "provenance": {
+  "kind": "adapted-mit",
+  "source": "https://github.com/lemomo-ai/lemo-opuscar/blob/8814b84/styles/risograph/STYLE.md",
+  "commit": "8814b84",
+  "licence": "MIT",
+  "notice": "Adapted from Lemo-Opuscar by Lemomo (LemoLab), MIT (commit 8814b84, before v2.0.0); see LICENSES/THIRD-PARTY.md",
+  "changed": "condensed; adapted to personal films (photographs keep their colour); kit-native approximation without a print shader"
+ },
+ "resources": "light (kit renderer); a true halftone/plate shader is planned for the optional web backend",
+ "validation": "compose and kit specs tested; halftone and plate separation are not rendered yet",
+ "status": "experimental"
+}
