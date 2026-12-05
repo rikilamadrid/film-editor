@@ -585,12 +585,16 @@ def frame_rows(con, source=None):
             for r in con.execute(q, (source,) if source else ())}
 
 
-def search(con, text, min_conf=0.03, frames_only=False, top=10, source=None):
+def search(con, text, min_conf=0.03, frames_only=False, top=10, source=None, visible_text=None):
     """(concepts, unmatched words, ranked results). Each concept weighs 1 + ln((N+1)/(df+1)) (N frames, df frames
     matching it), so a rare concept outranks a common one; frames matching every concept come first."""
     vocab = vocabulary(con)
     terms = expand(text, vocab)
     meta = frame_rows(con, source)
+    if visible_text:
+        phrase = " ".join(visible_text.casefold().split())
+        meta = {fid: row for fid, row in meta.items()
+                if phrase in " ".join((row["text"] or "").casefold().split())}
     concepts = [(t, labs) for t, labs in terms if labs]
     unmatched = [t for t, labs in terms if not labs]
     hits, df = {}, []
@@ -636,7 +640,7 @@ def fmt_t(t):
 
 def cmd_query(a):
     con = open_db(index_dir(a))
-    concepts, unmatched, res = search(con, a.text, a.min_conf, a.frames, a.top, a.source)
+    concepts, unmatched, res = search(con, a.text, a.min_conf, a.frames, a.top, a.source, a.visible_text)
     if a.json:
         print(json.dumps(dict(query=a.text, concepts=[c for c, _ in concepts], unmatched_words=unmatched,
                               fallback=FALLBACK if unmatched else None,
@@ -874,6 +878,7 @@ def main(argv=None):
             p.add_argument("--top", type=int, default=10)
             p.add_argument("--frames", action="store_true", help="every matching frame, not the best per clip")
             p.add_argument("--source", help="only this production or folder (as shown in results)")
+            p.add_argument("--visible-text", help="require a phrase in OCR text already recorded for the frame")
         else:
             p.add_argument("--frame", help="explain one frame (id or CLIP@SECONDS)")
     p = common(sub.add_parser("similar", help="frames that look most like FRAME"))

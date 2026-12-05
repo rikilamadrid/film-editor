@@ -23,8 +23,11 @@ MEDIA.json: {"A": "/path/clip_a.mov", ...}. Sound events lines: {"clip": "A", "e
 Events are candidates, not facts: verify the picture (vlm_client.py scan, or the director) before cutting on them.
 Numbers only; nothing leaves the machine.
 """
-import argparse, hashlib, json, os, shutil, subprocess, sys
+import argparse, hashlib, json, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from delivery import sha
 
 CHEER = ('cheering', 'applause', 'crowd', 'shout', 'clapping', 'children_shouting', 'whoop', 'cheer', 'yell')
 LAUGH = ('laughter', 'giggling', 'belly_laugh', 'chuckle_chortle', 'baby_laughter')
@@ -120,17 +123,30 @@ def analyse(media, cache):
         r = subprocess.run(['swiftc', '-O', str(src), '-o', str(exe)], capture_output=True, text=True)
         if r.returncode:
             sys.exit(f'sound_events.swift failed to compile:\n{r.stderr[-600:]}')
-    lst = Path(cache) / 'todo.txt'
-    rows = []
-    for clip, path in media.items():
-        wav = Path(cache) / f"{hashlib.sha1(os.path.abspath(path).encode()).hexdigest()[:12]}.wav"
-        if not wav.exists():
-            subprocess.run(['ffmpeg', '-v', 'error', '-i', path, '-vn', '-ac', '1', '-ar', '16000', '-y', str(wav)])
-        if wav.exists():
-            rows.append(f'{clip}\t{wav}\n')
-    lst.write_text(''.join(rows))
     out = Path(cache) / 'sound_events.jsonl'
-    subprocess.run([str(exe), str(lst), str(out)])
+    with tempfile.TemporaryDirectory(dir=cache) as tmp:
+        scratch = Path(tmp)
+        wav, listing, one = (scratch / n for n in ('clip.wav', 'input.txt', 'analysis.jsonl'))
+        result = scratch / 'sound_events.jsonl'
+        with result.open('w') as destination:
+            for clip, raw in media.items():
+                path = Path(raw).resolve()
+                try:
+                    before = sha(path)
+                    subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-i', path, '-vn',
+                                    '-ac', '1', '-ar', '16000', '-y', wav], check=True)
+                    listing.write_text(f'{clip}\t{wav}\n')
+                    one.unlink(missing_ok=True)
+                    subprocess.run([exe, listing, one], check=True)
+                    rows = [json.loads(line) for line in one.read_text().splitlines() if line.strip()]
+                    if len(rows) != 1 or rows[0].get('clip') != clip or sha(path) != before:
+                        raise ValueError('incomplete analysis or source changed during analysis')
+                    destination.write(json.dumps(dict(rows[0], media_sha256=before)) + '\n')
+                except (OSError, ValueError, subprocess.CalledProcessError) as e:
+                    print(f'{clip}: {e}', file=sys.stderr)
+                finally:
+                    wav.unlink(missing_ok=True)
+        os.replace(result, out)
     return str(out)
 
 

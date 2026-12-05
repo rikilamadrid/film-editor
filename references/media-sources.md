@@ -49,6 +49,8 @@ The managed folder's name follows the `NN - Footage…` pattern, so `storage.py`
 
 ## Lazy staged access
 
+Catalogue `status` reports enumeration, retrieval, metadata probes, sample decoding and visual inspection independently. Unknown Photos locality remains unknown. Retrieval verifies the local managed copy. `media_catalog.py decode CATALOG` proves that one picture frame decoded from each eligible local asset, with no intermediate media files. A successful sample does not establish that the whole file decodes or that anyone inspected its content.
+
 | Stage | What happens | Command | Network / disk |
 |---|---|---|---|
 | **A. Metadata** | One catalogue row per asset from the PhotoKit index: capture date, original file name and size, media type, duration, iCloud-only flag. With osxphotos installed, also people, albums, labels and keywords, place, favourite, hidden, Photos' search info (sound labels such as Speech or Laughter, actions) and the path of Photos' own local preview | `discover --source photos [--from DATE --to DATE] [--videos-only] [--via auto\|index\|osxphotos] [--refresh]` | none; seconds to minutes |
@@ -60,6 +62,8 @@ The managed folder's name follows the `NN - Footage…` pattern, so `storage.py`
 Index dates are read in this Mac's time zone; osxphotos enrichment replaces them with the capture's own offset. `--to` is exclusive.
 
 ### Fetch
+
+PhotoKit publishes verified-size files with an exclusive same-directory rename. The standalone Photos importer keeps an exclusive-copy route for volumes without hard links, including exFAT. Its manifest records the selection source, retrieval route, identity evidence and local SHA-256 per original.
 
 `fetch --dry-run` prints the plan (`to_fetch`, `estimated_gb`, `already_present`, `free_gb`, `floor_gb`, `fits`) and runs the storage gate without asking Photos for anything. Report it to the director ("47 originals, about 12 GB, 80 GB free") and fetch in batches they agree to. Then:
 
