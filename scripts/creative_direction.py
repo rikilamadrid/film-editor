@@ -8,12 +8,15 @@ assets/templates/creative-direction.md); the technique cards live in references/
   creative_direction.py suggest --film-type X [--has maps,photos,narration,archive,music,vertical]
   creative_direction.py check   --project ROOT [--json]       exit 0 "creative direction: READY", 2 with a list
   creative_direction.py record  --project ROOT --film NAME    append to FILM_EDITOR_HOME/style-history.jsonl (at delivery)
+                                                              and the film's identity to identity-catalogue.jsonl
 
 The gate checks that every section is present and non-empty ("none: <reason>" counts), that every chosen card ID
 exists in INDEX.md and has a reason, that at least one ID is left out with a reason, that Musical identity has a
 non-empty "Never:" line, and that editing/art-direction.json parses with family, palette, type and motion keys.
 It also refuses a look already used by a different film (same style hash in style-history.jsonl) unless the file says
-`Same look as <film>: approved by director`.
+`Same look as <film>: approved by director`. When FILM_EDITOR_HOME/identity-catalogue.jsonl exists it also runs
+creative_identity.check: a facet (ground, palette, type, motion, photos, maps, titles, style) repeating one of the last
+five films fails unless the file says `Reuse <facet> from <film>: <reason>`; the problem carries the alternatives.
 
 STYLE HASH. style_hash(style) is the one definition of "the same look": sha256 of the canonical JSON (sorted keys,
 separators "," and ":", ensure_ascii False) of {"palette": ..., "type": ..., "map": ...} taken from the art-direction
@@ -263,7 +266,23 @@ def check(project):
                 if not ok:
                     problems.append(f"same look as \"{film}\" (style hash {h[:12]}): change the palette, type or map "
                                     f"blocks, or write `Same look as {film}: approved by director` in the file")
+        problems += _identity(project, info)
     return problems, info
+
+
+def _identity(project, info):
+    """Near repeats of previous films, facet by facet (creative_identity.py), once a catalogue exists."""
+    import creative_identity as ci
+    if not ci.catalogue_path().is_file():
+        return []
+    rep = ci.check(project)
+    info["identity"] = {k: {"verdict": v["verdict"], "film": v["film"], "approved": v["approved"]} for k, v in rep["facets"].items()}
+    out = []
+    for r in rep["repeats"]:
+        tip = (rep["suggestions"].get(r["facet"]) or [""])[0]
+        out.append(f"identity: {r['facet']} repeats \"{r['film']}\" ({r['evidence']}); change it"
+                   + (f" (try {tip})" if tip else "") + f", or write `Reuse {r['facet']} from {r['film']}: <reason>`")
+    return out
 
 
 # --- record ------------------------------------------------------------------
@@ -280,6 +299,8 @@ def record(project, film):
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    import creative_identity as ci
+    ci.record(project, film)
     return entry
 
 

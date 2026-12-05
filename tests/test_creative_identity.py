@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""creative_identity.py tests: CIEDE2000, fingerprints from synthetic productions (art direction + render manifests),
+exact / near / distinct verdicts, the recent-film window, photo push monotony and a shared push habit, per-facet
+approved reuse, a read-only and idempotent backfill, suggestions distinct from history, and the integrations in
+creative_direction.py (check, record) and creative_styles.py (suggest). Temp home and temp productions only."""
+import contextlib
+import copy
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fe_testkit import ModuleEnv  # noqa: E402
+
+ENV = ModuleEnv.temp_home()
+ENV.install(globals())
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import creative_identity as ci  # noqa: E402
+import creative_direction as cd  # noqa: E402
+import creative_styles as cs  # noqa: E402
+import motion_kit as mk  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location("cd_tests", ROOT / "tests" / "test_creative_direction.py")
+FILLED = (lambda m: (_spec.loader.exec_module(m), m.FILLED)[1])(importlib.util.module_from_spec(_spec))
+
+
+def quiet(*argv):
+    with contextlib.redirect_stdout(io.StringIO()):
+        return ci.main(list(argv))
+
+
+def card(name, push=None, layout="single", entrance="drop", exit_="lift-away"):
+    content = {"image": "a.jpg"} | ({"push": push} if push is not None else {})
+    return {"component": "photo_card", "name": name, "content": content,
+            "treatment": {"component": "photo_card", "layout": layout, "entrance": entrance, "exit": exit_,
+                          "border": 20, "background": "paper"},
+            "lifecycle": {"graphic": [{"layers": [{"id": "p", "enter": entrance, "exit": exit_}]}]}}
+
+
+def title(name, enter="rise", exit_="drop"):
+    return {"component": "title", "name": name, "content": {"text": "T"},
+            "lifecycle": {"graphic": [{"layers": [{"id": "t", "enter": enter, "exit": exit_}]}]}}
+
+
+def route(name, treatment):
+    return {"component": "route_map", "name": name, "content": {}, "map_treatment": {"name": treatment}}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="ci-test-"))
+        ci.catalogue_path().unlink(missing_ok=True)
+        (Path(ENV["FILM_EDITOR_HOME"]) / "style-history.jsonl").unlink(missing_ok=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def prod(self, name, art, mans=(), direction=None, root=None):
+        p = (root or self.tmp) / name
+        (p / "editing").mkdir(parents=True, exist_ok=True)
+        (p / "editing" / "art-direction.json").write_text(json.dumps(art))
+        for m in mans:
+            (p / "graphics" / m["name"]).mkdir(parents=True, exist_ok=True)
+            (p / "graphics" / m["name"] / "manifest.json").write_text(json.dumps(m))
+        if direction is not None:
+            (p / "editing" / "creative-direction.md").write_text(direction)
+        return p
+
+    @staticmethod
+    def archive(film="x"):
+        return mk.make_style("archive-desk", film=film)
+
+
+class Colour(unittest.TestCase):
+    def test_ciede2000_matches_published_pairs(self):
+        # Sharma, Wu and Dalal (2005), test pairs 1, 7 and 17
+        self.assertAlmostEqual(ci.de2000((50, 2.6772, -79.7751), (50, 0, -82.7485)), 2.0425, places=3)
+        self.assertAlmostEqual(ci.de2000((50, 0, 0), (50, -1, 2)), 2.3669, places=3)
+        self.assertAlmostEqual(ci.de2000((50, 2.5, 0), (73, 25, -18)), 27.1492, places=3)
+        self.assertEqual(ci.delta("#e6d8ba", "#E6D8BA"), 0.0)
+        self.assertIsNone(ci.delta("#e6d8ba", "not a colour"))
+        self.assertLess(ci.delta("#e6d8ba", "#e5d7b9"), 1.0)
+        self.assertGreater(ci.delta("#e6d8ba", "#0a1520"), 50)
+
+
+class Verdicts(Base):
+    def test_exact_repeat_fails_with_evidence(self):
+        art = self.archive()
+        prev = self.prod("The Previous Film", art, [card("p1"), card("p2"), route("m1", "analogue-atlas")])
+        ci.record(prev, "The Previous Film")
+        cur = self.prod("Now", art, [card("p1"), route("m1", "analogue-atlas")])
+        rep = ci.check(cur)
+        self.assertFalse(rep["ok"])
+        reps = {r["facet"] for r in rep["repeats"]}
+        self.assertTrue({"ground", "palette", "typography", "motion", "titles", "maps"} <= reps, reps)
+        g = rep["facets"]["ground"]
+        self.assertIn("#e6d8ba paper 0.34", g["evidence"])
+        self.assertIn("ΔE00 0.0", g["evidence"])
+        self.assertIn("The Previous Film", g["evidence"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = ci.main(["check", "--project", str(cur)])
+        self.assertEqual(code, 2)
+        self.assertIn("REPEATS", out.getvalue())
+        self.assertIn("try (ground)", out.getvalue())
+
+    def test_near_repeat_by_delta_e(self):
+        prev_art = self.archive()
+        ci.record(self.prod("Prev", prev_art), "Prev")
+        art = copy.deepcopy(prev_art)
+        art["palette"]["ground"] = "#e3d6b6"                # a nudge no viewer separates
+        art["type"]["display"]["font"] = "Didot"            # a new display face does not hide the paper
+        art["kit"].update(title_reveal="hand", location_style="block", title_ornament="dots")
+        self.assertNotEqual(cd.style_hash(art), cd.style_hash(prev_art))     # the exact-hash check would pass it
+        rep = ci.check(self.prod("Now", art))
+        g = rep["facets"]["ground"]
+        self.assertEqual(g["verdict"], "repeat")
+        self.assertLess(float(g["evidence"].split("ΔE00 ")[1].split(")")[0]), ci.GROUND_REPEAT)
+        self.assertIn("ground", {r["facet"] for r in rep["repeats"]})
+        self.assertNotIn("titles", {r["facet"] for r in rep["repeats"]})
+
+    def test_close_ground_is_reported_not_failed(self):
+        ci.record(self.prod("Prev", self.archive()), "Prev")
+        art = mk.make_style("clean-editorial")              # cream ground, flat: related, not the same
+        art["palette"]["ground"] = "#ecdcbb"
+        rep = ci.check(self.prod("Now", art))
+        self.assertIn(rep["facets"]["ground"]["verdict"], ("close", "distinct"))
+        self.assertNotIn("ground", {r["facet"] for r in rep["repeats"]})
+
+    def test_distinct_film_passes(self):
+        ci.record(self.prod("Prev", self.archive(), [card("p1", 0.06), card("p2", 0.06)]), "Prev")
+        night = mk.make_style("night-atlas")
+        rep = ci.check(self.prod("Now", night, [card("p1", 0.09, layout="strip", entrance="slide", exit_="slide-back")]))
+        self.assertTrue(rep["ok"], rep["repeats"])
+        self.assertEqual(rep["facets"]["ground"]["verdict"], "distinct")
+        self.assertEqual(rep["facets"]["palette"]["verdict"], "distinct")
+        self.assertEqual(quiet("check", "--project", str(self.tmp / "Now")), 0)
+
+    def test_window_only_recent_films_fail(self):
+        ci.record(self.prod("Old", self.archive()), "Old")
+        for i, fam in enumerate(["night-atlas", "sand-relief", "clean-editorial"]):
+            ci.record(self.prod(f"F{i}", mk.make_style(fam)), f"F{i}")
+        cur = self.prod("Now", self.archive())
+        rep = ci.check(cur, window=3)
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["facets"]["ground"]["film"], "Old")
+        self.assertFalse(rep["facets"]["ground"]["recent"])
+        self.assertFalse(ci.check(cur, window=5)["ok"])
+
+    def test_record_replaces_the_same_film(self):
+        p = self.prod("Film", self.archive())
+        ci.record(p, "Film")
+        ci.record(p, "Film")
+        self.assertEqual([e["film"] for e in ci.load()], ["Film"])
+        self.assertTrue(ci.check(p)["ok"])                  # never compared with itself
+
+
+class Photos(Base):
+    def test_same_push_on_every_card_is_monotony(self):
+        art = mk.make_style("night-atlas")
+        p = self.prod("Now", art, [card(f"p{i}") for i in range(4)] + [title("t1"), title("t2"), title("t3")])
+        mono = ci.check(p)["monotony"]
+        kinds = {m["kind"] for m in mono}
+        self.assertIn("same-push", kinds)
+        self.assertIn("repeated-treatment", kinds)
+        self.assertIn("repeated-pair", kinds)
+        self.assertTrue(any("photo push 6% on every card" in m["detail"] for m in mono))
+        self.assertEqual(quiet("check", "--project", str(p)), 0)
+        self.assertEqual(quiet("check", "--project", str(p), "--strict"), 2)
+        varied = self.prod("Varied", art, [card("p1", 0.05, "single", "drop", "lift-away"), card("p2", 0.09, "strip", "slide", "slide-back"),
+                                           card("p3", 0.07, "grid", "tape", "peel")])
+        self.assertEqual(ci.check(varied)["monotony"], [])
+
+    def test_push_habit_shared_by_previous_films_is_a_repeat(self):
+        for i, fam in enumerate(["sand-relief", "clean-editorial"]):
+            ci.record(self.prod(f"P{i}", mk.make_style(fam), [card("a", 0.06, "grid"), card("b", 0.06, "grid")]), f"P{i}")
+        cur = self.prod("Now", mk.make_style("night-atlas"), [card("a", 0.06, "fan"), card("b", 0.06, "fan")])
+        rep = ci.check(cur)
+        f = rep["facets"]["photos"]
+        self.assertEqual(f["verdict"], "repeat")
+        self.assertIn("photo push 6% on every card as in 2 previous films", f["evidence"])
+        self.assertIn("photos", {r["facet"] for r in rep["repeats"]})
+        self.assertTrue(any("vary the push" in ln for ln in rep["suggestions"]["photos"]))
+
+
+class Approval(Base):
+    def test_per_facet_reuse_passes(self):
+        prev_art = self.archive()
+        ci.record(self.prod("Prev", prev_art), "Prev")
+        art = copy.deepcopy(prev_art)
+        art["palette"]["ground"] = "#e3d6b6"
+        cur = self.prod("Now", art, direction="# x\n")
+        rep = ci.check(cur)
+        facets = sorted({r["facet"] for r in rep["repeats"]})
+        self.assertTrue(facets)
+        (cur / "editing" / "creative-direction.md").write_text(
+            "# x\n" + "".join(f"Reuse {f} from Prev: the sequel keeps it on purpose\n" for f in facets[:-1]))
+        self.assertEqual([r["facet"] for r in ci.check(cur)["repeats"]], facets[-1:])
+        (cur / "editing" / "creative-direction.md").write_text(
+            "# x\n" + "".join(f"Reuse {f} from Prev: the sequel keeps it on purpose\n" for f in facets))
+        rep = ci.check(cur)
+        self.assertTrue(rep["ok"], rep["repeats"])
+        self.assertTrue(all(rep["facets"][f]["approved"] for f in facets))
+        (cur / "editing" / "creative-direction.md").write_text("<!-- Reuse ground from Prev: a comment -->\n")
+        self.assertFalse(ci.check(cur)["ok"])                       # a comment is not an approval
+        (cur / "editing" / "creative-direction.md").write_text("Same look as Prev: approved by director\n")
+        self.assertTrue(ci.check(cur)["ok"])                        # the whole-look approval covers every facet
+        (cur / "editing" / "creative-direction.md").write_text("Reuse background from Prev: alias\n")
+        self.assertTrue(ci.check(cur)["facets"]["ground"]["approved"])
+
+
+class Backfill(Base):
+    @staticmethod
+    def snapshot(root):
+        return sorted((str(p.relative_to(root)), p.stat().st_mtime_ns, p.stat().st_size if p.is_file() else -1)
+                      for p in [root, *root.rglob("*")])
+
+    def test_backfill_is_read_only_and_idempotent(self):
+        roots = self.tmp / "roots"
+        a = self.prod("Film A", self.archive(), [card("p1")], root=roots)
+        self.prod("Film B", mk.make_style("night-atlas"), root=roots)
+        bad = roots / "Broken"
+        (bad / "editing").mkdir(parents=True)
+        (bad / "editing" / "art-direction.json").write_text("{not json")
+        (roots / "not-a-production").mkdir()
+        os.utime(a / "editing" / "art-direction.json", (1700000000, 1700000000))
+        before = self.snapshot(roots)
+        res = ci.backfill([str(roots), str(self.tmp / "missing-root")])
+        self.assertEqual(sorted(res["added"]), ["Film A", "Film B"])
+        self.assertTrue(any("Broken" in n for n in res["notes"]))
+        self.assertTrue(any("missing-root" in n for n in res["notes"]))
+        self.assertEqual(self.snapshot(roots), before)              # nothing written in the scanned productions
+        again = ci.backfill([str(roots)])
+        self.assertEqual(again["added"], [])
+        self.assertEqual(sorted(again["skipped"]), ["Film A", "Film B"])
+        self.assertEqual(len(ci.load()), 2)
+        self.assertEqual(self.snapshot(roots), before)
+        self.assertEqual(ci.load()[0]["film"], "Film A")             # dated by its art direction: the older film first
+        self.assertEqual(ci.load()[0]["date"], "2023-11-14")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(ci.main(["list"]), 0)
+        self.assertIn("Film B", out.getvalue())
+
+    def test_backfill_uses_the_productions_index_without_roots(self):
+        p = self.prod("Indexed", self.archive(), root=self.tmp / "elsewhere")
+        (Path(ENV["FILM_EDITOR_HOME"]) / "productions.json").write_text(json.dumps({"productions": {"k": {"path": str(p)}}}))
+        try:
+            res = ci.backfill()
+        finally:
+            (Path(ENV["FILM_EDITOR_HOME"]) / "productions.json").unlink()
+        self.assertIn("Indexed", res["added"])
+
+
+class Suggestions(Base):
+    def test_suggestions_avoid_history(self):
+        layouts = ["grid", "fan"]
+        for i, fam in enumerate(["archive-desk", "sand-relief"]):
+            st = mk.make_style(fam)
+            st["map"]["treatment"] = "analogue-atlas"
+            ci.record(self.prod(f"P{i}", st, [card("a", 0.06, layouts[i]), card("b", 0.06, layouts[i])]), f"P{i}")
+        cur = self.prod("Now", self.archive(), [card("a", 0.06, "grid"), card("b", 0.06, "grid")])
+        rep = ci.check(cur)
+        hist = ci.load()
+        cands = ci.palette_candidates(hist)
+        self.assertTrue(cands)
+        for c in cands:
+            for e in hist:
+                self.assertGreaterEqual(ci.delta(c["ground"], e["facets"]["ground"]["color"]), ci.GROUND_CLOSE)
+        sug = rep["suggestions"]
+        self.assertIn("ground", sug)
+        photo = " ".join(sug["photos"])
+        self.assertNotIn("grid", photo.split("not used recently:")[1].split("(")[0])
+        self.assertNotIn("fan", photo.split("not used recently:")[1].split("(")[0])
+        maps = " ".join(sug.get("maps", []))
+        if maps:
+            self.assertNotIn("analogue-atlas", maps)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(ci.main(["suggest", "--project", str(cur)]), 0)
+        self.assertIn("ground:", out.getvalue())
+
+
+class Integration(Base):
+    def test_creative_direction_check_and_record(self):
+        prev_art = self.archive()
+        prev = self.prod("Prev", prev_art, direction=FILLED)
+        cd.record(prev, "Prev")                                      # style history and identity catalogue
+        self.assertEqual([e["film"] for e in ci.load()], ["Prev"])
+        art = copy.deepcopy(prev_art)
+        art["palette"]["ground"] = "#e3d6b6"
+        cur = self.prod("Now", art, direction=FILLED)
+        probs, info = cd.check(cur)
+        ident = [p for p in probs if p.startswith("identity:")]
+        self.assertTrue(any('ground repeats "Prev"' in p and "Reuse ground from Prev" in p and "try" in p for p in ident), ident)
+        self.assertFalse(any("same look" in p for p in probs))      # the exact hash differs: only the identity catches it
+        self.assertEqual(info["identity"]["ground"]["verdict"], "repeat")
+        facets = [p.split(":")[1].split()[0] for p in ident]
+        (cur / "editing" / "creative-direction.md").write_text(
+            FILLED + "".join(f"Reuse {f} from Prev: a deliberate sequel\n" for f in facets))
+        self.assertEqual(cd.check(cur)[0], [])
+
+    def test_check_without_catalogue_is_unchanged(self):
+        cur = self.prod("Now", self.archive(), direction=FILLED)
+        probs, info = cd.check(cur)
+        self.assertEqual(probs, [])
+        self.assertNotIn("identity", info)
+        self.assertFalse(ci.catalogue_path().exists())
+
+    def test_creative_styles_suggest_down_ranks_recent_styles(self):
+        styles = cs.load_all()
+        base = cs.suggest(styles, "family", "nostalgic", limit=20, history=[])
+        top = base[0]["id"]
+        st = cs.compose(styles, top, film="Prev")
+        ci.record(self.prod("Prev", st), "Prev")
+        hist = ci.load()
+        ranked = cs.suggest(styles, "family", "nostalgic", limit=20, history=hist)
+        mine = next(r for r in ranked if r["id"] == top)
+        self.assertLess(mine["score"], base[0]["score"])
+        self.assertIn("a recent film used it", mine["why"])
+        self.assertEqual(cs.suggest(styles, "family", "nostalgic", limit=20), ranked)   # None reads the catalogue
+        used = cs.suggest(styles, "family", "nostalgic", limit=20, used=(top,), history=[])
+        self.assertIn("a previous film already used it", next(r for r in used if r["id"] == top)["why"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

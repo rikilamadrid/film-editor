@@ -1,0 +1,15 @@
+{
+  "id": "lab-creative-identity",
+  "section": "families",
+  "app": "none",
+  "status": "working",
+  "title": "Creative identity across films",
+  "summary": "**Achieves:** a film compared with the director's previous films facet by facet (ground and texture, palette in CIEDE2000, typography, motion and camera push, photo treatment and push per card, map treatment, title and location treatments, transitions, style and borrowings, sound palette), repeat / close / distinct with the evidence, in-film monotony, and alternatives distinct from history. A repeat of a recent film fails the creative-direction gate unless the reuse is recorded with a reason. **Use when:** choosing and checking a film's look (stage 1), and again before review once graphics exist. **Not when:** the director asked for the same look on purpose (record the reuse). **Customise:** window of recent films, per-facet reuse.",
+  "requires": [],
+  "command": "python3 scripts/creative_identity.py check --project ROOT",
+  "evidence": "K: tests/test_creative_identity.py on synthetic productions (exact, near and distinct repeats, window, push habit and monotony, approved reuse, read-only idempotent backfill, suggestions, creative_direction and creative_styles integration). Reads art directions and render manifests, not finished pixels. Not yet run on the director's catalogue.",
+  "preview": {
+    "kind": "none"
+  },
+  "editable_source": "editing/creative-direction.md"
+}

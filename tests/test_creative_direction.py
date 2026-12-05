@@ -119,6 +119,8 @@ class GateTests(unittest.TestCase):
         self.art = self.project / "editing" / "art-direction.json"
         self.history = Path(ENV["FILM_EDITOR_HOME"]) / "style-history.jsonl"
         self.history.unlink(missing_ok=True)
+        self.catalogue = Path(ENV["FILM_EDITOR_HOME"]) / "identity-catalogue.jsonl"
+        self.catalogue.unlink(missing_ok=True)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -212,6 +214,7 @@ class GateTests(unittest.TestCase):
         self.fill()
         CD.record(self.project, "Cairo")
         self.history.write_text("\n".join(l for l in self.history.read_text().splitlines() if '"Nile"' not in l) + "\n")
+        self.catalogue.write_text("\n".join(l for l in self.catalogue.read_text().splitlines() if '"Nile"' not in l) + "\n")
         self.assertEqual(self.problems(), [])
 
     def test_suggest_menu(self):
