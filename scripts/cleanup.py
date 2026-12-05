@@ -699,6 +699,15 @@ class Context:
         self.cats = PROFILE_CATS["approve-version" if operation == "approve-version" else profile] if operation else set()
         self.blockers, self.uncertainties = [], []
         self.files, self.links = scan_files(root)
+        from story_review import approval_inventory
+
+        approvals, approval_problems = approval_inventory(root)
+        self.blockers.extend(approval_problems)
+        self.approved_artifacts = {}
+        for record in approvals:
+            for path in (record["record"], *(asset["path"] for asset in record["assets"])):
+                for key in keys_of(root / path):
+                    self.approved_artifacts[key] = record["record"]
         self.real_root = os.path.realpath(root)
         self.permanent = {x.casefold() for x in S.config(root).get("permanent_dirs") or []}
         # Premiere projects of this production: main projects and auto-saves/backups
@@ -865,6 +874,11 @@ class Context:
         ext = p.suffix.lower()
         low = rel.casefold()
         parts = [x.casefold() for x in p.parts]
+        if self.approved_artifacts:
+            records = sorted(self.approved_artifacts[key] for key in keys_of(self.root / rel)
+                             if key in self.approved_artifacts)
+            if records:
+                return REQUIRED, None, f"exact creative approval recorded in {records[0]}", None
         if ext in ARCHIVES or low.endswith(".tar.gz"):
             return self.original(rel, "archive file")
         if ext in CAMERA:
