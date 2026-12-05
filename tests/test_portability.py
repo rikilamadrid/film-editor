@@ -134,6 +134,19 @@ class Relink(Base):
         self.assertEqual({m["verified"] for m in plan["matched"]}, {"sha256"})
         self.assertEqual(plan["unverified_by_hash"], 0)
 
+    def test_a_restored_project_uses_its_original_manifest_path_for_same_name_media(self):
+        other = self.root / "other" / "b.mov"
+        other.parent.mkdir()
+        other.write_bytes(b"X" * 200)
+        self.write_project(extra=[other])
+        new = self.moved()
+        (new / "media" / "b.mov").write_bytes(other.read_bytes())
+        other.unlink()
+        plan = P.relink_plan(new, new, old_root=self.root)
+        self.assertIn(str(self.root / "media" / "b.mov"), plan["unresolved"])
+        self.assertIn("sha256 differs", plan["rejected"][0]["reason"])
+        self.assertIn(str(other), {row["old"] for row in plan["matched"]})
+
     def test_a_manifest_without_hashes_matches_by_size_and_says_it_is_unverified_by_hash(self):
         P.manifest(self.root, hash_files=False)
         new = self.tmp / "new" / "Film"

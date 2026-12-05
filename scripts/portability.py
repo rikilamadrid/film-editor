@@ -120,6 +120,7 @@ def relink_plan(root, new_root, old_root=None, man=None):
                 pass
     missing = sorted({r for pj in main_projects(root) for r in S.prproj_refs(pj) if not os.path.exists(r)})
     old = Path(old_root) if old_root else common_root(missing)
+    manifest_root = Path(man["root"]) if man.get("root") else Path(old_root) if old_root else root
     cache = {}
 
     def digest(p):                                          # streamed in chunks, once per candidate
@@ -141,7 +142,7 @@ def relink_plan(root, new_root, old_root=None, man=None):
     for ref in missing:
         found, why = [], None
         entries = by_name.get(Path(ref).name, [])
-        rel = _rel(ref, root)
+        rel = _rel(ref, manifest_root)
         if rel is not None and rel.as_posix() in by_rel:
             entries = [by_rel[rel.as_posix()]]
         if old:
