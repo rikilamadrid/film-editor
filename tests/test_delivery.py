@@ -146,7 +146,7 @@ class PackageCheck(Base):
         self.write(p)
         text, r = self.problems()
         self.assertTrue(r["ok"], text)
-        self.assertEqual([e["approved_by"] for e in r["exceptions"]], ["Director"])
+        self.assertEqual([e["approved_by"] for e in r["exceptions"] if e["what"] == "creative review"], ["Director"])
         self.assertTrue(any(v.startswith("WARNING: the creative review is waived") for v in r["verified"]))
 
     def test_an_exception_never_excuses_a_stale_record(self):
@@ -183,6 +183,41 @@ class PackageCheck(Base):
         self.assertEqual(self.problems()[1]["problems"], [])
         plan.write_text('{"video": [1]}')
         self.assertIn("the plan changed since the review", self.problems()[0])
+
+    def test_a_definitive_delivery_needs_factual_integrity_checked_or_declared_not_applicable(self):
+        p = self.pkg()
+        del p["factual_integrity"]
+        self.write(p)
+        self.assertIn("needs factual_integrity", self.problems()[0])
+        p["stage"] = "review"
+        self.write(p)
+        self.assertTrue(self.problems()[1]["ok"])
+        p["stage"] = "definitive"
+        p["factual_integrity"] = {"not_applicable": {"reason": "x"}}
+        self.write(p)
+        self.assertIn("give a reason, approved_by and at", self.problems()[0])
+
+    def test_factual_integrity_contradictions_unresolved_evidence_and_exceptions(self):
+        plan = {"video": [{"kind": "clip", "id": "a", "src": "a.mp4", "t0": 0, "t1": 2,
+                           "claims": [{"kind": "date", "value": "2025-08-01"}]}]}
+        inv = {"sources": [{"src": "a.mp4", "captured_at": "2025-07-01T10:00:00Z"}]}
+        (self.root / "editing/plan.json").write_text(json.dumps(plan))
+        (self.root / "editing/facts-inventory.json").write_text(json.dumps(inv))
+        p = self.pkg()
+        p["factual_integrity"] = {"plan": "editing/plan.json", "inventory": "editing/facts-inventory.json"}
+        self.write(p)
+        self.assertIn("[contradiction] date-contradicted", self.problems()[0])
+        plan["video"][0]["fact_exceptions"] = [{"code": "date-contradicted", "reason": "quotes the diary",
+                                                "approved_by": "Director", "at": "2026-12-05"}]
+        (self.root / "editing/plan.json").write_text(json.dumps(plan))
+        text, r = self.problems()
+        self.assertTrue(r["ok"], text)
+        self.assertEqual([e["waived"] for e in r["exceptions"]], ["date-contradicted"])
+        plan["video"][0]["claims"] = [{"kind": "date", "value": "2025-07-01"}]
+        inv["sources"] = [{"src": "a.mp4"}]
+        (self.root / "editing/plan.json").write_text(json.dumps(plan))
+        (self.root / "editing/facts-inventory.json").write_text(json.dumps(inv))
+        self.assertIn("[unresolved] claim-unsupported", self.problems()[0])
 
     def test_video_integrity_and_qa(self):
         f = self.root / "exports/Synthetic Trip youtube.mp4"

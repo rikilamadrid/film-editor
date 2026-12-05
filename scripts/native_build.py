@@ -57,6 +57,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import host_memory  # noqa: E402
+import fact_check  # noqa: E402
 import media_presence  # noqa: E402
 import premiere_client as prc  # noqa: E402
 import premiere_levels as levels  # noqa: E402
@@ -1215,6 +1216,35 @@ class Builder:
         self.nodes[src] = hits[0]["nodeId"]
         return self.nodes[src]
 
+    def preflight_facts(self):
+        """Before assembly, a plan that makes claims is checked against its evidence. A contradiction stops the build
+        before anything is sent; unresolved evidence is reported and journaled, and decides nothing here (a
+        definitive delivery decides it)."""
+        if not fact_check.applies(self.plan):
+            return
+        candidates = [self.a.facts] if getattr(self.a, "facts", None) else [
+            Path(self.a.plan).with_name("facts-inventory.json")]
+        if self.a.project:
+            candidates.append(Path(self.a.project) / "editing" / "facts-inventory.json")
+        path = next((Path(c) for c in candidates if c and Path(c).is_file()), None)
+        try:
+            inventory = json.loads(path.read_text()) if path else {"sources": []}
+        except (OSError, ValueError) as e:
+            raise BuildError(f"the facts inventory {path} is not readable JSON ({e})", 2)
+        rep = fact_check.check(self.plan, inventory, "assembly")
+        self.facts = dict(inventory=str(path) if path else None, ok=rep["ok"],
+                          contradictions=sum(1 for x in rep["findings"] if x["class"] == "contradiction"),
+                          unresolved=sum(1 for x in rep["findings"] if x["class"] == "unresolved"),
+                          exceptions=len(rep["exceptions"]))
+        self.j.append(ev="facts", **self.facts)
+        if not rep["ok"]:
+            shown = "; ".join(x["message"] for x in rep["findings"] if x["severity"] == "fail")[:600]
+            raise BuildError(f"the plan contradicts its evidence ({shown}). Nothing was sent to Premiere; fix the plan, "
+                             "mark deliberate cases `illustrative`, or record an approved fact_exceptions entry", 2)
+        if self.facts["unresolved"] and not path:
+            print(f"[facts] {self.facts['unresolved']} claim(s) have no evidence inventory (facts-inventory.json): unresolved",
+                  file=sys.stderr)
+
     def preflight_media(self):
         """Before anything is imported or placed: every sourced file must exist, decode and be an encoding the
         application imports (a progressive JPEG, a CMYK JPEG, a truncated file). Nothing is sent on a finding."""
@@ -1227,6 +1257,7 @@ class Builder:
 
     def import_all(self):
         """Reuse what the project already holds (by name, media path and size), import the rest in small batches."""
+        self.preflight_facts()
         self.preflight_media()
         want = {}
         for it in list(self.vids) + list(self.auds):
@@ -1786,7 +1817,7 @@ class Builder:
                     built_at=time.strftime("%Y-%m-%dT%H:%M:%S"), video_items=len(self.vids), audio_items=len(self.auds),
                     video_tracks=nv, audio_tracks=na, limiter_ceiling_db=a.limiter_ceiling, readback_problems=problems,
                     saved=bool(saved_final), last_verified_save=self.last_save, resumed=self.resume, reused_imports=self.reused,
-                    journal=str(self.j.path) if self.j.path else None,
+                    journal=str(self.j.path) if self.j.path else None, facts=getattr(self, "facts", None),
                     native_cost=dict(self.stats.as_dict(), operations=self.ops, lean_reads=self.lean), **report_extra)
 
     def picture_problems(self, clips):
@@ -2147,6 +2178,8 @@ def main(argv=None):
                     help="continue an interrupted build or update: read Premiere's real state (items, sequence, "
                          "timeline), reconcile it with the journal and the plan, skip what is verifiably there, and "
                          "continue from the first missing step. Required after any exit 4/5/7 and whenever a journal exists")
+    ap.add_argument("--facts", help="source-evidence inventory JSON for fact_check.py (default: facts-inventory.json beside "
+                    "the plan or in <project>/editing)")
     ap.add_argument("--repair", action="store_true",
                     help="with --resume: re-place only the journaled items whose clip is missing or wrong, refusing any "
                          "slot that holds a clip this build did not place; every other clip is fingerprinted before and "
