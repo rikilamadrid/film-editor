@@ -1570,7 +1570,7 @@ class Builder:
             cid = done["clipId"]
             clip = next((c for c in clips if c["clipId"] == cid), None)
             if self.repair and (clip is None or clip_differences(want, clip)
-                                or (kind == "audio" and self.audio_levels_inconsistent(item, clip))):
+                                or (kind == "audio" and self.audio_levels_inconsistent(item, clip, key))):
                 return self.repair_item(key, kind, item, track, node_id, want, clip, clips)
             self.verify_placement(want, clip)
             self.placement_evidence[cid] = want
@@ -1664,16 +1664,35 @@ class Builder:
             self.step(f"{key}:fx:{cid}", {"clipId": cid}, lambda: self.lumetri(v, cid))
         return res
 
-    def audio_levels(self, item, clip):
+    def guard_frames(self, key):
+        """Frames the Volume keys of audio item KEY stay inside its clip. An explicit --key-guard-frames applies to
+        every clip. The automatic guard is read back from the journal (`key-guard-auto`), so a resume knows which
+        clips were keyed under it: the clip that triggered it, and every clip completed after it. A clip completed
+        before it was keyed without the guard."""
+        explicit = int(getattr(self.a, "key_guard_frames", 0) or 0)
+        if explicit or key is None:
+            return explicit
+        recs = self.j.records
+        events = [(i, r) for i, r in enumerate(recs) if r.get("ev") == "key-guard-auto"]
+        if not events:
+            return 0
+        if any(r.get("key") == key for _i, r in events):
+            return int(events[0][1].get("frames") or 1)
+        last = max((i for i, r in enumerate(recs) if r.get("ev") == "done" and r.get("key") == key), default=None)
+        if last is not None and last < events[0][0]:
+            return 0
+        return int(events[0][1].get("frames") or 1)
+
+    def audio_levels(self, item, clip, key=None):
         gain, fin, fout, envelope = audio_automation_values(item)
         keys = audio_volume_keys(gain, fin, fout, envelope, clip["start"], clip["end"], self.fps,
-                                 getattr(self.a, "key_guard_frames", 0) or 0)
+                                 self.guard_frames(key))
         return gain, keys
 
-    def audio_levels_inconsistent(self, item, clip):
+    def audio_levels_inconsistent(self, item, clip, key=None):
         """True when the clip carries Volume keys that are not a subset of the planned curve (a half-configured clip
         left by an interrupted or rejected run): such a clip cannot be resumed in place."""
-        gain, keys = self.audio_levels(item, clip)
+        gain, keys = self.audio_levels(item, clip, key)
         try:
             completed_volume_keys(self.call("get_clip_volume", clipId=clip["clipId"]), keys, clip["clipId"])
         except BuildError as e:
@@ -1695,7 +1714,6 @@ class Builder:
                 raise
             # automatic recovery, once: keys stay one frame inside the clip from now on, the half-configured clip is
             # placed again by the targeted repair, and both are on the journal
-            self.a.key_guard_frames = 1
             self.j.append(ev="key-guard-auto", frames=1, key=key, reason=str(e)[:160])
             was, self.repair = self.repair, True
             try:
@@ -1709,7 +1727,7 @@ class Builder:
         cid = res["clipId"]
         self.claimed.add(cid)
 
-        gain, keys = self.audio_levels(x, res["actual_clip"])
+        gain, keys = self.audio_levels(x, res["actual_clip"], key)
         automation_step = f"{key}:ax:{cid}"
         state = self.j.state.get(automation_step, {})
 
@@ -1726,7 +1744,7 @@ class Builder:
                         try:
                             self.call("set_clip_volume", clipId=cid, volumeDb=db, time=t)
                         except (BuildError, prc.ClientError) as e:
-                            if BOUNDARY_WORDS.search(str(e)) and not getattr(a, "key_guard_frames", 0):
+                            if BOUNDARY_WORDS.search(str(e)) and not self.guard_frames(key):
                                 self.j.append(ev="key-boundary-rejected", clipId=cid, time=t, message=str(e)[:200])
                                 raise BoundaryRejected(f"the connector rejected a Volume key at {t:.4f}s next to a clip boundary "
                                                  f"({str(e)[:120]}). The clip now holds a partial curve: run again with "

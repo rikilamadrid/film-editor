@@ -53,6 +53,39 @@ class AudioKeys(tb.Base):
             self.assertGreater(song["end"] - k["time"], 0.03)
         self.assertEqual(len([c for c in seq["clips"] if c["name"] == "song.wav"]), 1, "the old half-keyed clip is gone")
 
+    def removals(self):
+        return [m for m in self.mutations() if m["name"] in ("remove_clip", "overwrite_clip", "unlink_clip", "insert_clip")]
+
+    def song_ids(self, name="Test v01"):
+        seq = next(q for q in self.fake()["sequences"] if q["name"] == name)
+        return [c.get("clipId") or c.get("id") for c in seq["clips"] if c["name"] == "song.wav"]
+
+    def test_resume_repair_restores_the_automatic_key_guard_from_the_journal_and_keeps_the_guarded_clip(self):
+        rc, out, err = self.build(FAKE_KEY_BOUNDARY="yes")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("key-guard-auto", [r["ev"] for r in self.journal("Test v01")])
+        before, keys = self.song_ids(), self.song_keys()
+        rc, out, err = self.build("--resume", "--repair", FAKE_KEY_BOUNDARY="yes")       # no --key-guard-frames
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.removals(), [], "the guarded clip is complete: nothing removed or placed again")
+        self.assertEqual(self.song_ids(), before)
+        self.assertEqual(self.song_keys(), keys)
+
+    def test_an_interrupted_build_after_an_automatic_guard_resumes_with_repair_without_replacing_the_clip(self):
+        rc, out, err = self.build(FAKE_KEY_BOUNDARY="yes")
+        self.assertEqual(rc, 0, out + err)
+        total = self.fake()["mutations"]
+        self.tearDown()
+        self.setUp()
+        rc, out, err = self.build("--timeout", "2", "--import-timeout", "2", FAKE_KEY_BOUNDARY="yes", FAKE_HANG_AT=str(total - 2))
+        self.assertEqual(rc, 4, out + err)
+        self.assertIn("key-guard-auto", [r["ev"] for r in self.journal("Test v01")])
+        before = self.song_ids()
+        rc, out, err = self.build("--resume", "--repair", "--redo-unverified", FAKE_KEY_BOUNDARY="yes")   # the hang hit the limiter step
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.removals(), [], "the guarded clip must not be removed or placed again")
+        self.assertEqual(self.song_ids(), before)
+
     def test_a_half_configured_audio_clip_with_foreign_keys_needs_repair_and_gets_it(self):
         rc, out, err = self.build()
         self.assertEqual(rc, 0, out + err)
