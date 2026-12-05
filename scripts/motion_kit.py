@@ -1721,12 +1721,18 @@ def photo_exits(k, cards, end, exit_map=None):
         lead = life.choose_photo(cards[0]["enter"], k.tone, k.index, pref)
         for c in cards:
             ex = pref if pref in life.PHOTO_EXITS else life.photo_exit_for(c["enter"], lead["relation"])
-            c["life"] = dict(lead, enter=c["enter"], exit=(exit_map or {}).get(ex, ex))
+            ex = (exit_map or {}).get(ex, ex)
+            if ex.startswith("swing-") and not c["geom"].get("pivot"):    # a swing needs the fan's pivot
+                alt = life.photo_exit_for(c["enter"], life.PHOTO_EXITS[ex][1])
+                c["fallback"] = f"{ex} needs a fan pivot: {c['enter']} card leaves by {alt}"
+                ex = alt
+            c["life"] = dict(lead, enter=c["enter"], exit=ex)
             c["arrived_f"] = k.f(c["t"] + c["land"])
         done = life.choreograph_photos(cards, f_gone, k.fps)
     except life.LifecycleError as e:
         raise KitError(str(e)) from None
     rec = []
+    fallbacks = sorted({c["fallback"] for c in cards if c.get("fallback")})
     for rank, (c, f0, f1) in enumerate(done):
         ex = c["life"]["exit"]
         for x in c.get("extras", []):
@@ -1748,7 +1754,8 @@ def photo_exits(k, cards, end, exit_map=None):
         rec.append({"id": c["layer"]["id"], "enter": c["enter"], "hold": "still", "exit": ex, "order": rank,
                     "last": bool(c.get("last"))})
     k.meta.setdefault("lifecycle", []).append({"kind": "photo", "exit_t": round(f_gone / k.fps, 3), "tone": k.tone,
-                                               "relation": lead["relation"], "layers": rec})
+                                               "relation": lead["relation"], "layers": rec, **({"fallbacks": fallbacks} if fallbacks else {})})
+    k.warnings += [f"photo exit: {x}" for x in fallbacks]
     k.meta["photo_exit"] = sorted({r["exit"] for r in rec})
     return lead
 
@@ -1774,8 +1781,9 @@ def fit_focus(aspect, w, h, focus, push=0.0):
         raise KitError("focus must be [fx, fy] or [x, y, w, h] fractions of the image")
     bx, by = clamp(f[0], 0, 0.99), clamp(f[1], 0, 0.99)
     bw, bh = clamp(f[2], 0.01, 1 - bx), clamp(f[3], 0.01, 1 - by)
-    s = min(1.0 + max(0.0, push), 1.0 / (max(bw, bh) * 1.005))
-    m = s * 1.005                                       # a hair of slack so rounding never shaves the box's edge
+    big = max(bw, bh)
+    s = max(1.0, min(1.0 + max(0.0, push), 1.0 / (big * 1.005)))
+    m = max(s, min(s * 1.005, 1.0 / big))               # a hair of slack so rounding never shaves the box's edge
     lo, hi = aspect * bw * m, aspect / (bh * m)          # window aspects whose crop still holds the box at full push
     if w / h > hi:
         w = h * hi
@@ -1787,6 +1795,13 @@ def fit_focus(aspect, w, h, focus, push=0.0):
     def anchor(c, v):
         return 0.5 if v >= 1 else clamp((c - v / 2) / (1 - v), 0, 1)
     return w, h, [round(anchor(bx + bw / 2, vw), 4), round(anchor(by + bh / 2, vh), 4)], round(s - 1, 4)
+
+
+def card_focus(aspect, w, h, fr, focus, push=0.0):
+    """The renderer focus point (and the push it allows) for a whole-image card of outer size w x h: a focus box is
+    converted, never passed raw (the renderer reads two values as an anchor)."""
+    _, _, pt, push = fit_focus(aspect, w - 2 * fr["border"], h - fr["border"] - fr["bottom"], focus, push)
+    return pt, push
 
 
 def c_photo_card(k, ct):
@@ -1806,10 +1821,13 @@ def c_photo_card(k, ct):
     t0, land = 0.0, 0.75 * k.tempo                     # already arriving on frame 0
     room = photo_room(k, frm, 1)
     end = t0 + land + hold + room
-    L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, cap, tilt, ct.get("focus"))
+    if cap and not fr["caption_in"]:                   # a caption under the card needs time to arrive and leave first
+        end = max(end, t0 + land + 0.5 + 0.9 + 1.2 + 0.6 * room)
+    push = clamp(float(ct.get("push", max(k.mo.get("push", 0.06), 0.06))), 0.05, 0.10)
+    fpt, push = card_focus(iw / ih, w, h, fr, ct.get("focus"), push)    # a large focus box caps the push
+    L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, cap, tilt, fpt)
     e = k.ez("settle")
     a = entrance_anim(k, frm, t0, land, cx, cy, w, h, tilt, e)
-    push = clamp(float(ct.get("push", max(k.mo.get("push", 0.06), 0.06))), 0.05, 0.10)
     a["scale"] = [{"f": k.f(t0 + land), "v": 1.0}, {"f": k.f(end), "v": round(1 + push, 3), "ease": "inOutCubic"}]
     L["animate"] = a
     L = k.add(L, "photo")
@@ -1817,7 +1835,7 @@ def c_photo_card(k, ct):
     photo_exits(k, [{"layer": L, "enter": frm, "t": t0, "land": land, "geom": card_geom(k, cx, cy, w, h, tilt, -1), "extras": extras}], end)
     if cap and not fr["caption_in"]:
         k.text("label", cap, cy + h / 2 + 50, size=34, color=k.sub_ink, t=t0 + land + 0.5, reveal="fade", dur=0.9,
-               exit_t=max(t0 + land + 3.0, end - 0.6 * room), maxw=0.8, base="caption", case="upper")
+               exit_t=min(end, max(t0 + land + 3.0, end - 0.6 * room)), maxw=0.8, base="caption", case="upper")
     k.meta["entrance"] = frm
     record_treatment(k, "photo_card", "single", [frm], fr["kind"])
     return end
@@ -1972,7 +1990,7 @@ def c_photo_stack(k, ct):
             if mode == "slide" and i % 2:
                 side = 1
                 a["cardX"] = [{"f": f0, "v": round(k.wu * 0.5 + w / 2 + 20, 1)}, {"f": f1, "v": 0, "ease": e}]
-        L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, None, rot, items[order[i]].get("focus"))
+        L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, None, rot, card_focus(aw / ah, w, h, fr, items[order[i]].get("focus"))[0])
         L["animate"] = a
         L = k.add(L, "card")
         extras = entrance_extras(k, mode, t, land, cx, cy, w, h, rot, fr) if mode in ("tape", "develop") else []
@@ -1991,7 +2009,7 @@ def c_photo_stack(k, ct):
         cx, cy, w, h, rot = geo[fi]
         box_w, box_h = k.wu * (0.88 if k.vertical else 0.60), k.hu * (0.66 if k.vertical else 0.84)
         W2, H2 = card_geometry(k, aw / ah, box_w, box_h, fr["border"], fr["border"] if fr["kind"] != "polaroid" else fr["bottom"])
-        L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, None, rot, items[focus].get("focus"))
+        L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, None, rot, card_focus(aw / ah, w, h, fr, items[focus].get("focus"))[0])
         sc = round(W2 / w, 3)
         L["animate"] = {"opacity": [{"f": 0, "v": 0}, {"f": k.f(t_f), "v": 0}, {"f": k.f(t_f) + 1, "v": 1}],
                         "cardScale": [{"f": k.f(t_f), "v": 1}, {"f": k.f(t_f) + k.f(1.0), "v": sc, "ease": k.ez("enter")}],
@@ -2178,7 +2196,7 @@ def compose(k, ct, layout, items):
         for i, ((asset, aw, ah), it) in enumerate(zip(assets, items)):
             cx, cy, w, h = boxes[i]
             t = gap * i
-            L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, None, rots[i], it.get("focus") if it.get("focus") and len(it["focus"]) == 2 else None)
+            L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, None, rots[i], card_focus(aw / ah, w, h, fr, it.get("focus"))[0])
             L["animate"] = entrance_anim(k, "tape", t, land, cx, cy, w, h, rots[i], e)
             L = k.add(L, "print")
             extras = entrance_extras(k, "tape", t, land, cx, cy, w, h, rots[i], fr)

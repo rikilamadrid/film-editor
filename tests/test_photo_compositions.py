@@ -216,6 +216,58 @@ class Compositions(unittest.TestCase):
                      (1920, 1080), 30, tempfile.mkdtemp(dir=TD["dir"]))
 
 
+@unittest.skipUnless(HAS_FFMPEG, "needs ffmpeg")
+class ReviewRegressions(unittest.TestCase):
+    def test_swing_exit_without_a_pivot_falls_back(self):
+        st = mk.make_style("archive-desk", 2)
+        for comp, ct in (("photo_card", {"image": str(TD["dir"] / "a.jpg"), "from": "drop"}),
+                         ("photo_stack", dict(content("scrapbook"), layout="scrapbook")),
+                         ("photo_stack", dict(content("editorial"), layout="editorial"))):
+            for ex in ("swing-back", "swing-out"):
+                with self.subTest(comp=comp, layout=ct.get("layout"), exit=ex):
+                    k = mk.build(comp, st, dict(ct, photo_exit=ex), (1920, 1080), 30, tempfile.mkdtemp(dir=TD["dir"]))
+                    s = k.spec()
+                    rec = [g for g in k.meta["lifecycle"] if g.get("kind") == "photo"][0]
+                    self.assertTrue(rec.get("fallbacks"))
+                    self.assertFalse([x for x in rec["layers"] if x["exit"].startswith("swing")])
+                    self.assertEqual(life.audit(s), [])
+        k = mk.build("photo_stack", st, {"images": [str(TD["dir"] / f"{n}.jpg") for n in "abc"], "layout": "fan", "photo_exit": "swing-back"},
+                     (1920, 1080), 30, tempfile.mkdtemp(dir=TD["dir"]))
+        self.assertEqual(k.meta["photo_exit"], ["swing-back"])
+        with self.assertRaises(life.LifecycleError):
+            life.apply_photo_exit({"animate": {}}, life.choose_photo("swing", prefer="swing-out"), 30,
+                                  {"cx": 0, "cy": 0, "w": 10, "h": 10, "wu": 100, "hu": 100})
+
+    def test_short_photo_card_caption_never_overruns(self):
+        st = mk.make_style("clean-editorial", 0)            # captions sit under the card in this family
+        k = mk.build("photo_card", st, {"image": str(TD["dir"] / "a.jpg"), "caption": "the harbour", "hold_s": 0.5},
+                     (1920, 1080), 30, tempfile.mkdtemp(dir=TD["dir"]))
+        s = k.spec()
+        caps = [L for L in s["layers"] if L["id"].startswith("caption")]
+        self.assertTrue(caps)
+        self.assertLessEqual(life._gone_frame(caps[0]), s["frames"])
+        self.assertFalse([x for x in life.audit(s) if x["kind"] == "overrun"])
+
+    def test_full_frame_focus_box_never_pushes_negative(self):
+        for box in ([0.0, 0.0, 1.0, 1.0], [0.0, 0.002, 0.998, 0.997]):
+            w, h, pt, push = mk.fit_focus(1.5, 400, 300, box, 0.06)
+            self.assertGreaterEqual(push, 0.0)
+            x0, y0, x1, y1 = visible(1.5, w, h, pt, push)
+            self.assertTrue(x0 <= box[0] + 1e-3 and y0 <= box[1] + 1e-3 and x1 >= box[0] + box[2] - 1e-3 and y1 >= box[1] + box[3] - 1e-3)
+
+    def test_older_layouts_convert_focus_boxes(self):
+        st = mk.make_style("archive-desk", 2)
+        imgs = [item(n) for n in "abc"]
+        for layout in ("pile", "grid", "fan", "strip"):
+            k = mk.build("photo_stack", st, {"images": imgs, "layout": layout, "focus": 0}, (1920, 1080), 30, tempfile.mkdtemp(dir=TD["dir"]))
+            for L in photos(k.spec()):
+                with self.subTest(layout=layout, card=L["id"]):
+                    self.assertEqual(len(L["focus"]), 2)
+                    self.assertNotEqual(L["focus"], FOCUS[:2])      # an anchor, not the box's corner
+        k = mk.build("photo_card", st, {"image": str(TD["dir"] / "a.jpg"), "focus": FOCUS}, (1920, 1080), 30, tempfile.mkdtemp(dir=TD["dir"]))
+        self.assertEqual(len(photos(k.spec())[0]["focus"]), 2)
+
+
 class Variety(unittest.TestCase):
     def t(self, layout, entrance="drop", exit_="lift-away", bg="paper"):
         return {"component": "photo_stack", "layout": layout, "entrance": entrance, "exit": exit_, "border": "print", "background": bg}

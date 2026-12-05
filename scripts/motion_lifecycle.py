@@ -561,6 +561,8 @@ def apply_photo_exit(layer, life_, f_end, geom, fps=30):
         move("cardScale", 0.9, 1.0, "outCubic", True)
         fade(e="outCubic")
     elif ex in ("swing-back", "swing-out"):
+        if not geom.get("pivot") or not geom.get("radius"):
+            raise LifecycleError(f"{ex} needs a fan pivot and radius in geom")
         pv, R = geom["pivot"], geom["radius"]
         th = -48.0 if ex == "swing-back" else 48.0
         tx, ty = pv[0] + R * math.sin(math.radians(th)), pv[1] - R * math.cos(math.radians(th))
