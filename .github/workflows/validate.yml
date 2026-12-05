@@ -8,6 +8,25 @@ permissions:
   contents: read
 
 jobs:
+  macos-render:
+    # Linux CI skips every render, Vision and Swift check; this job compiles the Swift tools and runs the
+    # render-dependent Creative Lab tests on macOS.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: splice87
+      - name: Install ffmpeg
+        run: brew install --quiet ffmpeg
+      - name: Typecheck every Swift tool
+        run: |
+          for f in splice87/scripts/*.swift; do echo "typecheck $f"; swiftc -typecheck "$f"; done
+      - name: Render-dependent Creative Lab tests
+        run: |
+          export FILM_EDITOR_HOME="$RUNNER_TEMP/fe-home"
+          python3 splice87/tests/test_motion_lifecycle.py
+          python3 splice87/tests/test_photo_compositions.py
+          python3 splice87/tests/test_subject_mask.py
   skill:
     runs-on: ubuntu-latest
     steps:
