@@ -1,0 +1,17 @@
+{
+  "id": "lab-transition-render",
+  "section": "editorial",
+  "app": "none",
+  "status": "working",
+  "title": "Source-gated transition rendering",
+  "summary": "**Achieves:** the chosen join rendered independently as a short ProRes 422 HQ clip for the edit to place between the two cuts — whip (shifted-copy motion blur along the measured pan, peaking on the cut), zoom-through, directional wipe (direction from the join), dissolve and dip with motivated lengths, photo-to-video registered on the subject, freeze intro — plus transition.json (frames, cut frame, conditions checked, native route, placement) and transition.cues.json, the transition's anchored sound cues in sound_plan's schema. Conditions are re-run first; a join whose conditions do not hold is refused, never forced. **Use when:** transition_select chose a rendered join and you want it without building it natively. **Not when:** an editable native transition is needed (use the recorded native route), or the join is an edit (cut, split edit, match cut). **Customise:** params.frames, params.color (dip), params.direction (wipe), --fps, --size.",
+  "requires": [
+    "ffmpeg"
+  ],
+  "command": "python3 scripts/transition_render.py render JOIN.json --out OUT_DIR",
+  "evidence": "K: tests/test_transition_render.py renders every method from synthetic sources (frame counts, cut frame, whip blur peaking at the cut, dip reaching black, wipe direction, cues passing sound_plan check, whoosh onset 4-8 frames before the cut and peaking on it). Independent ffmpeg rendering, not a native Premiere transition; not yet used in a production.",
+  "preview": {
+    "kind": "none"
+  },
+  "editable_source": "JOIN.json"
+}
