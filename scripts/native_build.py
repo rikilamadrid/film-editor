@@ -442,8 +442,27 @@ def extract_stills(vids, plan_path, media_root=None, stills_bin="02 Photos/Still
     return vids
 
 
-def layout(vids, auds, fps):
-    """Track allocation for the whole plan: picture tiers, then graphics above them, then audio tiers."""
+def explicit_layout(items, tracks, kind, fps):
+    """Allocate declared native tracks for a canonical adapter plan."""
+    scoped = [t for t in tracks if t["kind"] == kind]
+    lanes = {t["id"]: i for i, t in enumerate(scoped)}
+    mapping, ends = {}, {}
+    for i, item in sorted(enumerate(items), key=lambda row: row[1]["t0"]):
+        track = item.get("track_id")
+        if track not in lanes:
+            raise BuildError(f"{item.get('id')}: no declared {kind} track {track!r}")
+        start = frame_number(item["t0"], fps)
+        if track in ends and start < ends[track]:
+            raise BuildError(f"{item.get('id')}: overlaps another item on explicit track {track!r}")
+        ends[track] = frame_number(item["t1"], fps)
+        mapping[i] = lanes[track]
+    return mapping, {t["id"]: (i, 1) for i, t in enumerate(scoped)}, len(scoped)
+
+
+def layout(vids, auds, fps, tracks=None):
+    """Use adapter track IDs when provided and existing tier allocation for legacy plans."""
+    if tracks is not None:
+        return (*explicit_layout(vids, tracks, "video", fps), *explicit_layout(auds, tracks, "audio", fps))
     pic = [i for i, v in enumerate(vids) if picture_tier(v) != "gfx"]
     gfx = [i for i, v in enumerate(vids) if picture_tier(v) == "gfx"]
     pmap, vt, nv = allocate([vids[i] for i in pic], PICTURE_TIERS, picture_tier, fps)
@@ -1813,12 +1832,18 @@ class Builder:
         saved_final = None
         if (a.save or self.production) and not problems:
             saved_final = self.durable_save([cid for _, cid, _ in placed])
-        return dict(sequence=self.seqname, plan=str(a.plan), packages=[str(p) for p in a.pkg],
+        report = dict(sequence=self.seqname, plan=str(a.plan), packages=[str(p) for p in a.pkg],
                     built_at=time.strftime("%Y-%m-%dT%H:%M:%S"), video_items=len(self.vids), audio_items=len(self.auds),
                     video_tracks=nv, audio_tracks=na, limiter_ceiling_db=a.limiter_ceiling, readback_problems=problems,
                     saved=bool(saved_final), last_verified_save=self.last_save, resumed=self.resume, reused_imports=self.reused,
                     journal=str(self.j.path) if self.j.path else None, facts=getattr(self, "facts", None),
                     native_cost=dict(self.stats.as_dict(), operations=self.ops, lean_reads=self.lean), **report_extra)
+
+        if self.plan.get("canonical_tracks") is not None and not problems:
+            report["observed_sequence"] = self.seq_info()
+            report["observed_clips"] = clips
+            report["native_clip_ids"] = {item["id"]: cid for item, cid, _ in placed}
+        return report
 
     def picture_problems(self, clips):
         """Every planned picture is on the timeline, online, enabled, and covers its whole span: a matching clip
@@ -2241,7 +2266,7 @@ def main(argv=None):
             target = a.to or bump_name(a.name)
         else:
             target = a.name
-        vmap, vt, nv, amap, at, na = layout(vids, auds, fps)
+        vmap, vt, nv, amap, at, na = layout(vids, auds, fps, plan.get("canonical_tracks"))
         print(f"plan {a.plan}: {len(vids)} video items on {nv} tracks {vt}; {len(auds)} audio on {na} tracks {at}")
         if a.dry_run:
             for i, v in enumerate(vids):
@@ -2297,6 +2322,10 @@ def main(argv=None):
         if report.get("paused") and out.exists():
             out = out.with_name(out.stem + ".paused.json")      # never clobber an earlier complete report
         out.write_text(json.dumps(report, indent=1) + "\n")
+        if plan.get("canonical_tracks") is not None and report.get("native_cost"):
+            # These are observed builder calls. Reopening is a separate acceptance step.
+            events = {"tool_calls": report["native_cost"]["calls"], "save_reopen": "untested"}
+            out.with_suffix(".events.json").write_text(json.dumps(events, indent=1) + "\n")
         print(json.dumps(report, indent=1))
         if report.get("paused"):
             print(f"native_build: {report['paused']['message']}", file=sys.stderr)

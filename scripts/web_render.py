@@ -67,20 +67,22 @@ def node_bin():
     return os.environ.get("SPLICE_WEB_NODE") or shutil.which("node")
 
 
-def check_env(launch=True):
-    """-> {ok, node, node_version, playwright_core, browser, problems}. launch=False skips starting the browser."""
+def check_env(launch=True, run=True):
+    """-> {ok, node, node_version, playwright_core, browser, problems}. launch=False skips starting the browser;
+    run=False runs no program at all (node_version stays None; doctor without --deep)."""
     res = {"ok": False, "node": None, "node_version": None, "playwright_core": None, "browser": None, "problems": []}
     node = node_bin()
     if not node or not Path(node).exists() and not shutil.which(node):
         res["problems"].append("node not found (install Node.js 20 or newer)")
         return res
     res["node"] = node
-    try:
-        v = subprocess.run([node, "--version"], capture_output=True, text=True, timeout=20)
-        res["node_version"] = v.stdout.strip()
-    except (OSError, subprocess.SubprocessError) as e:
-        res["problems"].append(f"node does not run: {e}")
-        return res
+    if run:
+        try:
+            v = subprocess.run([node, "--version"], capture_output=True, text=True, timeout=20)
+            res["node_version"] = v.stdout.strip()
+        except (OSError, subprocess.SubprocessError) as e:
+            res["problems"].append(f"node does not run: {e}")
+            return res
     pkg = WEB / "node_modules" / "playwright-core" / "package.json"
     if not pkg.is_file():
         res["problems"].append("playwright-core not installed: npm ci --prefix scripts/web")

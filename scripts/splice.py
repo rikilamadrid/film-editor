@@ -300,22 +300,30 @@ def tool_versions():
     return out
 
 
-def lease_of(app, env):
+def lease_of(app, env, deep=True):
     """free | mine | held | stale for an Adobe application lease (read-only; session.lease_state)."""
     import session
     path = data_home() / ("premiere-lease.json" if app == "premiere" else f"leases/{app}.json")
-    state, lease = session.lease_state(path, env)
+    if deep:
+        state, lease = session.lease_state(path, env)
+    else:                                   # no ps: a live pid is "held" (its start time is only checked with --deep)
+        lease = session.load(path)
+        holder = (lease or {}).get("holder") or {}
+        state = ("free" if not lease else "stale" if not (holder.get("pid") and session.exists(holder["pid"]))
+                 else "mine" if env.get("pid") and holder.get("pid") == env["pid"] else "held")
     holder = (lease or {}).get("holder") or {}
     return state, (f"{holder.get('harness')} pid {holder.get('pid')}" if state == "held" else None)
 
 
-def adobe_report():
+def adobe_report(deep=False):
+    """deep=False runs no program: whether an app is running is unknown (None) and the session is taken to be the
+    parent process; --deep asks pgrep and walks the process tree with ps."""
     import app_lifecycle as al
     host_pid = None
     try:
         import session
-        anc = session.harness_ancestor(os.getppid())
-        host_pid = anc[0] if anc else None
+        anc = session.harness_ancestor(os.getppid()) if deep else None
+        host_pid = anc[0] if anc else host_pid
     except Exception:                                        # noqa: BLE001
         pass
     found, out = al.discover(), {}
@@ -324,11 +332,11 @@ def adobe_report():
         row = {"installed": bool(rec), "version": (rec or {}).get("version"), "running": False}
         if rec:
             try:
-                row["running"] = bool(al.running(rec))
+                row["running"] = bool(al.running(rec)) if deep else None
             except Exception:                                # noqa: BLE001 - no pgrep: unknown, not an error
                 row["running"] = None
         try:
-            row["lease"], row["held_by"] = lease_of(app, {"pid": host_pid})
+            row["lease"], row["held_by"] = lease_of(app, {"pid": host_pid}, deep)
         except Exception as e:                               # noqa: BLE001
             row["lease"], row["held_by"] = f"unreadable ({e.__class__.__name__})", None
         out[app] = row
@@ -414,15 +422,20 @@ def install_report():
 
 
 def doctor(deep=False):
-    host, basis = detect_host()
-    tools, adobe = tool_versions(), adobe_report()
+    host, basis = detect_host(ancestor=None if deep else False)     # process ancestry needs ps: only with --deep
+    tools, adobe = tool_versions(), adobe_report(deep)
     try:
         import web_render
-        web = web_render.check_env(launch=deep)
+        web = web_render.check_env(launch=deep, run=deep)
         web["probed_browser"] = deep
     except Exception as e:                                   # noqa: BLE001
         web = {"ok": False, "problems": [str(e)]}
     store = storage_report()
+    try:
+        import backend_plan
+        plan_backends = backend_plan.strategy(backend_plan.discover(versions=deep))   # no program runs unless --deep
+    except Exception as e:                                   # noqa: BLE001 - never breaks doctor
+        plan_backends = {"ready": [], "missing": [], "recommended": f"unavailable ({e})"}
     missing = [{"what": t, "meaning": MEANING[t]} for t in ("python", "ffmpeg", "ffprobe", "swiftc")
                if not tools[t]["ok"]]
     missing += [{"what": app, "meaning": MEANING[app]} for app, row in adobe.items() if not row["installed"]]
@@ -434,7 +447,7 @@ def doctor(deep=False):
                 for app, row in adobe.items() if row["lease"] == "held"]
     return {"first_run": first_run(), "host": {"name": host, "basis": basis, "commands": syntax(host)},
             "skill": install_report(), "tools": tools, "adobe": adobe, "backends": {"web_render": web},
-            "storage": store, "missing": missing, "blockers": blockers}
+            "editing_backends": plan_backends, "storage": store, "missing": missing, "blockers": blockers}
 
 
 def cmd_doctor(a):
@@ -450,12 +463,18 @@ def cmd_doctor(a):
         print("tools: " + ", ".join(f"{k} {'ok' if v['ok'] else 'missing'}" for k, v in t.items())
               + f" (Python {t['python']['version']})")
         for app, row in rep["adobe"].items():
-            state = (f"{row['version']}, {'running' if row['running'] else 'not running'}" if row["installed"]
+            state = (f"{row['version']}, {'running' if row['running'] else 'not running' if row['running'] is False else 'running state unknown (doctor --deep checks)'}" if row["installed"]
                      else "not installed")
             lease = f"; held by another session ({row['held_by']})" if row["lease"] == "held" else ""
             print(f"{app}: {state}{lease}")
         web = rep["backends"]["web_render"]
         print("web graphics backend: " + ("ready" if web.get("ok") else "off (" + "; ".join(web.get("problems") or []) + ")"))
+        eb = rep["editing_backends"]
+        print("where your film can be built:")
+        print("  ready: " + (", ".join(eb["ready"]) or "none"))
+        for m in eb["missing"]:
+            print(f"  not installed: {m['id']} ({m['why']}); needs {', '.join(m['needs'])}")
+        print("  recommended: " + eb["recommended"])
         st = rep["storage"]
         print(f"storage: internal disk {st['internal']['free_gb']:.0f} GB free ({st['internal']['tier']}: "
               f"{st['internal']['advice']}); a long render needs about {st['render_need_gib']:.0f} GiB free")
@@ -1024,6 +1043,12 @@ def dashboard(root):
                 "next": f"start a film here: splice.py start --project {root}  (or say \"start a new film\")"}
     res, blockers = resources_of(root), blockers_of(root)
     try:
+        import backend_plan
+        backend = backend_plan.read_choice(root)
+    except Exception as e:                                   # noqa: BLE001 - a bad file is a blocker, not a crash
+        backend = None
+        blockers.append(f"editing/backend.json: {e}")
+    try:
         doc = load_brief(root)
     except BriefUnreadable as e:
         doc = None
@@ -1059,7 +1084,7 @@ def dashboard(root):
             "to_confirm": [p[1] for p in gaps],
             "tasks_running": tasks_running, "exports": exports_of(root),
             "decisions": open_decisions(doc) if doc else [], "resources": res, "retention": retention_of(root),
-            "blockers": blockers, "next": nxt}
+            "blockers": blockers, "backend": backend, "next": nxt}
 
 
 def cmd_status(a):
@@ -1080,6 +1105,9 @@ def cmd_status(a):
     print("review exports: " + (", ".join(d["exports"]) or "none yet"))
     print("open decisions: " + ("; ".join(d["decisions"]) or "none"))
     r = d["resources"]
+    if d.get("backend"):
+        b = d["backend"]
+        print(f"backend: {b['backend']} (selected {b.get('selected_at', '?')}: {b.get('reason', '')})")
     print(f"resources: {r.get('free_gb', '?')} GB free ({r['tier']})")
     ret = d.get("retention") or {}
     if ret.get("available") and ret["candidates"]:

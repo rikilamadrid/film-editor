@@ -5,6 +5,7 @@
 """
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -19,6 +20,8 @@ SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / "scripts"))
 from test_build_resume import PNG  # noqa: E402
 import native_build as nb  # noqa: E402
+from backends import Unsupported  # noqa: E402
+from backends import premiere_native as adapter  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fe_testkit import ModuleEnv, fake_audio_meter  # noqa: E402
 # storage gate: tests are not a low-disk production. Applied while the tests run, never at import (fe_testkit)
@@ -333,6 +336,33 @@ class Build(unittest.TestCase):
     def calls(self, tool=None):
         msgs = [json.loads(l) for l in self.log.read_text().splitlines()]
         return [m["params"] for m in msgs if m.get("method") == "tools/call" and (tool is None or m["params"]["name"] == tool)]
+
+    def test_canonical_track_identity_and_exact_span_through_fake_connector(self):
+        media = self.tmp / "photo.png"
+        media.write_bytes(PNG)
+        production = {
+            "version": 1, "width": 1920, "height": 1080,
+            "rate": {"numerator": 30000, "denominator": 1001},
+            "tracks": [{"id": "lower", "kind": "video"}, {"id": "upper", "kind": "video"}],
+            "media": [{"id": "photo", "kind": "image", "file": media.name, "sha256": hashlib.sha256(PNG).hexdigest()}],
+            "clips": [{"id": "still", "track": "upper", "media": "photo", "start_frame": 30, "duration_frames": 45}],
+        }
+        compiled = adapter.compile_plan(production, self.tmp)
+        self.assertIsInstance(compiled, dict, compiled)
+        self.assertEqual(compiled["fps"], "30000/1001")
+        self.pkg.write_text("{}")
+        self.plan.write_text(json.dumps(compiled))
+        rc, out, err = self.build("--save", "--no-limiter")
+        self.assertEqual(rc, 0, out + err)
+        report = json.loads((self.tmp / "build_Test_v01.json").read_text())
+        self.assertEqual(report["observed_clips"][0]["trackIndex"], 1)
+        self.assertTrue(adapter.verify(production, report)["ok"])
+        report["observed_clips"][0]["start"] += 1001 / 30000
+        self.assertTrue(adapter.verify(production, report)["misplaced"])
+        production["clips"][0]["layout"] = {"test": True}
+        refusal = adapter.compile_plan(production, self.tmp)
+        self.assertIsInstance(refusal, Unsupported)
+        self.assertIn("layout", refusal.reason)
 
     def test_full_build_removes_linked_halves_and_reads_back_clean(self):
         state = self.tmp / "linked.json"

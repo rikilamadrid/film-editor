@@ -94,6 +94,7 @@ jobs:
           python3 splice87/tests/test_map_treatments.py
           python3 splice87/tests/test_transition_render.py
           python3 splice87/tests/test_creative_styles.py
+          python3 splice87/tests/test_creative_identity.py
           python3 splice87/tests/test_av_timeline.py
           python3 splice87/tests/test_web_render.py
           python3 splice87/tests/test_footage_compositions.py
@@ -122,6 +123,10 @@ jobs:
         run: python3 splice87/tests/test_reference_gate.py
       - name: SPLICE 87 Studio generator (no render on Linux)
         run: python3 splice87/tests/test_studio.py
+      - name: Project Independence (production model, backend manifests, discovery and planning; fake PATH, no app)
+        run: |
+          python3 splice87/tests/test_production_model.py
+          python3 splice87/tests/test_backend_plan.py
       - name: Release gate logic
         run: python3 splice87/tests/test_release_gate.py
       - name: Whole suite in one process (test isolation)
