@@ -52,6 +52,8 @@ Validation status, used per capability and never claimed without evidence: `rese
 Every manifest has a `role`: `editor` (premiere-native, fablecut, kdenlive-mlt), `engine` (kit-swift, web-render),
 `compositor` (ffmpeg-composite) or `import` (resolve-import), consistent with its `kind`. Only an editor can be the
 primary or recorded backend; the rest take the elements an editor hands off (`role` is validated).
+An editor manifest with `editable_workflow: false` can be chosen explicitly for rendering. Automatic selection
+requires an available editable workflow. The plan reports `primary.mode` as `edit` or `render`.
 
 What the evidence supports today (details in each manifest):
 

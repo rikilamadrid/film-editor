@@ -4,6 +4,7 @@
  "name": "Kdenlive project + MLT melt render",
  "kind": "editor",
  "role": "editor",
+ "editable_workflow": false,
  "summary": "Generate a .kdenlive, render headless with the bundled melt. The render path is proven; opening the project for hand editing is NOT reliable (GUI crashed in the audio path).",
  "evidence_basis": [
   "docs/independence/wave02-kdenlive.md (branch feat/project-independence)",

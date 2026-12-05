@@ -372,7 +372,7 @@ class NoProgramRuns(Fake):
         with self.patched():
             d = self.disc()
             bp.strategy(d)
-            bp.plan(self.production(), d, self.manifests)
+            bp.plan(self.production(), d, self.manifests, prefer="kdenlive-mlt")
             bp.select(root, "kdenlive-mlt", d, self.manifests)
         self.assertEqual(self.calls, [])
 
@@ -541,6 +541,18 @@ class Hardening(Fake):
         self.assertIn("no editor", str(cm.exception))
         p = bp.plan(self.production(), self.d, self.manifests)
         self.assertEqual(self.manifests[p["primary"]["backend"]]["role"], "editor")
+
+    def test_kdenlive_requires_an_explicit_render_choice(self):
+        disc = {"kdenlive-mlt": self.d["kdenlive-mlt"]}
+        with self.assertRaisesRegex(bp.PlanError, "choose --prefer kdenlive-mlt explicitly"):
+            bp.plan(self.production(), disc, self.manifests)
+        automatic = bp.plan(self.production(), self.d, self.manifests)
+        self.assertNotEqual(automatic["primary"]["backend"], "kdenlive-mlt")
+        selected = bp.plan(self.production(), disc, self.manifests, prefer="kdenlive-mlt")
+        self.assertEqual(selected["primary"]["mode"], "render")
+        recorded, _ = bp.select(self.root, "kdenlive-mlt", disc, self.manifests)
+        self.assertEqual(bp.plan(self.production(), disc, self.manifests, recorded=recorded)["primary"]["mode"],
+                         "render")
 
     def test_role_is_validated(self):
         m = json.loads(json.dumps(self.manifests["kit-swift"]))
