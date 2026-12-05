@@ -472,3 +472,21 @@ preview's own mix.
 - Verified surface ≈ 45 of 152 callable tools. The connector is a single-author CEP panel on Premiere's
   undocumented QE DOM; expect surprises on Premiere updates and re-verify after updating Premiere.
 - Text titles are PNG assets (see above). Lumetri indices may shift between Premiere versions.
+
+### Media presence (`scripts/media_presence.py`) and command status (`scripts/run_status.py`)
+
+A build that finishes with its audio and without its pictures is not finished. Three independent checks run, none of which touches an Adobe application:
+
+- **Source preflight** (before any import; `native_build.py` runs it itself): every sourced file must exist, be non-empty, be an encoding the application imports and decode. The bytes decide, not the extension. A progressive JPEG (SOF2), a CMYK JPEG, a lossless or 12-bit JPEG, a truncated file and a stream without a picture are named with the fix (`ffmpeg -i IN.jpg -q:v 2 OUT.jpg` writes a baseline JPEG). Nothing is sent to Premiere on a finding. Run it alone with `media_presence.py preflight --plan PLAN`.
+- **Timeline presence** (at every checkpoint and at the final readback): each planned picture has a picture clip of its own media covering its whole span, enabled and online. Audio without its picture is reported as `audio-without-picture`; offline media (any of `offline`, `mediaOffline`, `online: false`, `mediaStatus`) as `picture-offline`. Matching clip counts are not evidence. The offline field names are the ones the connector is expected to report; they are not yet validated against a native readback.
+- **Exported frames** (`media_presence.py frames --plan PLAN --export MASTER`): one frame from the middle of each picture span (at most 40, spread evenly) must not be flat black or white where a picture was planned. Mark an intentionally flat item `flat_ok`.
+
+A placement that returns only linked audio stops with "the picture is missing: only linked audio arrived". If the connector reports a clip it cannot read back, the build reads the full timeline instead of trusting the report.
+
+**Command status.** `native_build.py ... | tail -3` exits with `tail`'s status, so a failed build reads as success. Run long commands with `run_status.py run --log FILE --tail 20 -- CMD ARG...`: the full output goes to the log, a bounded tail to the screen, and the exit status is the command's own (a signal N is 128+N, a timeout 124, a command that cannot start 125). `run_status.py lint` names pipelines that hide a status and a success message that follows `;`.
+
+### Creative approval and the brief (`delivery.py`, `brief_check.py`)
+
+`delivery.py check` treats a package as a **definitive delivery** unless it says `"stage": "review"`. A definitive delivery needs a creative review record bound to the exact master (`creative_review.record`) or a documented exception (`creative_review.exception`: reason, approved_by, at); it never passes as a finished film without one. Lifecycle approval runs this check. An exception is listed in the report as an exception, not a pass, and it cannot excuse a record that exists but is stale or failed.
+
+`brief_check.py check --brief BRIEF --plan PLAN --inventory INVENTORY` compares the plan with the production's own brief and its source evidence: required chapters, requested and confirmed protagonists, included and excluded experiences, media types, footage used where footage exists, dependence on stills, variation within the brief's own tolerance, required places (and whether they are mapped), authentic sound (available, used, claimed) and requested features. No quota is built in. See `references/studio-evolution-interfaces.md` for what Creative Lab owns.

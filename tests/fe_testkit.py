@@ -163,5 +163,11 @@ def make_delivery_package(root, platforms=("youtube", "instagram")):
     (pub / "description.md").write_text("A synthetic film.\n")
     (pub / "credits.md").write_text("## Music\nSynthetic tone, made for the test.\n\n## Rights\nNo third-party music.\n")
     (root / "editing" / "review-notes.md").write_text("Recommended: A. Verdict: ready.\n")
+    import story_review                                  # a definitive package carries a review bound to its master
+    rec = story_review.review_init(ex / f"{name} master.mp4", "independent reviewer", "editor")
+    for category in story_review.CATEGORIES:
+        rec["observations"][category].update(status="pass", at=["00:00:00.5"])
+    (root / "editing" / "review-record.json").write_text(json.dumps(rec))
+    pkg["creative_review"]["record"] = "editing/review-record.json"
     (ex / "delivery.json").write_text(json.dumps(pkg, indent=1))
     return ex / "delivery.json"

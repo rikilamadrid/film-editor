@@ -952,7 +952,11 @@ def transition(prod, to, by, pol, note=None, approved_by=None, deliverables=(), 
         if not d["ok"]:
             raise Refused("Approved refused — the delivery package is not complete (delivery.py check):\n  "
                           + "\n  ".join(d["problems"]))
+        if d.get("stage", "definitive") != "definitive":
+            raise Refused("Approved refused — the delivery package is an intermediate review export "
+                          '("stage": "review"); approval needs a definitive delivery')
         entry["evidence"] = {"delivery": {"package": d.get("package"), "verified": d.get("verified", []),
+                                          "stage": d.get("stage", "definitive"), "exceptions": d.get("exceptions", []),
                                           "verified_at": now()}}
     if to in ("local-cleanup", "archived") and final_products_kind(doc):
         rep = verify_final_products(prod, doc, pol, vault_config, inspector, hasher)

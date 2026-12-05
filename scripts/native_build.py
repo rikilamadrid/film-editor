@@ -57,6 +57,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import host_memory  # noqa: E402
+import media_presence  # noqa: E402
 import premiere_client as prc  # noqa: E402
 import premiere_levels as levels  # noqa: E402
 import storage  # noqa: E402
@@ -891,8 +892,11 @@ class Builder:
     def placed_problems(self, placed, clips):
         """Per-item readback of what this run placed (counts are not compared: a surgical update's clone also holds
         items the run never touched)."""
-        return [p for p in readback(placed, clips, 0, 0, self.fps, self.placement_evidence)
+        mine = [p for p in readback(placed, clips, 0, 0, self.fps, self.placement_evidence)
                 if not p.startswith(("video items", "audio items"))]
+        pics = [item for item, _, track in placed if item in self.vids and picture_tier(item) != "gfx"]
+        found = media_presence.check_timeline(pics, clips, project_ids=self.nodes)
+        return mine + [f"{f['id']}: {f['where']}: {f['problem']}" for f in found]
 
     def checkpoint(self, placed, why):
         """Read the timeline back, compare every placed item with the journal, and record a durable checkpoint
@@ -1061,8 +1065,16 @@ class Builder:
             cid = rep.get("clipId")
             if cid is None or cid in known:
                 continue
-            info = self.call("get_clip_info", clipId=cid)
+            try:
+                info = self.call("get_clip_info", clipId=cid)
+            except (BuildError, prc.ClientError) as e:
+                # the connector reported a clip it cannot read back: the picture may be gone while its linked audio
+                # stayed. The full timeline is authoritative and names what is really there.
+                self.j.append(ev="reported-clip-unreadable", clipId=cid, message=str(e)[:200])
+                return self.actual()
             needed = (set(clips[0]) if clips else set()) | set(LEAN_FIELDS) | {"name"}
+            needed |= {k for k in info if k in media_presence.OFFLINE_FLAGS + media_presence.ONLINE_FLAGS
+                       + ("mediaStatus",)}               # a lean arrival keeps the offline state it was reported with
             missing = sorted(k for k in needed if k not in info or (k in LEAN_FIELDS and info[k] is None))
             if missing:
                 self.lean = False
@@ -1203,8 +1215,19 @@ class Builder:
         self.nodes[src] = hits[0]["nodeId"]
         return self.nodes[src]
 
+    def preflight_media(self):
+        """Before anything is imported or placed: every sourced file must exist, decode and be an encoding the
+        application imports (a progressive JPEG, a CMYK JPEG, a truncated file). Nothing is sent on a finding."""
+        found = media_presence.preflight_plan(dict(video=self.vids, audio=self.auds), decode=True)
+        if found:
+            shown = "; ".join(f"{f.get('src') or f['where']}: {f['problem']} -> {f['fix']}" for f in found[:6])
+            raise BuildError(f"{len(found)} source file(s) cannot be imported as they are ({shown}"
+                             f"{'; ...' if len(found) > 6 else ''}). Nothing was sent to Premiere. "
+                             "Fix the sources (media_presence.py preflight --plan PLAN lists all)", 2)
+
     def import_all(self):
         """Reuse what the project already holds (by name, media path and size), import the rest in small batches."""
+        self.preflight_media()
         want = {}
         for it in list(self.vids) + list(self.auds):
             if it.get("path") and it["src"] not in want:
@@ -1432,6 +1455,9 @@ class Builder:
             raise self.placement_error(want, "the new clips cannot be attributed to the overwrite dispatch")
         arrivals = [c for c in clips if c["clipId"] in new_ids]
         main = [c for c in arrivals if c["trackType"] == want["trackType"] and c["trackIndex"] == want["trackIndex"]]
+        if not main and arrivals and want["trackType"] == "video" and not any(c["trackType"] == "video" for c in arrivals):
+            raise self.placement_error(want, f"the picture is missing: only linked {arrivals[0]['trackType']} arrived "
+                                       "(the media may have failed to import or decode; run media_presence.py preflight)")
         if len(main) != 1 or any(c["trackType"] == want["trackType"] and c is not main[0] for c in arrivals):
             raise self.placement_error(want, "the new placement is ambiguous")
         primary = main[0]
@@ -1732,6 +1758,7 @@ class Builder:
         else:
             clips = self.actual()
         problems = readback(placed, clips, len(self.vids), len(self.auds), self.fps, self.placement_evidence)
+        problems += self.picture_problems(clips)
         if a.remove_empty_tracks and not problems:
             for kind in ("video", "audio"):
                 populated = sorted({c["trackIndex"] for c in clips if c["trackType"] == kind})
@@ -1741,7 +1768,9 @@ class Builder:
                         evidence["trackIndex"] = indexes[evidence["trackIndex"]]
             self.verify_active()
             self.call("remove_empty_tracks", checkpoint=False)
-            problems = readback(placed, self.actual(), len(self.vids), len(self.auds), self.fps, self.placement_evidence)
+            clips = self.actual()
+            problems = (readback(placed, clips, len(self.vids), len(self.auds), self.fps, self.placement_evidence)
+                        + self.picture_problems(clips))
         items = []
         for item, cid, _ in placed:
             evidence = self.placement_evidence[cid]
@@ -1759,6 +1788,13 @@ class Builder:
                     saved=bool(saved_final), last_verified_save=self.last_save, resumed=self.resume, reused_imports=self.reused,
                     journal=str(self.j.path) if self.j.path else None,
                     native_cost=dict(self.stats.as_dict(), operations=self.ops, lean_reads=self.lean), **report_extra)
+
+    def picture_problems(self, clips):
+        """Every planned picture is on the timeline, online, enabled, and covers its whole span: a matching clip
+        count is not evidence of that. Audio that survived without its picture is named as such."""
+        pics = [v for v in self.vids if picture_tier(v) != "gfx"]
+        found = media_presence.check_timeline(pics, clips, project_ids=self.nodes)
+        return [f"{f['id']}: {f['where']}: {f['problem']}" for f in found]
 
     def guarded(self, fn, *args):
         """Journal why a run stopped, and point a stopped run at --resume."""

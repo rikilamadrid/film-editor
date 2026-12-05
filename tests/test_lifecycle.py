@@ -180,6 +180,19 @@ class Transitions(Base):
             self.set("editing")
         self.assertEqual(self.set("editing", note="director wants a new ending")[0]["state"], "editing")
 
+    def test_an_intermediate_review_export_cannot_be_approved_and_exceptions_are_recorded(self):
+        self.set("editing")
+        self.set("review")
+        stub = lambda stage, exceptions=(): (lambda prod: {"ok": True, "problems": [], "verified": [],  # noqa: E731
+                                                          "stage": stage, "exceptions": list(exceptions)})
+        with self.assertRaisesRegex(L.Refused, "intermediate review export"):
+            L.transition(self.prod, "approved", "me", self.pol, approved_by="director", deliverables=["Film Master"],
+                         delivery=stub("review"))
+        waiver = {"reason": "silent restoration", "approved_by": "director", "at": "2026-12-05"}
+        doc, _ = L.transition(self.prod, "approved", "me", self.pol, approved_by="director", deliverables=["Film Master"],
+                              delivery=stub("definitive", [waiver]))
+        self.assertEqual(doc["history"][-1]["evidence"]["delivery"]["exceptions"], [dict(waiver)])
+
     def test_by_is_required(self):
         with self.assertRaisesRegex(L.Refused, "--by"):
             L.transition(self.prod, "editing", " ", self.pol)

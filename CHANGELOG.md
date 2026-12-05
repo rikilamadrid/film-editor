@@ -8,6 +8,13 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+### Added (media presence, command status, creative approval and brief compliance)
+
+- `scripts/media_presence.py`: source preflight (progressive, CMYK, lossless and truncated JPEGs, empty or undecodable files, judged by their bytes, with the fix), timeline presence (every planned picture is a picture clip of its own media covering its span, enabled and online; audio kept without its picture is reported as such) and sampled exported frames. `native_build.py` runs the preflight before any import and the presence check at every checkpoint and the final readback; a placement that returns only linked audio stops as "the picture is missing". Regression tests cover linked media, overwrites, offline media and targeted repairs.
+- `scripts/run_status.py`: `run` keeps the full output in a log, shows a bounded tail and exits with the command's own status; `lint` names pipelines that hide a failure. Source images in tests are now real pictures.
+- Creative approval gate: `delivery.py check` (and so lifecycle approval) needs a creative review record bound to the exact master, or a documented exception; `"stage": "review"` keeps it optional for intermediate exports. The review plan hash is checked when the package names the plan.
+- `scripts/brief_check.py`: compares a plan with its own creative brief and source evidence (chapters, confirmed protagonists, included and excluded experiences, media types, footage versus stills, variation, geography, authentic sound, requested features) with no universal quotas. `references/studio-evolution-interfaces.md` records what Studio Evolution and Creative Lab each own.
+
 ### Added (increment 03, story, picture and review evidence)
 
 - `scripts/story_review.py`: plan QA for cropped story details, titles that cover a detail or leave the phone safe area, small type, missing entrance or exit, reading time, dangling graphics, flash shots, static holds, monotone pacing and missing or misordered story beats; creative reviews as dated records bound to the export's sha256 (story, framing, pacing, title lifecycle and sound, evidenced passes, independent reviewer), evidence carry-over for unchanged spans, and bounded reusable listening extracts. `delivery.py check` validates a `creative_review.record` against the final master.

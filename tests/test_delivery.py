@@ -129,6 +129,61 @@ class PackageCheck(Base):
         master.write_bytes(master.read_bytes() + b"\0")                        # re-exported after the review
         self.assertTrue(any("stale review" in x for x in self.problems()[1]["problems"]), self.problems())
 
+    def test_a_definitive_delivery_needs_a_bound_creative_review_or_a_documented_exception(self):
+        p = self.pkg()
+        del p["creative_review"]["record"]
+        self.write(p)
+        text, r = self.problems()
+        self.assertFalse(r["ok"])
+        self.assertIn("missing creative evidence is not an approved finished film", text)
+        p["creative_review"]["exception"] = {"reason": "silent archive restoration, nothing to review", "approved_by": "Director"}
+        self.write(p)
+        self.assertIn("give a reason, who approved it", self.problems()[0])          # no date: not a documented exception
+        p["creative_review"]["exception"]["at"] = "sometime"
+        self.write(p)
+        self.assertIn("must be a date", self.problems()[0])
+        p["creative_review"]["exception"]["at"] = "2026-12-05"
+        self.write(p)
+        text, r = self.problems()
+        self.assertTrue(r["ok"], text)
+        self.assertEqual([e["approved_by"] for e in r["exceptions"]], ["Director"])
+        self.assertTrue(any(v.startswith("WARNING: the creative review is waived") for v in r["verified"]))
+
+    def test_an_exception_never_excuses_a_stale_record(self):
+        master = self.root / "exports/Synthetic Trip master.mp4"
+        p = self.pkg()
+        p["creative_review"]["exception"] = {"reason": "x", "approved_by": "Director", "at": "2026-12-05"}
+        self.write(p)
+        master.write_bytes(master.read_bytes() + b"\0")
+        self.assertTrue(any("stale review" in x for x in self.problems()[1]["problems"]))
+
+    def test_an_intermediate_review_export_may_go_without_a_record_but_says_so(self):
+        p = self.pkg()
+        del p["creative_review"]["record"]
+        p["stage"] = "review"
+        self.write(p)
+        text, r = self.problems()
+        self.assertTrue(r["ok"], text)
+        self.assertTrue(any("intermediate review export" in v for v in r["verified"]))
+        p["stage"] = "final"
+        self.write(p)
+        self.assertIn("stage 'final'", self.problems()[0])
+
+    def test_the_review_plan_hash_is_checked_when_the_package_names_the_plan(self):
+        import story_review
+        plan = self.root / "editing/plan.json"
+        plan.write_text('{"video": []}')
+        rec_path = self.root / "editing/review-record.json"
+        rec = json.loads(rec_path.read_text())
+        rec["plan_sha256"] = story_review.sha256_file(plan)
+        rec_path.write_text(json.dumps(rec))
+        p = self.pkg()
+        p["creative_review"]["plan"] = "editing/plan.json"
+        self.write(p)
+        self.assertEqual(self.problems()[1]["problems"], [])
+        plan.write_text('{"video": [1]}')
+        self.assertIn("the plan changed since the review", self.problems()[0])
+
     def test_video_integrity_and_qa(self):
         f = self.root / "exports/Synthetic Trip youtube.mp4"
         f.write_bytes(f.read_bytes()[: f.stat().st_size // 3])                          # truncated
