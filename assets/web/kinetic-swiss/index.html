@@ -1,0 +1,150 @@
+<!doctype html>
+<!-- SPLICE 87 demonstration page (original code, MIT): procedural kinetic typography on a Swiss-style grid.
+     Flush-left type, a 12-column grid, hard-cut colour fields; every frame is a pure function of t.
+     Query: words=Every frame|has a job;Cut on|the beat  (scenes split by ';', lines by '|')
+            alpha=1 (no colour fields, transparent ground)  ink=#ffffff (type colour with alpha=1)  seed=0 (field order)
+     Page contract: window.READY, window.render(t), window.DUR, window.EV, window.TEXTS(t). -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>Swiss kinetic type</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  #stage { position: absolute; inset: 0; overflow: hidden; }
+  #field { position: absolute; inset: 0; }
+  .col { position: absolute; top: 0; width: 1px; }
+  .rule { position: absolute; height: 0; }
+  .mask { position: absolute; overflow: hidden; }
+  .line, .idx { position: absolute; left: 0; top: 0; white-space: nowrap;
+    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; }
+  .line { font-weight: 700; letter-spacing: -0.035em; line-height: 1.0; }
+  .idx { font-weight: 500; letter-spacing: 0.02em; }
+</style>
+</head>
+<body>
+<div id="stage"><div id="field"></div></div>
+<script>
+(() => {
+  const Q = new URLSearchParams(location.search);
+  const ALPHA = Q.get('alpha') === '1';
+  const INK = Q.get('ink') || '#ffffff';
+  const SEED = parseInt(Q.get('seed') || '0', 10) || 0;
+  const WORDS = (Q.get('words') || 'Every frame|has a job;Cut on|the beat;Colour|is structure')
+    .split(';').map(s => s.split('|').map(x => x.trim()).filter(Boolean)).filter(s => s.length);
+  // ground / ink pairs: hard-cut colour fields
+  const FIELDS = [['#e2311d', '#ffffff'], ['#121212', '#f4f1ea'], ['#f4f1ea', '#121212'], ['#1d43d8', '#ffffff']];
+  const W = innerWidth, H = innerHeight;
+  const SAFE_X = 0.075 * W;                          // flush-left margin, inside title-safe
+  const COLS = 12, GUT = (W - 2 * SAFE_X) / COLS;
+  const ENTER = 0.42, STAG = 0.09, EXIT = 0.28, PAD = 0.25;
+  const read = n => 1.0 + 0.3 * n;                   // same rule as motion_lifecycle.reading_time
+  const easeOut = x => 1 - Math.pow(1 - Math.min(1, Math.max(0, x)), 3);
+  const easeIn = x => Math.pow(Math.min(1, Math.max(0, x)), 3);
+
+  // scene timing: entrance (staggered) + reading time + pad + exit, then a hard cut
+  let t = 0;
+  const scenes = WORDS.map((lines, i) => {
+    const words = lines.join(' ').split(/\s+/).length + 2;   // + the "01 / 03" index
+    const arrive = ENTER + STAG * (lines.length - 1);
+    const dur = arrive + read(words) + PAD + EXIT;
+    const s = { i, lines, start: t, arrive: t + arrive, leave: t + dur - EXIT, end: t + dur,
+                field: FIELDS[(i + SEED) % FIELDS.length] };
+    t += dur;
+    return s;
+  });
+  const DUR = +t.toFixed(4);
+
+  const stage = document.getElementById('stage'), field = document.getElementById('field');
+  const cols = [];
+  for (let c = 0; c <= COLS; c++) {
+    const d = document.createElement('div'); d.className = 'col';
+    d.style.left = (SAFE_X + c * GUT).toFixed(1) + 'px'; stage.appendChild(d); cols.push(d);
+  }
+  const rule = document.createElement('div'); rule.className = 'rule'; stage.appendChild(rule);
+  const size = lines => Math.min(H * 0.17, (W - 2 * SAFE_X) / (Math.max(...lines.map(l => l.length)) * 0.56));
+  const els = scenes.map(s => {
+    const fs = size(s.lines), lh = fs * 1.02, top = H * 0.40;
+    const lines = s.lines.map((txt, j) => {
+      const m = document.createElement('div'); m.className = 'mask';
+      m.style.left = SAFE_X + 'px'; m.style.top = (top + j * lh) + 'px';
+      m.style.width = (W - 2 * SAFE_X) + 'px'; m.style.height = (lh + fs * 0.12) + 'px';
+      const sp = document.createElement('div'); sp.className = 'line'; sp.textContent = txt;
+      sp.style.fontSize = fs + 'px'; m.appendChild(sp); stage.appendChild(m);
+      return { m, sp, txt, j };
+    });
+    const idx = document.createElement('div'); idx.className = 'idx';
+    idx.textContent = String(s.i + 1).padStart(2, '0') + ' / ' + String(scenes.length).padStart(2, '0');
+    idx.style.fontSize = Math.round(H * 0.032) + 'px';
+    const im = document.createElement('div'); im.className = 'mask';
+    im.style.left = SAFE_X + 'px'; im.style.top = (H * 0.12) + 'px';
+    im.style.width = (W * 0.4) + 'px'; im.style.height = (H * 0.05) + 'px';
+    im.appendChild(idx); stage.appendChild(im);
+    return { s, lines, idx, im, ruleY: top + s.lines.length * lh + fs * 0.25 };
+  });
+
+  // events: the opening grid, a hard cut per new field, each block in and out
+  const EV = [{ t: 0, kind: 'graphic-in', id: 'grid', label: 'grid draws in' }];
+  for (const s of scenes) {
+    if (s.i > 0) EV.push({ t: +s.start.toFixed(4), kind: 'cut', id: `field-${s.i + 1}`, label: 'hard-cut colour field' });
+    EV.push({ t: +s.start.toFixed(4), kind: 'graphic-in', id: `type-${s.i + 1}`, label: s.lines.join(' ') });
+    EV.push({ t: +s.arrive.toFixed(4), kind: 'visual-hit', id: `land-${s.i + 1}`, strength: 'weak', label: 'last line lands' });
+    EV.push({ t: +s.leave.toFixed(4), kind: 'graphic-out', id: `type-${s.i + 1}-out`, label: s.lines.join(' ') });
+  }
+
+  function scene(t) {
+    let s = scenes[scenes.length - 1];
+    for (const x of scenes) if (t < x.end) { s = x; break; }
+    return s;
+  }
+
+  function render(t) {
+    t = Math.max(0, Math.min(DUR, +t));
+    const s = scene(t), [ground, ink0] = s.field, ink = ALPHA ? INK : ink0;
+    field.style.background = ALPHA ? 'transparent' : ground;
+    // grid columns draw down in the first 0.6 s, staggered left to right
+    cols.forEach((d, c) => {
+      const k = easeOut((t - c * 0.025) / 0.45);
+      d.style.height = (H * k).toFixed(1) + 'px'; d.style.background = ink; d.style.opacity = ALPHA ? 0.22 : 0.16;
+    });
+    for (const e of els) {
+      const on = e.s === s;
+      for (const L of e.lines) {
+        L.m.style.display = on ? 'block' : 'none';
+        if (!on) continue;
+        const a = easeOut((t - e.s.start - STAG * L.j) / ENTER), x = easeIn((t - e.s.leave) / EXIT);
+        const y = (1 - a) * 110 - x * 110;           // % of the line box: rises in, rises out
+        L.sp.style.transform = `translateY(${y.toFixed(3)}%)`; L.sp.style.color = ink;
+      }
+      e.im.style.display = on ? 'block' : 'none';
+      if (on) {
+        const a = easeOut((t - e.s.start) / ENTER), x = easeIn((t - e.s.leave) / EXIT);
+        e.idx.style.transform = `translateY(${((1 - a) * 110 - x * 110).toFixed(3)}%)`; e.idx.style.color = ink;
+        // the rule wipes in under the block and out to the right
+        const w = (W - 2 * SAFE_X) * 0.5, wi = easeOut((t - e.s.start - 0.1) / 0.5), wo = easeIn((t - e.s.leave) / EXIT);
+        rule.style.left = (SAFE_X + w * wo) + 'px'; rule.style.width = Math.max(0, w * wi - w * wo) + 'px';
+        rule.style.top = e.ruleY + 'px'; rule.style.borderTop = `${Math.max(2, Math.round(H * 0.006))}px solid ${ink}`;
+      }
+    }
+  }
+
+  // readable text: reported from the moment a line has fully arrived until it starts to leave
+  function TEXTS(t) {
+    const s = scene(t), out = [];
+    if (t < s.arrive || t >= s.leave) return out;
+    const e = els[s.i];
+    for (const L of e.lines) {
+      const r = L.sp.getBoundingClientRect();
+      out.push({ id: `s${s.i + 1}l${L.j + 1}`, text: L.txt, x0: r.left, y0: r.top, x1: r.right, y1: r.bottom });
+    }
+    const r = e.idx.getBoundingClientRect();
+    out.push({ id: `s${s.i + 1}idx`, text: e.idx.textContent, x0: r.left, y0: r.top, x1: r.right, y1: r.bottom });
+    return out;
+  }
+
+  Object.assign(window, { render, TEXTS, DUR, EV });
+  render(0);
+  (document.fonts ? document.fonts.ready : Promise.resolve()).then(() => { window.READY = true; });
+})();
+</script>
+</body>
+</html>

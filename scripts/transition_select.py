@@ -6,7 +6,10 @@ references/techniques/editing.md; this script decides between them from evidence
 
   transition_select.py vocabulary [--json]                         every transition, its job and its conditions
   transition_select.py choose JOIN.json [--json]                   ranked candidates, rejections with the missing condition
-  transition_select.py plan JOINS.json [--json]                    a film's joins in order, with variety limits
+  transition_select.py plan JOINS.json [--json] [--cues OUT.json [--fps 30]]   a film's joins in order, with variety
+                                                                   limits; --cues writes one sound_plan.py plan with
+                                                                   the anchored cues of every rendered transition
+                                                                   (transition_render.py), so sound follows picture
   transition_select.py features CLIP --side out|in [--at S] [--window 0.6] [--json]   measured shot evidence at a join
 
 A JOIN describes the cut between an outgoing (out) and an incoming (in) shot:
@@ -436,7 +439,7 @@ def choose(join, history=None):
         best = cut
         cut["why"].append(f"nothing beats a cut by {MARGIN}: elaborate joins that are merely possible lose")
     audio = _audio_hint(join, best["transition"])
-    return {"id": join.get("id"), "choice": best["transition"], "why": best["why"], "native": best["native"],
+    return {"id": join.get("id"), "t": join.get("t"), "choice": best["transition"], "why": best["why"], "native": best["native"],
             "audio": audio, "candidates": cands[:5], "rejected": rejected}
 
 
@@ -578,6 +581,8 @@ def main(argv=None):
         p = sub.add_parser(name)
         p.add_argument("file")
         p.add_argument("--json", action="store_true")
+    sub.choices["plan"].add_argument("--cues", help="write the film's transition cues as a sound_plan.py plan")
+    sub.choices["plan"].add_argument("--fps", type=float, help="timeline fps for the cue plan (default: file or 30)")
     f = sub.add_parser("features")
     f.add_argument("clip")
     f.add_argument("--side", default="out")
@@ -603,7 +608,17 @@ def main(argv=None):
         if ns.cmd == "choose":
             res = choose(data, data.get("history") if isinstance(data, dict) else None)
         else:
-            res = plan(data.get("joins", data) if isinstance(data, dict) else data)
+            joins = data.get("joins", data) if isinstance(data, dict) else data
+            res = plan(joins)
+            if ns.cues:
+                import transition_render as tr   # lazy: transition_render imports this module
+                fps = ns.fps or (data.get("fps") if isinstance(data, dict) else None) or 30.0
+                cp = tr.film_cues(joins, res["joins"], float(fps))
+                Path(ns.cues).write_text(json.dumps(cp, indent=2, ensure_ascii=False) + "\n")
+                res["cues"] = {"file": ns.cues, "cues": len(cp["cues"]), "notes": len(cp["notes"])}
+                if not ns.json:
+                    print(f"cues: {len(cp['cues'])} anchored cues, {len(cp['notes'])} notes -> {ns.cues}",
+                          file=sys.stderr)
         print(json.dumps(res, indent=2, ensure_ascii=False)) if ns.json else _show(res)
         return 0
     except (JoinError, OSError, json.JSONDecodeError) as e:

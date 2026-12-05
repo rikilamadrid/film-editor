@@ -16,10 +16,15 @@
 | Point at something in footage or a still | `annotate` | arrow, circle, underline, bracket, box; handwritten notes |
 | The sentence that matters in a scan | `document` | zoom to it, highlighter bars, pen circle, typed label |
 | Hold one photograph | `photo_card` | lands with a settle, slow 5-10 % push |
+| Play footage inside a print or crop | `photo_card` / `photo_stack` slot `{"video": ...}` | see Footage in photo slots |
+| Set spoken words as they are said | `kinetic_words` | see Kinetic words |
 | Build a set of photographs | `photo_stack` (alias `contact_sheet`) | one card every 1.5-3 s; optional lift of one |
+| Compose photographs as a page | `photo_stack` layout `editorial`, `split`, `scrapbook`, `polaroid-row` | see Photo compositions |
 | Open a window in a map onto footage | `map_window` | the movie has a transparent hole; footage on the track below shows |
 | Start a part | `chapter` | ghost number, title, rule, sub |
 | Land a number | `counter` | roll with an expo ease, unit, label |
+| Set a title behind a photograph's subject | `type_behind` | photo, then the title, then the cut-out on top; slow parallax |
+| Give a photograph depth | `cutout_depth` | the cut-out scales apart from its photograph (2.5D) |
 
 `motion_kit.py components` prints every content schema. Content is small: `{"text": "...", "sub": "..."}` for a title, `{"places": [{"name": "Lima", "lon": -77.04, "lat": -12.05}, {"name": "Cusco"}], "route_kind": "symbolic", "highlight": ["Peru"]}` for a route map, `{"image": "scan.png", "focus_rect": [0.1, 0.3, 0.8, 0.1], "highlight_rects": [[0.12, 0.31, 0.5, 0.03]]}` for a document (rects are fractions of the image). `bg: "ground"` turns an overlay (title, lower third, location, ticker, annotate) into an opaque card; maps, cards, chapters and counters are opaque on the style's ground by default.
 
@@ -56,6 +61,32 @@ A family differs in layout and motion, not only in palette and font. These defau
 Keys: `kit.title_align` (left, center, lower-left), `title_reveal` (mask-up, tracking, type, stagger-words, hand), `title_ornament` (none, rule, bar, dots, scribble, double), `title_sub_case` and `title_sub_ratio` (case and scale of the sub against the title), `title_scale`; `location_style` (block, inline-rule, plate, stamp); `photo_from` (list for `from: auto`; entrances drop, slide, fade-up, tape, develop); `stack_layout` (pile, grid, strip, fan; also stack, row); `marker` (dot-ring, pin, crosshair, badge); `route_style` (dashed, solid, solid-glow, beads, double); `camera` (creep, drift, stepped); `map.labels` (tracked-caps, serif-spaced, mono-caps, plate, hand); `annotation.style` (pen, clean, marker); `motion.tempo`, `motion.hold`, `enter`/`settle`/`exit`. A film's photo cards pass `index` (0, 1, 2...) so five cards do not all arrive the same way; without it the file name decides. A symbolic route is never drawn as a solid line (solid and double become long dashes) so it cannot read as the path taken.
 
 The style file (`type`, `palette`, `map`, `texture`, `motion`, `annotation`, `photo`, `sound`, `kit`) is plain JSON: edit it, and every later graphic follows. `palette` entries can be used by role name (`subject`, `accent`...). `style` refuses a style whose hash (palette, type, map) equals the previous film's in `FILM_EDITOR_HOME/style-history.jsonl`; `--allow-same` is the director's explicit word. Relief maps are graded per family with `map.rasterAdjust`, never shipped as the raw raster.
+
+## Map treatments
+
+A **treatment** is the cartographic language of a film's maps, chosen separately from the identity family (`scripts/map_treatments.py`). The family keeps the film's type, motion, photos and sound; the treatment sets the map's palette roles (ground, land, water, ink; the story colours keep the film's hues), label style, texture, line weights and motion tempo hints. Natural Earth only (public domain), existing renderer features only.
+
+| Treatment | For | Look |
+|---|---|---|
+| `minimal-editorial` | explainers, interviews, neutral orientation | near-white flat map, thin borders, tracked caps, small push |
+| `analogue-atlas` | history, family archives, slow personal films | cream paper, engraved water lines (a generated hatch under the land), ink outlines, serif labels, graticule, cased route |
+| `topographic` | nature, expeditions, overland travel | Natural Earth hillshade banded into steps with contour-like edge lines, multiplied over pale land and blue water |
+| `documentary` | geopolitics, investigations, tense films | dark ground, dimmed relief, glowing subject edge and route, crosshairs, long creep |
+| `vintage-postcard` | holidays, nostalgic travel | warm duotone relief over faded teal sea, postal red and blue, stamp labels (typed caps on a paper plate in a ruled border), deckled border |
+| `contemporary-infographic` | explainers, data, comparisons | solid fills, ground-coloured borders, heavy sans plates, no texture, crisp tempo |
+
+```
+motion_kit.py treatments                                              # the list
+motion_kit.py treatments --family archive-desk --tone nostalgic      # the motivated default, the runner-up and why
+motion_kit.py style --family travel-journal --film-type travel --tone calm --map-treatment auto --out editing/art-direction.json
+```
+
+- **Where it is set.** `map.treatment` in the style: a name, `auto` (chosen at render time from the style's family, `film_type` and `motion.tone` plus the content's `purpose`) or unset (the family's own map, as before). `style --map-treatment auto` fixes the choice once for the film and records `map.treatment_reasons`. Content `"treatment"` overrides one graphic. Applies to `route_map`, `region_highlight`, `globe_zoom` and `map_window`.
+- **Selection.** `choose_treatment(family, film_type, tone, purpose)` scores a small table (family, film type, tone and purpose each vote) and returns the winner, the runner-up and the reasons: archive-desk or nostalgic leans analogue-atlas or vintage-postcard; explainer or neutral leans minimal-editorial or contemporary-infographic; night-atlas or tense leans documentary; nature or `purpose: terrain` leans topographic. Unknown inputs are reported, not guessed.
+- **Consistent, not identical.** One film keeps one treatment for all its maps unless a graphic's `purpose` differs; content `"index"` picks a small variant (hatch direction, marker, glow radius, tint, deckle) so consecutive maps are not copies.
+- **Vertical is composed.** Each treatment has its own 9:16 rules (label scale 1.06-1.16, side order: stacked above/below for most), on top of the kit's own vertical framing; the view and the label layout differ from the horizontal, never a crop.
+- **Honesty.** A treatment never changes geography: views, borders, highlighted names, places, routes and markers are identical under every treatment (tested); a symbolic route stays dashed. The manifest carries `map_treatment` (name, variant, reasons when chosen) and the attribution. **Topographic is not an elevation map**: the kit has Natural Earth shaded relief, not elevation, so it bands the hillshade and traces the band edges with ffmpeg (blur, quantise, edge detect) into `FILM_EDITOR_HOME/cache/geodata-derived/`, named by the source raster's SHA-256; the manifest says "stepped shading, not elevation contours". Never caption heights from it.
+- **Not built.** No urban treatment: Natural Earth stops at populated-place points and country and coast lines (no streets or blocks), and OpenStreetMap data would bring ODbL attribution and share-alike duties. No satellite imagery.
 
 ## Scrim
 
@@ -111,6 +142,114 @@ Renderer support: text layers take `exitX`/`exitY`/`exitOpacity`, staggered by `
 (glyph, word, line) in `exitOrder` (forward, reverse, center, edges), independently of the entrance stagger.
 Status: **K** (kit tests and rendered frames, `tests/test_motion_lifecycle.py`); native After Effects equivalents
 are not yet written, and no production has used it.
+
+## Photo compositions and photo lifecycle
+
+A film's photographs should not all get the same paper, border and push. Besides pile, grid, strip and fan,
+`photo_stack` has four designed layouts (images as paths or `{image, focus, caption}`):
+
+| Layout | Images | Look | Entrance → exit (mirror / pass-through) |
+|---|---|---|---|
+| `editorial` | 2-3, hero first | asymmetric hero and supporting crops, no borders or shadows, flat ground, optional `caption` in the negative space; only the hero pushes (4 %), no camera move | fade-up and scale → sink and recede (lift-away) |
+| `split` | 2 | then and now side by side (stacked when vertical), `labels` or the images' captions | slide in from each side → slide-back (lift-away) |
+| `scrapbook` | 2-5 | prints at 3-7° with tape, overlapping, a handwritten `note` | tape → peel (tape off first) |
+| `polaroid-row` | 2-5 | square polaroids developing in turn, each caption on its own typed card | develop → fade-to-paper |
+
+**Subject focus.** An image's `focus` box `[x, y, w, h]` (fractions of the image, e.g. a face from `reframe.py`) is
+kept whole in every crop, also at the end of a push: a window that would cut it is narrowed or shortened and the push
+is capped (`fit_focus`). Scrapbook cards and the note are moved off earlier cards' focus boxes. `[fx, fy]` is the
+photo_card point. Content `ground` (`flat`, `paper`) overrides a layout's ground; `bg: transparent` works as before.
+
+**Photo lifecycle.** Cards leave by their own entrance and the graphic's tone (`motion_lifecycle.py vocabulary`
+lists `photo_exits`): drop → lift-away (mirror) or fall (pass-through), slide → slide-back or slide-through,
+fade-up → sink, scale → recede, fan swing → swing-back or swing-out, tape → peel, develop → fade-to-paper, soft →
+fade; a cut only when asked (`photo_exit`). Stack cards leave last-in first-out (pass-through first-in first-out),
+a lifted `focus` card last, the whole stack within 1.2 s, and every card is gone on the last rendered frame.
+`"exit": "legacy"` restores the plain fade. The choice is in the manifest (`lifecycle.graphic`, `kind: photo`) and
+the audit reports photographs still on screen at the end or leaving after the graphic.
+
+**Treatment variety.** Every photo render's manifest carries `treatment` (component, layout, entrance, exit,
+border, background). A production keeps the list in film order, either as `editing/photo-treatments.json`
+(`{"photos": [{"id": "...", "component": ..., ...}]}`) or simply the render folders, and runs
+`motion_lifecycle.py variety --photos` on the JSON list or the manifests in film order (a shell glob sorts by
+name) before review: it reports two
+consecutive identical treatments and any treatment used by more than 40 % of the photo graphics (at least three).
+Status: **K** (`tests/test_photo_compositions.py`, rendered stills checked); no production has used it yet.
+## Footage in photo slots
+
+Photographs need not be the only content of a composition. Any slot of `photo_card` (content `video` instead of
+`image`) and of `photo_stack` (every layout: editorial, split, scrapbook, polaroid-row, pile, grid...) takes a clip:
+`{"video": "clip.mov", "in": 12.4, "focus": [x, y, w, h], "caption": "...", "audio": false}`.
+
+- **Same frame as a still.** Border, tape, tilt, entrance, exit and the inner push are the photograph's; the crop is a
+  cover fit that keeps the `focus` box whole (`fit_focus`). Only the picture inside the window moves.
+- **Timing.** The clip starts at `in` on the frame its card starts to arrive and plays in real time (the renderer steps
+  it with the integer render frame, never the family's stepped camera); frames are decoded at the graphic's fps (a clip
+  at another rate is resampled and the manifest says so). A clip shorter than its slot holds its last frame, warned.
+  A lifted `focus` card shares its original's timing.
+- **Output.** Still one ProRes 4444 with alpha: the renderer's `photo` layer reads a frame sequence (`frames`
+  `"assets/clip-.../%05d.jpg"`, `frameStart`, `frameCount`; the `image` is the poster at `in`), decoded with ffmpeg
+  into the render's `assets/` (JPEG, long edge at most 1600 px, roughly 0.1-0.3 MB a frame) only after the storage
+  gate and a resource claim sized for them; the manifest reports `footage_bytes` and each slot's `frames_bytes`. Each slot
+  decodes its own frames, so one clip and in-point used twice plays twice from each card's entrance. The clip is only read.
+- **Sound.** Muted in the graphic. `"audio": true` on a slot adds a `native_build` audio item with `role: location`
+  (source in/out matching the frames, `t0` from `--seq-in`) to `package.json`: authentic sound, separate and editable.
+- **Provenance.** `manifest.json` `footage`: per slot the layer, source, `in`/`out`, frames, where it plays in the
+  graphic, whether it held its last frame and its audio state.
+- Keep moving slots few (one or two per composition) and steady; a busy clip in a small polaroid reads as noise.
+Status **K**: `tests/test_footage_compositions.py` (frame-coded synthetic clips; exact clip frames at sampled graphic
+frames in rendered stills and in the movie); no production yet.
+
+## Kinetic words
+
+`kinetic_words` sets a line's words on screen as they are said:
+`{"words": [{"w": "never", "t0": 1.20, "t1": 1.45}, ...], "emphasis": ["never"], "max_on_screen": 4}` (graphic seconds),
+or `{"transcript": "t.json", "from": 12.0, "to": 18.5}` (graphic time 0 is `from`).
+
+- **Word timing.** `transcribe.py` keeps whisper.cpp's full JSON (`-oj -ojf`) in its cache
+  (`<project>/.film-editor/transcripts/<asset>.json`): its tokens carry offsets, merged here into words at each
+  leading space, joining a character whisper.cpp split across tokens (an older cache that lost those bytes takes
+  the word from the segment text). These are whisper.cpp's per-token estimates, not a forced alignment (the manifest's `kinetic.timing`
+  says so): check onsets by ear on the cut, or pass a corrected words list. Segment-only timing is refused.
+- **Onset.** Each word is its own layer, visible from its onset frame (`round(t0 x fps)`), settling over 4 frames.
+- **Phrases.** A new phrase starts on a pause of 0.6 s or more, after a sentence or clause end, when the line block is
+  full (2 lines horizontal, 3 vertical) or at `max_on_screen` words. Words keep their place in the phrase (centred as a
+  whole; no reflow); a one-line phrase's scrim grows with its words.
+- **Clearing.** A phrase leaves by the lifecycle (tone, mirror or pass-through, words choreographed) and is gone on the
+  frame the next phrase's first word appears, so at most `max_on_screen` words are ever visible (checked every frame).
+  If the next phrase follows at once the exit is shortened, or cut.
+- **Reading rule.** A phrase is read as one unit (`readGroup`; the audit checks 1.0 s + 0.3 s a word from its first
+  word to its first exit, and every word at least 0.3 s after it arrives). Speech faster than that is reported (`kinetic.short_holds`, warnings, audit), not slowed:
+  lower `max_on_screen` or let the cut breathe.
+- **Emphasis.** Words (or word indices) in `emphasis` are 1.3x (`kit.kinetic.emphasis_scale`), in a heavier cut of the
+  display face (`kit.kinetic.emphasis_font`) and the subject colour (contrast-checked), with a small scale settle.
+- **Orientation.** Horizontal: 108 px, lines up to 60 % of the width, low (72 % height). Vertical: 132 px, lines up to
+  78 %, mid-frame (42 %), clear of platform UI. `position` upper, middle or lower overrides.
+Status **K**: `tests/test_footage_compositions.py` (onsets within one frame, max on screen, audit, transcript parsing,
+both orientations; rendered onset frame on macOS). No beat-timed words yet.
+
+## Subject-aware photographs (type_behind, cutout_depth)
+
+`scripts/subject_mask.py isolate IMAGE` (or `--video CLIP --at S`) makes the subject matte and a registered RGBA
+cut-out with Apple Vision (`scripts/subject_mask.swift`: foreground instance masks on macOS 14+, person segmentation
+as the fallback), cached by content hash under `FILM_EDITOR_HOME/cache/subject_mask/`; the original is only read. The
+report gives the mask source (`vision-instance`, `vision-person`, or `supplied` for a cut-out made elsewhere and
+measured with `subject_mask.py check`), coverage, box, faces and the edge ratio (soft matte pixels per subject pixel;
+above 0.20 it warns of a fine-edge risk: hair, fur). No subject, or coverage under 1 % or over 90 %, is refused (exit 2);
+a cut-out without real transparency is refused. A refusal that followed a Vision error is not cached; `--refresh` reruns.
+
+`type_behind` content: `{"text": "Summer road", "image": "photos/a.jpg"}` (Vision runs) or with `"subject":
+report.json` (refused if `image` is given and is not the report's source) or `"cutout": "a-cut.png"` (RGBA, same
+pixel size). Layers: photograph, title (the kit lifecycle: tone, exit,
+index), cut-out on top, which scales `depth` (0.025) more than the photograph's `push` (0.04) about the largest face,
+so the subject lifts without uncovering itself. Placement searches positions and alignments for a block that passes
+about 30 % behind the subject, never crosses a face region (`faces`, a `detections` JSONL from `vision_dense.swift`, the frame nearest `detections_t`, or
+the faces Vision found; without any, the top quarter of the subject box is assumed and the manifest says so) and keeps
+at least 35 % readable; below that, or a `text_y` over a face, the render is refused. The ink is chosen against the
+measured photograph. `cutout_depth` is the same move without text (`depth` 0.04). The manifest's `honesty.subject`
+records mask source, coverage, edge ratio, fine-edge risk, face region, readable and hidden text ratios and contrast.
+Status **K** (`tests/test_subject_mask.py`; real Vision only on a generated figure): no real photograph or production
+yet.
 
 ## Honesty rules
 

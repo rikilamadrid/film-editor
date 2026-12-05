@@ -1,0 +1,242 @@
+{
+ "id": "ascii-crt",
+ "name": "ASCII terminal on a CRT",
+ "category": "screen & digital",
+ "summary": "everything is a real character on a monospace grid, lit by one phosphor on curved dark glass",
+ "suits": {
+  "film_types": [
+   "reel",
+   "music",
+   "documentary",
+   "other"
+  ],
+  "tones": [
+   "calm",
+   "tense",
+   "neutral"
+  ],
+  "intents": [
+   "reveal",
+   "time-jump",
+   "introduce"
+  ]
+ },
+ "needs": [],
+ "avoid": "Warm family films where faces matter: a glyph grid hides them, and the cold machine register flattens tenderness. Never fake log output that implies records, dates or data the film does not have; typed text is still a claim.",
+ "visual": {
+  "principles": [
+   "one monochrome terminal screen: amber, green or white phosphor on warm near-black glass",
+   "images are made of real glyphs chosen by density; negative space makes them readable",
+   "the only camera is the grid scale: bigger characters push in, smaller pull out",
+   "one soft second colour at most, switched on once, for the emotional object"
+  ],
+  "composition": [
+   "an 80-column terminal for text, a coarse grid for titles, a dense grid for pictures",
+   "a reserved log strip at the bottom for subtitles and system state",
+   "photographs and footage appear in a window with a plain border, like a viewer opened from the prompt"
+  ],
+  "texture": [
+   "scanlines, slight barrel curvature and phosphor glow (not rendered yet)",
+   "fine grain and a strong vignette approximate the glass today"
+  ]
+ },
+ "typography": {
+  "rules": [
+   "monospace only, uppercase for system lines",
+   "titles are typed with key clicks, as a command or a header",
+   "subtitles are terminal output typed word by word with the voice"
+  ],
+  "roles": {
+   "display": "bold monospace",
+   "label": "monospace caps",
+   "mono": "monospace"
+  }
+ },
+ "palette": {
+  "logic": "one phosphor carries everything in its own brightness ramp; dim, normal, bold and inverse video are the only other tools",
+  "sets": [
+   {
+    "ground": "#140E06",
+    "ink": "#FFB547",
+    "subject": "#FFD27A",
+    "accent": "#FF9A1F",
+    "muted": "#C8924A",
+    "counter": "#BFE3FF"
+   },
+   {
+    "ground": "#06120A",
+    "ink": "#5CFF8A",
+    "subject": "#B6FFC9",
+    "accent": "#33E06A",
+    "muted": "#5DB878",
+    "counter": "#FF9EC2"
+   },
+   {
+    "ground": "#0C0D10",
+    "ink": "#E6EEF5",
+    "subject": "#FFFFFF",
+    "accent": "#F2D58A",
+    "muted": "#8A939C",
+    "counter": "#F2D58A"
+   }
+  ]
+ },
+ "motion": {
+  "grammar": [
+   "characters never move off-grid: typing, scrolling and counters jump cell to cell",
+   "machine output is fast and even; dramatic lines slow to the score; a blinking cursor is suspense",
+   "afterglow: text that disappears decays in about a tenth of a second"
+  ],
+  "tone": "calm",
+  "exits": "the line clears or the screen powers down to a dot"
+ },
+ "transitions": {
+  "prefer": [
+   "cut",
+   "jump",
+   "sound-led",
+   "zoom-through"
+  ],
+  "avoid": [
+   "dissolve",
+   "whip",
+   "photo-video",
+   "match-action"
+  ]
+ },
+ "maps": {
+  "treatment": null,
+  "rules": [
+   "kit maps are not glyph maps; borrow minimal-editorial on a dark ground, or show coordinates as typed text",
+   "never type coordinates the media does not support"
+  ]
+ },
+ "photos": {
+  "layouts": [
+   "grid",
+   "row"
+  ],
+  "rules": [
+   "photographs open in plain windows at their own colour; glyph conversion is for illustration only, never for family faces",
+   "a typed caption names the file or the place only when it is verified"
+  ]
+ },
+ "footage": {
+  "rules": [
+   "footage plays in a window on the terminal, or the film cuts out of the screen to footage and back",
+   "authentic sound continues; key clicks sit under it, never replacing dialogue"
+  ]
+ },
+ "sound": {
+  "palette": "digital-minimal",
+  "character": "key clicks, a faint tube hum and degauss thump, a cold original synth pulse or silence",
+  "events": [
+   "type as key clicks per character",
+   "power on as a thump and rising whine",
+   "cursor blink as a near-silent tick"
+  ]
+ },
+ "formats": {
+  "horizontal": "an 80-column terminal on a 4:3-feeling screen inside the frame",
+  "vertical": "a narrower 40-column grid, log strip at the bottom, titles in a coarse grid"
+ },
+ "backends": {
+  "kit": "title (type reveal), lower_third, location and photo_stack grid in monospace on a dark phosphor palette, with glow",
+  "web": "glyph-grid renderer with CRT post-processing: planned",
+  "adobe": "After Effects text animators on a monospace grid with a CRT effect: planned"
+ },
+ "params": {
+  "phosphor": {
+   "choices": [
+    "amber",
+    "green",
+    "white"
+   ],
+   "maps_to": "palette set"
+  },
+  "columns": {
+   "default": 80,
+   "range": [
+    20,
+    200
+   ]
+  },
+  "curvature": {
+   "default": 0.06,
+   "range": [
+    0,
+    0.15
+   ]
+  }
+ },
+ "art": {
+  "base_family": "night-atlas",
+  "type": {
+   "display": {
+    "font": "Menlo-Bold",
+    "case": "upper",
+    "tracking": 2
+   },
+   "label": {
+    "font": "Menlo-Regular",
+    "case": "upper",
+    "tracking": 3
+   },
+   "editorial": {
+    "font": "Menlo-Regular",
+    "tracking": 0
+   },
+   "mono": {
+    "font": "Menlo-Regular"
+   }
+  },
+  "motion": {
+   "enter": "linear",
+   "exit": "linear",
+   "settle": "outCubic",
+   "tempo": 0.9,
+   "step": 3,
+   "handheld": 0,
+   "push": 0.0
+  },
+  "texture": {
+   "paper": 0.0,
+   "grain": 0.2,
+   "vignette": 0.5
+  },
+  "photo": {
+   "frame": "none",
+   "border": 0,
+   "shadow": 0.0,
+   "tilt": 0
+  },
+  "kit": {
+   "title_align": "left",
+   "title_reveal": "type",
+   "title_ornament": "none",
+   "title_sub_case": "upper",
+   "lower_third": "rule",
+   "location_style": "inline-rule",
+   "photo_from": [
+    "fade-up"
+   ],
+   "stack_layout": "grid",
+   "marker": "crosshair",
+   "route_style": "dashed"
+  },
+  "sound": {
+   "palette": "digital-minimal"
+  }
+ },
+ "provenance": {
+  "kind": "adapted-mit",
+  "source": "https://github.com/lemomo-ai/lemo-opuscar/blob/8814b84/styles/ascii-crt/STYLE.md",
+  "commit": "8814b84",
+  "licence": "MIT",
+  "notice": "Adapted from Lemo-Opuscar by Lemomo (LemoLab), MIT (commit 8814b84, before v2.0.0); see LICENSES/THIRD-PARTY.md",
+  "changed": "condensed; photographs and faces never converted to glyphs; typed text bound to factual integrity; kit approximation without a glyph renderer or CRT shader"
+ },
+ "resources": "light (kit renderer); a glyph grid and CRT shader are planned for the optional web backend",
+ "validation": "compose and kit specs tested; style frames reviewed; glyph-density pictures, scanlines, curvature and afterglow are not rendered yet",
+ "status": "experimental"
+}

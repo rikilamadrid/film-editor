@@ -1,0 +1,232 @@
+{
+ "id": "newsreel",
+ "name": "Period newsreel",
+ "category": "documentary & archive",
+ "summary": "real archive in a projected gate, place-and-date cards, news objects that explain, a band that edits",
+ "suits": {
+  "film_types": [
+   "documentary",
+   "family",
+   "travel"
+  ],
+  "tones": [
+   "comedic",
+   "nostalgic",
+   "energetic"
+  ],
+  "intents": [
+   "time-jump",
+   "introduce",
+   "place-change"
+  ]
+ },
+ "needs": [
+  "archive"
+ ],
+ "avoid": "Contemporary footage dressed up as old: the style is for real archive or real old family film. No synthetic announcer voice; narration is a real person or on-screen cards. Never age modern footage to pass it off as period material, and never generate 'archive' pictures.",
+ "visual": {
+  "principles": [
+   "archive in a projected gate (about 1.37:1, rounded corners, black outside)",
+   "everything inside the gate shares one silver grade; type outside it stays sharp and steady",
+   "news objects explain: newspapers, letters, maps and records are filmed (spun, panned, underlined), never typeset as slides",
+   "place and date cards, one story per location"
+  ],
+  "composition": [
+   "picture layer (footage, prints) with the film look; type layer (place cards, labels) sharp",
+   "cards are cream type on near-black framed by a thin cream rule",
+   "grease-pencil marks belong to the picture and move with it"
+  ],
+  "texture": [
+   "heavy grain and vignette inside the gate",
+   "flicker, weave and scratches planned, not rendered yet"
+  ]
+ },
+ "typography": {
+  "rules": [
+   "a slab or period display face for place cards, capitals",
+   "a humanist sans for dates and labels",
+   "the card text comes from the record: place, date, never inferred"
+  ],
+  "roles": {
+   "display": "slab caps",
+   "label": "humanist sans caps"
+  }
+ },
+ "palette": {
+  "logic": "monochrome warm silver for the picture; cream type on near-black; no colour accents beyond a warm white grease pencil",
+  "sets": [
+   {
+    "ground": "#0E0D0B",
+    "ink": "#F3EEE4",
+    "subject": "#D6CFC0",
+    "accent": "#EAE3D2",
+    "muted": "#9C958A",
+    "counter": "#D6CFC0"
+   },
+   {
+    "ground": "#E9E2D2",
+    "ink": "#16130F",
+    "subject": "#3A342C",
+    "accent": "#3A342C",
+    "muted": "#6F685D",
+    "counter": "#16130F"
+   }
+  ]
+ },
+ "motion": {
+  "grammar": [
+   "brisk: one story per location, cards in and out on the band's beat",
+   "news objects spin into the lens and stop",
+   "the band can stop dead to let a line land"
+  ],
+  "tone": "comedic",
+  "exits": "wipes, flips and irises to the next item"
+ },
+ "transitions": {
+  "prefer": [
+   "directional-wipe",
+   "dip",
+   "sound-led",
+   "map",
+   "cut"
+  ],
+  "avoid": [
+   "dissolve",
+   "speed-ramp",
+   "whip"
+  ]
+ },
+ "maps": {
+  "treatment": "analogue-atlas",
+  "rules": [
+   "a printed atlas map filmed like a news object, one line drawn on",
+   "only verified places"
+  ]
+ },
+ "photos": {
+  "layouts": [
+   "stack",
+   "strip"
+  ],
+  "rules": [
+   "archive photographs at their scan resolution, cropped to the relevant part",
+   "faces and inscriptions whole; never colourise or retouch"
+  ]
+ },
+ "footage": {
+  "rules": [
+   "real archive in the gate with one grade per clip; at most about 2.5x its source pixels",
+   "keep the material's own sound when it has one; a period-style band cue is original or licensed, never copied"
+  ]
+ },
+ "sound": {
+  "palette": "paper",
+  "character": "a brisk original band cue (licensed or composed), projector rattle, optical-track hiss, a real narrator or none",
+  "events": [
+   "card in as a band stab",
+   "newspaper spin as a whoosh and slap",
+   "band stop as sudden silence"
+  ]
+ },
+ "formats": {
+  "horizontal": "a 1.37 gate centred in black",
+  "vertical": "the gate fills the width; cards above and below it"
+ },
+ "backends": {
+  "kit": "location stamp cards, title, lower_third plate and photo_stack stack in a dark gate-like ground with heavy grain",
+  "web": "projection-look page (gate, weave, flicker, scratches): planned",
+  "adobe": "Premiere crop to 1.37 and film-look adjustment layer: planned"
+ },
+ "params": {
+  "ground": {
+   "choices": [
+    0,
+    1
+   ],
+   "maps_to": "palette set"
+  },
+  "gate_ratio": {
+   "default": 1.37,
+   "range": [
+    1.33,
+    1.37
+   ]
+  },
+  "flicker": {
+   "default": 0.035,
+   "range": [
+    0,
+    0.06
+   ]
+  }
+ },
+ "art": {
+  "base_family": "archive-desk",
+  "type": {
+   "display": {
+    "font": "Rockwell-Bold",
+    "case": "upper",
+    "tracking": 3
+   },
+   "label": {
+    "font": "GillSans-SemiBold",
+    "case": "upper",
+    "tracking": 6
+   },
+   "editorial": {
+    "font": "GillSans",
+    "tracking": 0
+   },
+   "mono": {
+    "font": "AmericanTypewriter"
+   }
+  },
+  "motion": {
+   "enter": "bezier(0.2,0.8,0.2,1)",
+   "exit": "bezier(0.7,0,0.9,0.3)",
+   "settle": "outCubic",
+   "tempo": 0.85,
+   "step": 0,
+   "handheld": 0.6
+  },
+  "texture": {
+   "paper": 0.0,
+   "grain": 0.42,
+   "vignette": 0.75
+  },
+  "photo": {
+   "frame": "none",
+   "border": 0,
+   "shadow": 0.5,
+   "tilt": 0
+  },
+  "kit": {
+   "title_align": "center",
+   "title_reveal": "mask-up",
+   "title_ornament": "rule",
+   "title_sub_case": "upper",
+   "lower_third": "plate",
+   "location_style": "stamp",
+   "photo_from": [
+    "fade-up"
+   ],
+   "stack_layout": "stack",
+   "marker": "crosshair",
+   "route_style": "solid"
+  },
+  "sound": {
+   "palette": "paper"
+  }
+ },
+ "provenance": {
+  "kind": "adapted-mit",
+  "source": "https://github.com/lemomo-ai/lemo-opuscar/blob/8814b84/styles/newsreel/STYLE.md",
+  "commit": "8814b84",
+  "licence": "MIT",
+  "notice": "Adapted from Lemo-Opuscar by Lemomo (LemoLab), MIT (commit 8814b84, before v2.0.0); see LICENSES/THIRD-PARTY.md",
+  "changed": "condensed; no synthetic announcer, no generated archive, no reference newsreels named; kit approximation without the gate, weave, flicker or scratches"
+ },
+ "resources": "light (kit renderer); the projection look is planned for the optional web backend",
+ "validation": "compose and kit specs tested; style frames reviewed; the 1.37 gate, gate weave, flicker and scratches are not rendered yet",
+ "status": "experimental"
+}

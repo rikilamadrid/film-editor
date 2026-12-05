@@ -1,0 +1,242 @@
+{
+ "id": "vintage-collage",
+ "name": "Vintage editorial collage",
+ "category": "craft & handmade",
+ "summary": "a scrapbook page of the film's own photographs: torn prints, tape, tickets and a handwritten note, set like a magazine spread",
+ "suits": {
+  "film_types": [
+   "family",
+   "travel",
+   "reel"
+  ],
+  "tones": [
+   "nostalgic",
+   "comedic",
+   "calm"
+  ],
+  "intents": [
+   "memory",
+   "introduce",
+   "time-jump"
+  ]
+ },
+ "needs": [
+  "photos"
+ ],
+ "avoid": "Evidence-led documentary where a document must read untouched, and tense material. Never collage in stock images, cut-out celebrities or printed matter the family did not keep; every scrap is the film's own (photographs, tickets, notes) or plain paper.",
+ "visual": {
+  "principles": [
+   "a page of real keepsakes: the film's photographs as prints, torn edges, tape, a note",
+   "editorial order inside the mess: one hero print, two supporting, generous margins",
+   "layers you can believe: shadows small and consistent, one light direction",
+   "colour stays true to each photograph; the page carries the warmth"
+  ],
+  "composition": [
+   "a hero print large and slightly tilted, supports overlapping its corners",
+   "a typed or stamped label for place and date from the record",
+   "a handwritten note in the negative space"
+  ],
+  "texture": [
+   "warm paper with fibre, light grain, soft vignette",
+   "torn print edges and tape (kit frames and photo entrances)"
+  ]
+ },
+ "typography": {
+  "rules": [
+   "a high-contrast fashion serif for titles, mixed weights allowed",
+   "typewriter for labels, dates and places",
+   "one handwritten line per page at most"
+  ],
+  "roles": {
+   "display": "high-contrast serif",
+   "label": "typewriter",
+   "hand": "handwriting"
+  }
+ },
+ "palette": {
+  "logic": "aged paper ground, dark ink, a faded red and a faded blue as print accents; photographs keep their own colour",
+  "sets": [
+   {
+    "ground": "#EDE3D1",
+    "ink": "#2A211B",
+    "subject": "#B23A2E",
+    "accent": "#B23A2E",
+    "muted": "#857563",
+    "counter": "#2F5A86"
+   },
+   {
+    "ground": "#E6E1D6",
+    "ink": "#1E2228",
+    "subject": "#2F5A86",
+    "accent": "#2F5A86",
+    "muted": "#7B7C7E",
+    "counter": "#B23A2E"
+   },
+   {
+    "ground": "#F0DFC8",
+    "ink": "#33231A",
+    "subject": "#8A5A2B",
+    "accent": "#9C3B2C",
+    "muted": "#8E7860",
+    "counter": "#3A6B5A"
+   }
+  ]
+ },
+ "motion": {
+  "grammar": [
+   "pieces arrive one by one: dropped, taped, slid under",
+   "a slow push across the page, gentle handheld",
+   "the note writes itself last"
+  ],
+  "tone": "nostalgic",
+  "exits": "the page is lifted away or the camera slides to the next page"
+ },
+ "transitions": {
+  "prefer": [
+   "photo-video",
+   "dissolve",
+   "match-graphic",
+   "l-cut"
+  ],
+  "avoid": [
+   "whip",
+   "smash",
+   "speed-ramp"
+  ]
+ },
+ "maps": {
+  "treatment": "vintage-postcard",
+  "rules": [
+   "a map scrap is a real kept map or a postcard-treated map with a deckled edge",
+   "places from the record"
+  ]
+ },
+ "photos": {
+  "layouts": [
+   "pile",
+   "scrapbook",
+   "editorial"
+  ],
+  "rules": [
+   "every image is the film's own photograph or a scan of a kept object",
+   "never crop through faces or inscriptions; torn edges stay in the border, not the picture"
+  ]
+ },
+ "footage": {
+  "rules": [
+   "footage opens from a print on the page (photo-video), then takes the full frame",
+   "authentic sound of the footage leads the transition"
+  ]
+ },
+ "sound": {
+  "palette": "paper",
+  "character": "paper handled, tape torn, a pen on paper, a warm room, an original gentle cue (licensed or composed)",
+  "events": [
+   "print drop as a soft paper tap",
+   "tape as a short tear",
+   "note as a pen scratch"
+  ]
+ },
+ "formats": {
+  "horizontal": "a wide spread with hero print and supports",
+  "vertical": "a single page: hero print top, supports and note below"
+ },
+ "backends": {
+  "kit": "photo_stack pile/scrapbook/editorial with torn frames, tape and drop entrances, hand-written notes, paper texture",
+  "web": "scanned-paper compositing page: planned",
+  "adobe": "Photoshop collage layers animated in After Effects: planned"
+ },
+ "params": {
+  "palette": {
+   "choices": [
+    0,
+    1,
+    2
+   ],
+   "maps_to": "palette set"
+  },
+  "tilt_deg": {
+   "default": 5,
+   "range": [
+    0,
+    9
+   ]
+  },
+  "pieces": {
+   "default": 3,
+   "range": [
+    2,
+    5
+   ]
+  }
+ },
+ "art": {
+  "base_family": "archive-desk",
+  "type": {
+   "display": {
+    "font": "BodoniSvtyTwoITCTT-Bold",
+    "case": "none",
+    "tracking": 0
+   },
+   "label": {
+    "font": "AmericanTypewriter",
+    "case": "upper",
+    "tracking": 4
+   },
+   "editorial": {
+    "font": "BodoniSvtyTwoITCTT-BookIta",
+    "tracking": 0
+   },
+   "hand": {
+    "font": "Noteworthy-Bold"
+   }
+  },
+  "motion": {
+   "enter": "bezier(0.22,1,0.36,1)",
+   "exit": "bezier(0.64,0,0.78,0)",
+   "settle": "outBack",
+   "tempo": 1.1,
+   "step": 0,
+   "handheld": 0.8
+  },
+  "texture": {
+   "paper": 0.3,
+   "grain": 0.16,
+   "vignette": 0.28
+  },
+  "photo": {
+   "frame": "torn",
+   "border": 18,
+   "shadow": 0.4,
+   "tilt": 6
+  },
+  "kit": {
+   "title_align": "left",
+   "title_reveal": "mask-up",
+   "title_ornament": "scribble",
+   "title_sub_case": "upper",
+   "lower_third": "plate",
+   "location_style": "stamp",
+   "photo_from": [
+    "tape",
+    "drop"
+   ],
+   "stack_layout": "pile",
+   "marker": "pin",
+   "route_style": "dashed"
+  },
+  "sound": {
+   "palette": "paper"
+  }
+ },
+ "provenance": {
+  "kind": "original",
+  "source": "SPLICE 87",
+  "licence": "MIT",
+  "notice": "Written for SPLICE 87 from general craft knowledge of the genre; no upstream text, image or asset used",
+  "changed": "written originally for SPLICE 87 from general editorial and scrapbook craft (the upstream style of this kind exists only under CC BY-NC 4.0 and was not read); built on the kit's scrapbook, pile and editorial photo layouts"
+ },
+ "resources": "light (kit renderer)",
+ "validation": "compose and kit specs tested; style frames reviewed; torn frames, tape entrances and scrapbook layouts are rendered by the kit",
+ "status": "working"
+}

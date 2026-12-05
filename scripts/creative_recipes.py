@@ -119,6 +119,16 @@ def _known_ids():
     return ids
 
 
+def registry_status():
+    """Studio registry capability id -> its current status (the source of truth over any recipe prose)."""
+    out = {}
+    for p in REGISTRY.glob("*.json"):
+        e = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(e, dict) and e.get("id"):
+            out[e["id"]] = e.get("status", "?")
+    return out
+
+
 def _cards():
     return set(re.findall(r"^\| ([A-Z]{2}\d+) \|", TECH_INDEX.read_text(encoding="utf-8"), re.M))
 
@@ -205,9 +215,13 @@ def main(argv=None):
             r = next((r for r in recipes if r["id"] == ns.id), None)
             if r is None:
                 raise RecipeError(f"no recipe {ns.id!r} (creative_recipes.py list)")
+            live = registry_status()
+            r = dict(r, implements_status={ref: live[ref] for ref in r["implements"] if ref in live})
             if ns.json:
                 print(json.dumps(r, indent=2, ensure_ascii=False))
             else:
+                if r["implements_status"]:
+                    print("live status: " + ", ".join(f"{k} {v}" for k, v in r["implements_status"].items()))
                 for k in REQUIRED:
                     v = r[k]
                     print(f"{k}: {v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)}")

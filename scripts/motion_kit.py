@@ -4,6 +4,8 @@
   motion_kit.py families                              # the identity families
   motion_kit.py style --family NAME [--seed N] [--name FILM] [--allow-same] --out editing/art-direction.json
   motion_kit.py components                            # components and their content schemas
+  motion_kit.py treatments [--family F --tone T --film-type X --purpose P --index N] [--json]
+                                                      # map treatments; with inputs, the motivated default and why
   motion_kit.py render COMPONENT --style art-direction.json --content content.json --out graphics/<name>_v01
         [--size 1920x1080 | --vertical] [--fps 30] [--spec-only] [--sfx [--sfx-palette P]] [--seq-in SECONDS] [--no-preview]
   motion_kit.py preview DIR                           # labelled 6-frame contact sheet of a rendered component
@@ -36,6 +38,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import geodata  # noqa: E402
+import map_treatments as mt  # noqa: E402
 import motion_lifecycle as life  # noqa: E402
 import resource_ledger  # noqa: E402
 import storage  # noqa: E402
@@ -405,6 +408,7 @@ def load_style(path):
 
 # ====================================================================== builder
 MIN_TEXT = 30
+BADGE_D, BADGE_TEXT = 64, 40      # numbered map badge: disc diameter and digit size (1080-short-side px)
 SCRIM_OPACITY = 0.55          # a feathered rounded rectangle hugging the text block; raised only as far as the contrast test needs
 SCRIM_GROUND_OPACITY = 0.62   # scrim "ground": the style's ground colour, for light families over dark footage
 SCRIM_PAD = (64.0, 40.0)      # padding around the measured text bounds, in 1080-short-side px
@@ -520,6 +524,8 @@ class K:
         self.exit_pref = self.kit("exit")          # an exit name, a relation, or "fade" for the plain legacy fade
         self.index = 0                              # the graphic's place in the film, varies choices deterministically
         self._exits = []
+        self.photo_exit_pref = None                 # content "photo_exit": a photo exit name or a relation
+        self.flat_ground = False                    # an opaque ground without the family's paper texture
 
     def use_ground_scrim(self):
         """scrim: "ground": a light, ground-coloured block behind dark type, for light families over dark footage."""
@@ -699,7 +705,7 @@ class K:
         groups = {}
         for e in self._exits:
             groups.setdefault(round(e["exit_t"], 3), []).append(e)
-        self.meta["lifecycle"] = []
+        self.meta.setdefault("lifecycle", [])
         for gi, (et, es) in enumerate(sorted(groups.items())):
             texts = sorted([e for e in es if e["kind"] == "text"], key=lambda e: e["t"])
             lead = None
@@ -764,7 +770,7 @@ class K:
     def ground_under(self):
         tx = self.st.get("texture", {})
         lay = []
-        if self.opaque and tx.get("paper", 0) > 0 and not getattr(self, "paper_over", False):
+        if self.opaque and tx.get("paper", 0) > 0 and not getattr(self, "paper_over", False) and not self.flat_ground:
             lay.append({"id": "paper", "type": "texture", "kind": "paper", "color": self.pal["ground"], "amount": tx["paper"],
                         "seed": int(self.st.get("seed", 0)) + 3})
         return lay
@@ -775,9 +781,14 @@ class K:
         if getattr(self, "paper_over", False):
             lay.append({"id": "paper", "type": "texture", "kind": "paper", "color": mix(self.pal["ground"], "#ffffff", 0.55), "amount": tx["paper"] * 0.7,
                         "seed": int(self.st.get("seed", 0)) + 3, "blend": "multiply"})
+        deckle = (self.st.get("map") or {}).get("deckle") and getattr(self, "out", None) is not None and getattr(self, "treatment", None)
         if tx.get("vignette", 0) > 0:
             vc = "#000000" if not self.light_ground else mix(self.pal["ink"], self.pal["ground"], 0.35)
             lay.append({"id": "vignette", "type": "texture", "kind": "vignette", "amount": tx["vignette"], "softness": 0.75, "color": vc})
+        if deckle:                                       # a deckled postcard border, in a lighter paper colour, over the map
+            name = mt.deckle_frame(self.out / "assets", self.W, self.H, mix(self.pal["ground"], "#ffffff", 0.45), int(self.st["map"].get("deckle_seed", 1)))
+            self.meta.setdefault("assets", []).append({"role": "deckle", "source": "generated", "copy": f"assets/{name}"})
+            lay.append({"id": "deckle", "type": "texture", "kind": "image", "image": f"assets/{name}", "mode": "stretch"})
         if tx.get("grain", 0) > 0:
             lay.append({"id": "grain", "type": "texture", "kind": "grain", "amount": tx["grain"], "size": 1.4,
                         "blend": "overlay" if not self.light_ground else "softLight"})
@@ -827,6 +838,9 @@ class K:
                 keys += [{"f": self.f(g["exit"]) - self.f(0.55), "v": op}, {"f": self.f(g["exit"]), "v": 0}]
             pool = {"id": f"pool-{gname}", "type": "rect", "rect": R, "color": col, "radius": 30,
                     "effects": {"blur": SCRIM_BLUR}, "z": g["first"].get("z", 1), "sfx": {"cue": "none"}, "animate": {"opacity": keys}}
+            grow = getattr(self, "pool_reveal", {}).get(gname)   # kinetic words: the scrim widens word by word
+            if grow:
+                pool["revealFrom"], pool["animate"]["reveal"] = "left", grow
             self.layers.insert(self.layers.index(g["first"]), pool)
         self.meta["scrim"] = {"opacity": op, "groups": len(groups), "mode": self.scrim_mode, "shape": "rounded-rect"}
 
@@ -1550,6 +1564,147 @@ def asset_image(k, src, max_edge=2560, tag="img"):
     return f"assets/{dest.name}", w, hh
 
 
+# ---- moving footage in a photo slot: {"video": clip, "in": s, "focus": [...], "audio": bool}
+FOOTAGE_MAX_EDGE = 1600      # decoded frames are capped here: a slot is never wider than the frame's short side at 1080
+
+
+def is_video(item):
+    return isinstance(item, dict) and isinstance(item.get("video"), str)
+
+
+def probe_clip(src):
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,avg_frame_rate,r_frame_rate:format=duration",
+                        "-of", "json", str(src)], capture_output=True, text=True)
+    try:
+        info = json.loads(r.stdout)
+        dur = float(info["format"]["duration"])
+    except (ValueError, KeyError, TypeError):
+        raise KitError(f"cannot read video {src}")
+    vids = [s_ for s_ in info.get("streams", []) if s_.get("codec_type") == "video"]
+    if not vids:
+        raise KitError(f"no video stream in {src}")
+    num, _, den = (vids[0].get("avg_frame_rate") or vids[0].get("r_frame_rate") or "0/1").partition("/")
+    fps = float(num) / float(den or 1) if float(den or 1) else 0.0
+    return {"duration": dur, "fps": round(fps, 3), "audio": any(s_.get("codec_type") == "audio" for s_ in info.get("streams", []))}
+
+
+def footage_asset(k, item, tag="clip"):
+    """A video slot: its poster (the frame at `in`) as the layer image now, the frame sequence once the slot's timing is
+    known (attach_footage). The clip itself is only read; its frames are decoded into OUT/assets."""
+    src = Path(item["video"]).expanduser()
+    if not src.is_file():
+        raise KitError(f"video not found: {src}")
+    info = probe_clip(src)
+    t_in = float(item.get("in", 0) or 0)
+    if not 0 <= t_in < info["duration"] - 1.0 / max(info["fps"], 1):
+        raise KitError(f"in {t_in} is outside {src.name} (duration {info['duration']:.2f} s)")
+    with open(src, "rb") as fh:
+        head = fh.read(1 << 20)
+    h = hashlib.sha1(head + f"|{src.stat().st_size}|{t_in:.4f}".encode()).hexdigest()[:10]
+    k.footage = getattr(k, "footage", {})
+    slot = len(k.footage)                                # one record per slot: the same clip and in-point twice still plays twice
+    rel = f"assets/{tag}-{src.stem[:24]}-{h}-s{slot}"
+    d = k.out / rel
+    d.mkdir(parents=True, exist_ok=True)
+    poster = d / "poster.jpg"
+    edge = FOOTAGE_MAX_EDGE
+    scale = f"scale='min({edge},iw)':'min({edge},ih)':force_original_aspect_ratio=decrease"
+    ff("-ss", f"{t_in:.4f}", "-i", src, "-an", "-vf", scale, "-frames:v", "1", "-q:v", "2", poster)
+    w, hh = image_size(poster)
+    rec = {"source": str(src.resolve()), "in": round(t_in, 4), "dir": rel, "poster": f"{rel}/poster.jpg", "size": [w, hh],
+           "src_fps": info["fps"], "src_duration": round(info["duration"], 3), "has_audio": info["audio"],
+           "audio": bool(item.get("audio", False)), "scale": scale}
+    if rec["audio"] and not info["audio"]:
+        k.warnings.append(f"{src.name}: audio asked but the clip has no audio stream")
+        rec["audio"] = False
+    rec["slot"] = slot
+    k.footage[rec["poster"]] = rec
+    k.meta.setdefault("assets", []).append({"role": tag, "source": rec["source"], "copy": rel, "size": [w, hh], "kind": "video frames"})
+    return rec["poster"], w, hh
+
+
+def slot_asset(k, item, max_edge, tag):
+    """A photo slot's picture: a still copied into assets, or a video clip (its poster now, its frames later)."""
+    if is_video(item):
+        return footage_asset(k, item)
+    return asset_image(k, item["image"], max_edge, tag)
+
+
+def attach_footage(k, cards, end):
+    """Every card showing a clip plays it from its own entrance: decode exactly the frames the slot is on screen (the
+    graphic's fps, frame 1 at the card's first frame), cover-fitted by the renderer like a still. A clip shorter than
+    its slot holds its last frame (warned). A lifted duplicate of a card shares the original's timing."""
+    recs = getattr(k, "footage", {})
+    for c in cards:
+        L = c["layer"]
+        rec = recs.get(L.get("image"))
+        if not rec:
+            continue
+        if "start_f" not in rec:                         # planned now; decoded by decode_footage (after the storage claim)
+            start = max(0, k.f(c["t"]))
+            want = max(1, k.f(end) - start + 1)
+            avail = int((rec["src_duration"] - rec["in"]) * k.fps + 1e-6)
+            n = max(1, min(want, avail))
+            rec.update(start_f=start, want=want, frames=n, out=round(rec["in"] + n / k.fps, 4), held=n < want)
+        L["frames"] = f"{rec['dir']}/%05d.jpg"
+        L["frameStart"] = rec["start_f"]
+        L["frameCount"] = rec["frames"]
+        rec.setdefault("layers", []).append(L["id"])
+        rec.setdefault("refs", []).append(L)
+
+
+def footage_estimate(k):
+    """Bytes the planned frame sequences will take (the poster's size per frame, plus a margin)."""
+    tot = 0
+    for rec in getattr(k, "footage", {}).values():
+        if "start_f" in rec and not rec.get("decoded"):
+            tot += int((k.out / rec["poster"]).stat().st_size * 1.1 + 4096) * rec["frames"]
+    return tot
+
+
+def decode_footage(k):
+    """Decode every planned slot's frames into the render's assets; the layers follow what was really decoded."""
+    for rec in getattr(k, "footage", {}).values():
+        if "start_f" not in rec or rec.get("decoded"):
+            continue
+        d = k.out / rec["dir"]
+        ff("-ss", f"{rec['in']:.4f}", "-i", rec["source"], "-an", "-vf", f"fps={k.fps},{rec['scale']}", "-frames:v", rec["frames"],
+           "-q:v", "3", "-start_number", 1, d / "%05d.jpg")
+        got = len(list(d.glob("[0-9]" * 5 + ".jpg")))
+        if got < 1:
+            raise KitError(f"no frames decoded from {rec['source']} at {rec['in']} s")
+        want = rec["want"]
+        if got < want:
+            k.warnings.append(f"{Path(rec['source']).name}: {got / k.fps:.2f} s of footage for a {want / k.fps:.2f} s slot; "
+                              f"its last frame holds from {(rec['start_f'] + got) / k.fps:.2f} s")
+        rec.update(frames=got, out=round(rec["in"] + got / k.fps, 4), held=got < want, decoded=True,
+                   bytes=sum(f.stat().st_size for f in d.iterdir() if f.is_file()))
+        for L in rec["refs"]:
+            L["frameCount"] = got
+
+
+def footage_manifest(k, seq_in=0.0):
+    """Per-slot provenance (source, in/out, where it plays in the graphic) and the location-audio items."""
+    rows, audio = [], []
+    for i, rec in enumerate(getattr(k, "footage", {}).values()):
+        if "start_f" not in rec:
+            continue
+        t0 = rec["start_f"] / k.fps
+        row = {"slot": i, "layers": rec["layers"], "source": rec["source"], "in": rec["in"], "out": rec["out"], "frames": rec["frames"],
+               "graphic_t0": round(t0, 4), "graphic_t1": round(t0 + rec["frames"] / k.fps, 4), "fps": k.fps, "src_fps": rec["src_fps"],
+               "frames_dir": rec["dir"], "frames_bytes": rec.get("bytes"), "held_last_frame": rec["held"], "audio": "location item" if rec["audio"] else
+               ("muted (clip has audio: set \"audio\": true on the slot for a location item)" if rec["has_audio"] else "none")}
+        if rec["src_fps"] and abs(rec["src_fps"] - k.fps) > 0.01:
+            row["note"] = f"resampled from {rec['src_fps']} to {k.fps} fps (frames dropped or repeated)"
+        rows.append(row)
+        if rec["audio"]:
+            audio.append({"id": f"location:{Path(rec['source']).stem}@{rec['in']}", "src": rec["source"], "role": "location",
+                          "t0": round(seq_in + t0, 4), "t1": round(seq_in + t0 + rec["frames"] / k.fps, 4),
+                          "sourceIn": rec["in"], "sourceOut": rec["out"], "gain": 0.0, "fin": 0.25, "fout": 0.5,
+                          "note": "the clip's own sound, authentic, muted in the graphic; level it under dialogue"})
+    return rows, audio
+
+
 def card_geometry(k, aspect, box_w, box_h, border, border_bottom):
     """Largest card (image + print border) that fits a box (units); returns outer w, h."""
     inner_w = box_w - 2 * border
@@ -1602,10 +1757,10 @@ def tape(k, cx, cy, rot, t, end=None, w=150, h=46):
     op = [{"f": 0, "v": 0}, {"f": k.f(t), "v": 0}, {"f": k.f(t) + k.f(0.25), "v": 1, "ease": "outCubic"}]
     if end is not None:
         op += [{"f": k.f(end) - k.f(0.5), "v": 1}, {"f": k.f(end), "v": 0}]
-    k.add({"type": "rect", "rect": [round(k.fx(cx - w / 2), 5), round(k.fy(cy - h / 2), 5), round(k.fx(w), 5), round(k.fy(h), 5)], "color": c,
-           "rotation": rot, "blend": "multiply", "z": 1, "radius": 2,
-           "animate": {"opacity": op, "scale": [{"f": k.f(t), "v": 1.6}, {"f": k.f(t) + k.f(0.25), "v": 1.0, "ease": "outBack"}],
-                       "y": [{"f": k.f(t), "v": -36}, {"f": k.f(t) + k.f(0.25), "v": 0, "ease": "outCubic"}]}}, "tape")
+    return k.add({"type": "rect", "rect": [round(k.fx(cx - w / 2), 5), round(k.fy(cy - h / 2), 5), round(k.fx(w), 5), round(k.fy(h), 5)], "color": c,
+                  "rotation": rot, "blend": "multiply", "z": 1, "radius": 2,
+                  "animate": {"opacity": op, "scale": [{"f": k.f(t), "v": 1.6}, {"f": k.f(t) + k.f(0.25), "v": 1.0, "ease": "outBack"}],
+                              "y": [{"f": k.f(t), "v": -36}, {"f": k.f(t) + k.f(0.25), "v": 0, "ease": "outCubic"}]}}, "tape")
 
 
 ENTRANCES = ("drop", "slide", "fade-up", "tape", "develop", "none")
@@ -1652,9 +1807,11 @@ def entrance_anim(k, mode, t0, land, cx, cy, w, h, tilt, e):
 
 
 def entrance_extras(k, mode, t0, land, cx, cy, w, h, tilt, fr, end=None):
+    """The tape strip or the developing wash of an entrance. Returns the layers that must leave with the card (tape);
+    the wash is gone by itself once the picture has come up."""
     if mode == "tape":
-        tape(k, cx, cy - h / 2 + 6, tilt * 0.6 - 3 + (6 if (int(cx) % 2) else 0), t0 + land + 0.15 * k.tempo, end)
-    elif mode == "develop":
+        return [tape(k, cx, cy - h / 2 + 6, tilt * 0.6 - 3 + (6 if (int(cx) % 2) else 0), t0 + land + 0.15 * k.tempo, end)]
+    if mode == "develop":
         wash = alpha(mix("#f3dfb4", k.pal["ground"], 0.15), 1.0)
         f0 = k.f(t0)
         d = 1.9 * k.tempo
@@ -1662,12 +1819,143 @@ def entrance_extras(k, mode, t0, land, cx, cy, w, h, tilt, fr, end=None):
                "rotation": tilt, "z": 1, "sfx": {"cue": "none"},
                "animate": {"opacity": [{"f": 0, "v": 0}, {"f": f0, "v": 0}, {"f": f0 + 3, "v": 0.92}, {"f": f0 + k.f(0.4), "v": 0.92},
                                        {"f": f0 + k.f(0.4 + d), "v": 0, "ease": "inOutCubic"}]}}, "wash")
+    return []
+
+
+# ---- photo lifecycle: every card leaves by its own entrance (motion_lifecycle.choose_photo), in choreographed order
+def _photo_pref(k):
+    if k.photo_exit_pref:
+        return k.photo_exit_pref
+    return k.exit_pref if k.exit_pref in ("mirror", "pass-through", "soft", "hard") else None
+
+
+def _photo_legacy(k):
+    return k.exit_pref == "legacy" and not k.photo_exit_pref
+
+
+def photo_room(k, enter, n):
+    """Seconds a graphic needs after its hold for n cards to leave."""
+    if _photo_legacy(k):
+        return 0.6
+    try:
+        lead = life.choose_photo(enter, k.tone, k.index, _photo_pref(k))
+    except life.LifecycleError as e:
+        raise KitError(str(e)) from None
+    return lead["exit_s"] + life.photo_spread_s(lead, n) + 2.0 / k.fps
+
+
+def card_geom(k, cx, cy, w, h, rot=0.0, side=-1, **kw):
+    return dict(cx=cx, cy=cy, w=w, h=h, wu=k.wu, hu=k.hu, rot=rot, side=side, **kw)
+
+
+def photo_exits(k, cards, end, exit_map=None):
+    """cards: [{layer, enter, t, land, geom, last?, extras?}] of one graphic. Writes every card's exit so the last one is
+    gone on the graphic's final frame, tape coming off first and a fade-to-paper wash rising over the picture; records
+    the choice in meta lifecycle. Returns the lead lifecycle (None for the legacy fade)."""
+    f_gone = k.f(end) - 1                                # gone on the last rendered frame, not one after it
+    attach_footage(k, cards, end)
+    if _photo_legacy(k):
+        for c in cards:
+            for L in [c["layer"]] + c.get("extras", []):
+                life._append(L.setdefault("animate", {}), "opacity",
+                             [{"f": f_gone - k.f(0.5), "v": 1}, {"f": f_gone, "v": 0, "ease": k.ez("exit")}])
+        k.meta["photo_exit"] = ["fade"]
+        return None
+    pref = _photo_pref(k)
+    try:
+        lead = life.choose_photo(cards[0]["enter"], k.tone, k.index, pref)
+        for c in cards:
+            ex = pref if pref in life.PHOTO_EXITS else life.photo_exit_for(c["enter"], lead["relation"])
+            ex = (exit_map or {}).get(ex, ex)
+            if ex.startswith("swing-") and not c["geom"].get("pivot"):    # a swing needs the fan's pivot
+                alt = life.photo_exit_for(c["enter"], life.PHOTO_EXITS[ex][1])
+                c["fallback"] = f"{ex} needs a fan pivot: {c['enter']} card leaves by {alt}"
+                ex = alt
+            c["life"] = dict(lead, enter=c["enter"], exit=ex)
+            c["arrived_f"] = k.f(c["t"] + c["land"])
+        done = life.choreograph_photos(cards, f_gone, k.fps)
+    except life.LifecycleError as e:
+        raise KitError(str(e)) from None
+    rec = []
+    fallbacks = sorted({c["fallback"] for c in cards if c.get("fallback")})
+    for rank, (c, f0, f1) in enumerate(done):
+        ex = c["life"]["exit"]
+        for x in c.get("extras", []):
+            a = x.setdefault("animate", {})
+            if ex == "cut":
+                life._append(a, "opacity", [{"f": f1 - 1, "v": 1}, {"f": f1, "v": 0}])
+            else:
+                off = f0 + max(2, (f1 - f0) // 3)          # the tape comes off before the card moves much
+                life._append(a, "opacity", [{"f": f0, "v": 1}, {"f": off, "v": 0, "ease": "inCubic"}])
+                life._append(a, "y", [{"f": f0, "v": 0}, {"f": off, "v": -24, "ease": "inCubic"}])
+        if ex == "fade-to-paper":
+            g, L = c["geom"], c["layer"]
+            top = f0 + int((f1 - f0) * 0.55)
+            wash = {"id": k.lid("wash"), "type": "rect", "rect": list(L["rect"]), "rotation": g["rot"], "z": 1, "sfx": {"cue": "none"},
+                    "color": alpha(mix("#f6ead0", k.pal["ground"], 0.25), 1.0),
+                    "animate": {"opacity": [{"f": 0, "v": 0}, {"f": f0, "v": 0}, {"f": top, "v": 0.92, "ease": "outCubic"},
+                                            {"f": f1, "v": 0, "ease": "inCubic"}]}}
+            k.layers.insert(k.layers.index(L) + 1, wash)
+        rec.append({"id": c["layer"]["id"], "enter": c["enter"], "hold": "still", "exit": ex, "order": rank,
+                    "last": bool(c.get("last"))})
+    k.meta.setdefault("lifecycle", []).append({"kind": "photo", "exit_t": round(f_gone / k.fps, 3), "tone": k.tone,
+                                               "relation": lead["relation"], "layers": rec, **({"fallbacks": fallbacks} if fallbacks else {})})
+    k.warnings += [f"photo exit: {x}" for x in fallbacks]
+    k.meta["photo_exit"] = sorted({r["exit"] for r in rec})
+    return lead
+
+
+def record_treatment(k, component, layout, entrances, border):
+    """What a viewer sees of this photo graphic, for motion_lifecycle.py variety --photos (also in the manifest)."""
+    paper = k.st.get("texture", {}).get("paper", 0) > 0
+    bg = "transparent" if not k.opaque else ("flat" if k.flat_ground or not paper else "paper")
+    k.meta["treatment"] = {"component": component, "layout": layout, "entrance": "+".join(sorted(set(entrances))),
+                           "exit": "+".join(k.meta.get("photo_exit") or ["fade"]), "border": border, "background": bg}
+
+
+def fit_focus(aspect, w, h, focus, push=0.0):
+    """A cover crop that keeps the subject: returns (w, h, renderer focus point, push) for an image of this aspect in a
+    w x h window. focus [fx, fy] is a point (as photo_card); [x, y, w, h] a box (fractions of the image), which is kept
+    whole: a window that would cut it is narrowed or shortened, and the push is capped so it never crops it later."""
+    if not focus:
+        return w, h, None, push
+    f = [float(v) for v in focus]
+    if len(f) == 2:
+        return w, h, [clamp(f[0], 0, 1), clamp(f[1], 0, 1)], push
+    if len(f) != 4:
+        raise KitError("focus must be [fx, fy] or [x, y, w, h] fractions of the image")
+    bx, by = clamp(f[0], 0, 0.99), clamp(f[1], 0, 0.99)
+    bw, bh = clamp(f[2], 0.01, 1 - bx), clamp(f[3], 0.01, 1 - by)
+    big = max(bw, bh)
+    s = max(1.0, min(1.0 + max(0.0, push), 1.0 / (big * 1.005)))
+    m = max(s, min(s * 1.005, 1.0 / big))               # a hair of slack so rounding never shaves the box's edge
+    lo, hi = aspect * bw * m, aspect / (bh * m)          # window aspects whose crop still holds the box at full push
+    if w / h > hi:
+        w = h * hi
+    elif w / h < lo:
+        h = w / lo
+    cell = w / h
+    vw, vh = min(1.0, cell / aspect) / m, min(1.0, aspect / cell) / m
+
+    def anchor(c, v):
+        return 0.5 if v >= 1 else clamp((c - v / 2) / (1 - v), 0, 1)
+    return w, h, [round(anchor(bx + bw / 2, vw), 4), round(anchor(by + bh / 2, vh), 4)], round(s - 1, 4)
+
+
+def card_focus(aspect, w, h, fr, focus, push=0.0):
+    """The renderer focus point (and the push it allows) for a whole-image card of outer size w x h: a focus box is
+    converted, never passed raw (the renderer reads two values as an anchor)."""
+    _, _, pt, push = fit_focus(aspect, w - 2 * fr["border"], h - fr["border"] - fr["bottom"], focus, push)
+    return pt, push
 
 
 def c_photo_card(k, ct):
-    asset, iw, ih = asset_image(k, need(ct, "image", str), tag="photo")
+    if is_video(ct):
+        asset, iw, ih = footage_asset(k, ct)
+    else:
+        asset, iw, ih = asset_image(k, need(ct, "image", str), tag="photo")
     cap = ct.get("caption")
-    frm = pick_entrance(k, ct, str(ct["image"]))
+    frm = pick_entrance(k, ct, str(ct.get("video") or ct["image"]))
     hold = k.hold_s(ct, 5.5)
     fr = frame_spec(k, cap)
     ph = k.st["photo"]
@@ -1679,19 +1967,25 @@ def c_photo_card(k, ct):
     w, h = card_geometry(k, iw / ih, box_w, box_h, fr["border"], fr["bottom"])
     cx, cy = k.wu / 2, k.hu * (0.47 if k.vertical else 0.5)
     t0, land = 0.0, 0.75 * k.tempo                     # already arriving on frame 0
-    end = t0 + land + hold + 0.6
-    L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, cap, tilt, ct.get("focus"))
+    room = photo_room(k, frm, 1)
+    end = t0 + land + hold + room
+    if cap and not fr["caption_in"]:                   # a caption under the card needs time to arrive and leave first
+        end = max(end, t0 + land + 0.5 + 0.9 + 1.2 + 0.6 * room)
+    push = clamp(float(ct.get("push", max(k.mo.get("push", 0.06), 0.06))), 0.05, 0.10)
+    fpt, push = card_focus(iw / ih, w, h, fr, ct.get("focus"), push)    # a large focus box caps the push
+    L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, cap, tilt, fpt)
     e = k.ez("settle")
     a = entrance_anim(k, frm, t0, land, cx, cy, w, h, tilt, e)
-    push = clamp(float(ct.get("push", max(k.mo.get("push", 0.06), 0.06))), 0.05, 0.10)
     a["scale"] = [{"f": k.f(t0 + land), "v": 1.0}, {"f": k.f(end), "v": round(1 + push, 3), "ease": "inOutCubic"}]
-    a["opacity"] = a["opacity"] + [{"f": k.f(end) - k.f(0.5), "v": 1}, {"f": k.f(end), "v": 0, "ease": k.ez("exit")}]
     L["animate"] = a
-    k.add(L, "photo")
-    entrance_extras(k, frm, t0, land, cx, cy, w, h, tilt, fr, end)
+    L = k.add(L, "photo")
+    extras = entrance_extras(k, frm, t0, land, cx, cy, w, h, tilt, fr)
+    photo_exits(k, [{"layer": L, "enter": frm, "t": t0, "land": land, "geom": card_geom(k, cx, cy, w, h, tilt, -1), "extras": extras}], end)
     if cap and not fr["caption_in"]:
-        k.text("label", cap, cy + h / 2 + 50, size=34, color=k.sub_ink, t=t0 + land + 0.5, reveal="fade", dur=0.9, exit_t=end, maxw=0.8, base="caption", case="upper")
+        k.text("label", cap, cy + h / 2 + 50, size=34, color=k.sub_ink, t=t0 + land + 0.5, reveal="fade", dur=0.9,
+               exit_t=min(end, max(t0 + land + 3.0, end - 0.6 * room)), maxw=0.8, base="caption", case="upper")
     k.meta["entrance"] = frm
+    record_treatment(k, "photo_card", "single", [frm], fr["kind"])
     return end
 
 
@@ -1760,15 +2054,36 @@ def layout_cards(k, n, layout, aspects, fr, seed):
     return out
 
 
+def stack_items(ct):
+    """images: paths, or {image, focus?: [fx, fy] | [x, y, w, h], caption?} records, or {video, in?, focus?, caption?, audio?}."""
+    items = []
+    for it in need(ct, "images", list):
+        if isinstance(it, str):
+            items.append({"image": it})
+        elif isinstance(it, dict) and (isinstance(it.get("image"), str) or is_video(it)):
+            items.append(it)
+        else:
+            raise KitError("images entries must be paths, {image, focus?, caption?} or {video, in?, focus?, caption?, audio?}")
+    return items
+
+
+COMPOSITIONS = {"editorial": (2, 3), "scrapbook": (2, 5), "split": (2, 2), "polaroid-row": (2, 5)}
+
+
 def c_photo_stack(k, ct):
-    imgs = need(ct, "images", list)
-    if len(imgs) > 12:
+    items = stack_items(ct)
+    if len(items) > 12:
         raise KitError("photo_stack takes at most 12 images")
     layout = ct.get("layout") or k.kit("stack_layout", "stack")
-    order = ct.get("order") or list(range(len(imgs)))
-    if sorted(order) != list(range(len(imgs))):
+    order = ct.get("order") or list(range(len(items)))
+    if sorted(order) != list(range(len(items))):
         raise KitError("order must be a permutation of the image indices")
-    assets = [asset_image(k, imgs[i], 1800, "stack") for i in order]
+    if layout in COMPOSITIONS:
+        lo, hi = COMPOSITIONS[layout]
+        if not lo <= len(items) <= hi:
+            raise KitError(f"layout {layout} takes {lo}-{hi} images" if lo != hi else f"layout {layout} takes {lo} images")
+        return compose(k, ct, layout, [items[i] for i in order])
+    assets = [slot_asset(k, items[i], 1800, "stack") for i in order]
     fr = frame_spec(k)
     n = len(assets)
     geo = layout_cards(k, n, layout, [a[1] / a[2] for a in assets], fr, int(k.st.get("seed", 0)) + n)
@@ -1778,30 +2093,37 @@ def c_photo_stack(k, ct):
     land = 0.75 * k.tempo
     t_last = t_first + gap * (n - 1)
     focus = ct.get("focus")
-    end = t_last + land + (3.6 if focus is None else 1.2 + 1.0 + 3.4) * k.hold_mult + 0.6
+    first_enter = {"grid": "scale", "row": "scale", "strip": "slide", "fan": "swing"}.get(layout)
+    if first_enter is None:
+        first_enter = pick_entrance(k, ct, "", 0) if ct.get("from") in (None, "auto") else pick_entrance(k, ct, "")
+    end = t_last + land + (3.6 if focus is None else 1.2 + 1.0 + 3.4) * k.hold_mult + photo_room(k, first_enter, n + (focus is not None))
     e = k.ez("settle")
     if layout == "strip":                                # the film strip the frames sit on
         x0, x1 = min(g[0] - g[2] / 2 for g in geo), max(g[0] + g[2] / 2 for g in geo)
         y0, y1 = min(g[1] - g[3] / 2 for g in geo), max(g[1] + g[3] / 2 for g in geo)
         pad = 34
-        k.add({"type": "rect", "rect": [round(k.fx(x0 - pad), 5), round(k.fy(y0 - pad), 5), round(k.fx(x1 - x0 + 2 * pad), 5), round(k.fy(y1 - y0 + 2 * pad), 5)],
-               "color": mix(k.pal["ground"], "#000000", 0.55 if not k.light_ground else 0.82), "radius": 6, "z": 1, "sfx": {"cue": "none"},
-               "animate": {"reveal": [{"f": 0, "v": 0}, {"f": k.f(0.7), "v": 1, "ease": k.ez("enter")}]}}, "strip")
-    drops = []
+        strip = k.add({"type": "rect", "rect": [round(k.fx(x0 - pad), 5), round(k.fy(y0 - pad), 5), round(k.fx(x1 - x0 + 2 * pad), 5), round(k.fy(y1 - y0 + 2 * pad), 5)],
+                       "color": mix(k.pal["ground"], "#000000", 0.55 if not k.light_ground else 0.82), "radius": 6, "z": 1, "sfx": {"cue": "none"},
+                       "animate": {"reveal": [{"f": 0, "v": 0}, {"f": k.f(0.7), "v": 1, "ease": k.ez("enter")}]}}, "strip")
+    cards, entrances = [], []
     pivot = k.meta.get("fan", {}).get("pivot")
     for i, (asset, aw, ah) in enumerate(assets):
         cx, cy, w, h, rot = geo[i]
         t = t_first + gap * i
         f0, f1 = k.f(t), k.f(t + land)
-        mode = "none"
+        mode, side, extra_geo = "none", -1, {}
         if layout in ("grid", "row"):
+            mode = "scale"
             a = {"cardScale": [{"f": f0, "v": 0.9}, {"f": f1, "v": 1, "ease": k.ez("enter")}],
                  "opacity": [{"f": 0, "v": 0}, {"f": f0, "v": 0}, {"f": k.f(t + land * 0.6), "v": 1, "ease": "outCubic"}]}
         elif layout == "strip":
+            mode, side = "slide", 1
             a = {"cardX": [{"f": f0, "v": round(k.wu * 0.5 + w, 1)}, {"f": f1, "v": 0, "ease": k.ez("enter")}],
                  "opacity": [{"f": 0, "v": 0}, {"f": f0, "v": 0}, {"f": f0 + 2, "v": 1}]}
         elif layout == "fan":
+            mode = "swing"
             R = k.meta["fan"]["radius"]
+            extra_geo = {"pivot": pivot, "radius": R}
             th0 = -42.0                                  # every card swings in from the left on the shared pivot
             x0_, y0_ = pivot[0] + R * math.sin(math.radians(th0)), pivot[1] - R * math.cos(math.radians(th0))
             a = {"cardX": [{"f": f0, "v": round(x0_ - cx, 1)}, {"f": f1, "v": 0, "ease": e}],
@@ -1814,32 +2136,267 @@ def c_photo_stack(k, ct):
             if mode in ("drop", "slide"):
                 a["rot"] = [{"f": f0, "v": round(rot - (9 if mode == "drop" else 5), 2)}, {"f": f1, "v": round(rot, 2), "ease": e}]
             if mode == "slide" and i % 2:
+                side = 1
                 a["cardX"] = [{"f": f0, "v": round(k.wu * 0.5 + w / 2 + 20, 1)}, {"f": f1, "v": 0, "ease": e}]
-        L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, None, rot)
+        L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, None, rot, card_focus(aw / ah, w, h, fr, items[order[i]].get("focus"))[0])
         L["animate"] = a
-        drops.append(k.add(L, "card"))
-        if mode in ("tape", "develop"):
-            entrance_extras(k, mode, t, land, cx, cy, w, h, rot, fr)
+        L = k.add(L, "card")
+        extras = entrance_extras(k, mode, t, land, cx, cy, w, h, rot, fr) if mode in ("tape", "develop") else []
+        cards.append({"layer": L, "enter": mode, "t": t, "land": land, "geom": card_geom(k, cx, cy, w, h, rot, side, **extra_geo),
+                      "extras": extras})
+        entrances.append(mode)
+    dim = None
     if focus is not None:
         if not isinstance(focus, int) or not 0 <= focus < n:
             raise KitError("focus must be an image index")
         fi = order.index(focus)
         t_f = t_last + land + 1.2
-        k.add({"type": "rect", "rect": [0, 0, 1, 1], "color": alpha(k.pal["ground"], 0.7), "z": 0,
-               "animate": {"opacity": [{"f": 0, "v": 0}, {"f": k.f(t_f), "v": 0}, {"f": k.f(t_f) + k.f(0.9), "v": 1, "ease": "outCubic"}]}}, "dim")
+        dim = k.add({"type": "rect", "rect": [0, 0, 1, 1], "color": alpha(k.pal["ground"], 0.7), "z": 0,
+                     "animate": {"opacity": [{"f": 0, "v": 0}, {"f": k.f(t_f), "v": 0}, {"f": k.f(t_f) + k.f(0.9), "v": 1, "ease": "outCubic"}]}}, "dim")
         asset, aw, ah = assets[fi]
         cx, cy, w, h, rot = geo[fi]
         box_w, box_h = k.wu * (0.88 if k.vertical else 0.60), k.hu * (0.66 if k.vertical else 0.84)
         W2, H2 = card_geometry(k, aw / ah, box_w, box_h, fr["border"], fr["border"] if fr["kind"] != "polaroid" else fr["bottom"])
-        L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, None, rot)
+        L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, None, rot, card_focus(aw / ah, w, h, fr, items[focus].get("focus"))[0])
+        sc = round(W2 / w, 3)
         L["animate"] = {"opacity": [{"f": 0, "v": 0}, {"f": k.f(t_f), "v": 0}, {"f": k.f(t_f) + 1, "v": 1}],
-                        "cardScale": [{"f": k.f(t_f), "v": 1}, {"f": k.f(t_f) + k.f(1.0), "v": round(W2 / w, 3), "ease": k.ez("enter")}],
+                        "cardScale": [{"f": k.f(t_f), "v": 1}, {"f": k.f(t_f) + k.f(1.0), "v": sc, "ease": k.ez("enter")}],
                         "cardX": [{"f": k.f(t_f), "v": 0}, {"f": k.f(t_f) + k.f(1.0), "v": round(k.wu / 2 - cx, 1), "ease": k.ez("enter")}],
                         "cardY": [{"f": k.f(t_f), "v": 0}, {"f": k.f(t_f) + k.f(1.0), "v": round(k.hu * 0.5 - cy, 1), "ease": k.ez("enter")}],
                         "rot": [{"f": k.f(t_f), "v": round(rot, 2)}, {"f": k.f(t_f) + k.f(1.0), "v": 0, "ease": k.ez("enter")}]}
-        k.add(L, "focus")
+        L = k.add(L, "focus")
         k.meta["focus_note"] = "the focused card is drawn twice (in place, then lifted over a dimmed ground)"
+        # it leaves last, from where it was lifted to (centred, upright, scaled): "recede" or a plain fade reads right there
+        cards.append({"layer": L, "enter": "scale", "t": t_f, "land": 1.0, "last": True,
+                      "geom": card_geom(k, k.wu / 2, k.hu / 2, W2, H2, 0.0, -1)})
+    photo_exits(k, cards, end)
+    if dim is not None:                                  # the dim lifts as the last card starts to leave
+        x0 = cards[-1]["layer"]["exitFrom"]
+        life._append(dim["animate"], "opacity", [{"f": max(k.f(t_f) + k.f(0.9), x0 - k.f(0.4)), "v": 1}, {"f": x0 + 2, "v": 0, "ease": "outCubic"}])
+    if layout == "strip":                                # the strip retracts once its frames have gone
+        gone = max(life._gone_frame(c["layer"]) or 0 for c in cards)
+        life._append(strip["animate"], "reveal", [{"f": max(k.f(0.7), gone - k.f(0.5)), "v": 1}, {"f": gone, "v": 0, "ease": "inCubic"}])
     k.creep(t_first, end, 0.025)
+    record_treatment(k, "photo_stack", layout, entrances, fr["kind"])
+    return end
+
+
+# ---- compositions: designed layouts with fixed crops, each crop holding its subject (fit_focus)
+def _cell_photo(k, item, asset, aw, ah, cell, fr, rot=0.0, push=0.0, shadow=True, align=(0.5, 0.5)):
+    """A photo layer filling a cell (x, y, w, h units) with a cover crop that keeps the item's focus whole; the window
+    shrinks inside the cell (aligned by `align`) only when the focus needs it. Returns (layer, cx, cy, w, h, push)."""
+    x, y, cw, ch = cell
+    b, bb = fr["border"], fr["bottom"]
+    iw, ih, fpt, push = fit_focus(aw / ah, cw - 2 * b, ch - b - bb, item.get("focus"), push)
+    w, h = iw + 2 * b, ih + b + bb
+    x += (cw - w) * align[0]
+    y += (ch - h) * align[1]
+    L = photo_layer(k, asset, (x, y, w, h), fr, None, rot, fpt)
+    if not shadow:
+        L.pop("shadow", None)
+    return L, x + w / 2, y + h / 2, w, h, push
+
+
+def _rects_overlap(a, b):
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def keep_subjects_clear(k, boxes, focus_of):
+    """boxes: [[cx, cy, w, h]] in stacking order (later on top), moved in place so no later box covers an earlier card's
+    focus box (focus_of(i) -> [x0, y0, x1, y1] units or None). Returns the subjects still covered (none in practice)."""
+    m = 0.02 * k.wu
+    for _ in range(4):
+        moved = False
+        for i in range(len(boxes)):
+            fb = focus_of(i)
+            if not fb:
+                continue
+            for j in range(i + 1, len(boxes)):
+                cx, cy, w, h = boxes[j]
+                pad = 0.07 * max(w, h)                  # rotated corners reach past the unrotated rectangle
+                r = (cx - w / 2 - pad, cy - h / 2 - pad, cx + w / 2 + pad, cy + h / 2 + pad)
+                if not _rects_overlap(r, fb):
+                    continue
+                moves = [(fb[2] - r[0], 0), (fb[0] - r[2], 0), (0, fb[3] - r[1]), (0, fb[1] - r[3])]
+                moves.sort(key=lambda d: abs(d[0]) + abs(d[1]))
+                for dx, dy in moves:
+                    nx, ny = cx + dx, cy + dy
+                    if w / 2 + m <= nx <= k.wu - w / 2 - m and h / 2 + m <= ny <= k.hu - h / 2 - m:
+                        boxes[j] = [nx, ny, w, h]
+                        moved = True
+                        break
+        if not moved:
+            break
+    return [(i, j) for i in range(len(boxes)) for j in range(i + 1, len(boxes)) if focus_of(i) and _rects_overlap(
+        (boxes[j][0] - boxes[j][2] / 2, boxes[j][1] - boxes[j][3] / 2, boxes[j][0] + boxes[j][2] / 2, boxes[j][1] + boxes[j][3] / 2), focus_of(i))]
+
+
+def compose(k, ct, layout, items):
+    assets = [slot_asset(k, it, 1800, "stack") for it in items]
+    n = len(items)
+    gap = clamp(float(ct.get("gap_s", k.mo.get("arrival_gap_s", 2.0))), 1.5, 3.0)
+    land = 0.75 * k.tempo
+    hold = 3.6 * k.hold_mult
+    e = k.ez("settle")
+    cards, layers_meta = [], {}
+    if layout == "editorial":
+        # an asymmetric hero and up to two supporting crops, no borders, no shadows, flat ground and negative space
+        if ct.get("ground") is None:
+            k.flat_ground = True
+        fr = {"kind": "none", "border": 0.0, "bottom": 0.0, "color": k.pal["ground"], "caption_in": False}
+        hero_aspect = assets[0][1] / assets[0][2]
+        if k.vertical:
+            cells, cap_at = [(0.08, 0.07, 0.84, 0.42), (0.08, 0.54, 0.40, 0.24), (0.54, 0.60, 0.38, 0.26)], (0.08, 0.83)
+        elif hero_aspect >= 1.15:
+            cells, cap_at = [(0.06, 0.12, 0.50, 0.62), (0.62, 0.12, 0.22, 0.36), (0.70, 0.54, 0.22, 0.30)], (0.06, 0.83)
+        else:
+            cells, cap_at = [(0.08, 0.08, 0.34, 0.72), (0.50, 0.14, 0.24, 0.34), (0.60, 0.55, 0.28, 0.31)], (0.08, 0.875)
+        t_last = gap * (n - 1) * 0.6                     # supports follow the hero closely: one composition, not a queue
+        end = t_last + land + hold + photo_room(k, "fade-up", n)
+        for i, ((asset, aw, ah), it) in enumerate(zip(assets, items)):
+            cell = (k.X(cells[i][0]), k.Y(cells[i][1]), k.X(cells[i][2]), k.Y(cells[i][3]))
+            L, cx, cy, w, h, push = _cell_photo(k, it, asset, aw, ah, cell, fr, push=0.04 if i == 0 else 0.0, shadow=False,
+                                                align=(0.0, 0.5) if i == 0 else (0.5, 0.0))
+            t = gap * i * 0.6
+            mode = "fade-up" if i == 0 else "scale"
+            a = entrance_anim(k, mode, t, land, cx, cy, w, h, 0.0, e)
+            if mode == "scale":
+                a = {"cardScale": [{"f": k.f(t), "v": 0.92}, {"f": k.f(t + land), "v": 1, "ease": k.ez("enter")}],
+                     "opacity": [{"f": 0, "v": 0}, {"f": k.f(t), "v": 0}, {"f": k.f(t + land * 0.7), "v": 1, "ease": "outCubic"}]}
+            if push:
+                a["scale"] = [{"f": k.f(t + land), "v": 1.0}, {"f": k.f(end), "v": round(1 + push, 3), "ease": "inOutCubic"}]
+            L["animate"] = a
+            L = k.add(L, "hero" if i == 0 else "support")
+            cards.append({"layer": L, "enter": mode, "t": t, "land": land, "geom": card_geom(k, cx, cy, w, h, 0.0, -1)})
+        if ct.get("caption"):
+            k.text("label", ct["caption"], k.Y(cap_at[1]), x=k.X(cap_at[0]), size=34, align="left", color=k.sub_ink,
+                   t=t_last + land + 0.3, reveal="fade", dur=0.9, exit_t=end - 0.5, maxw=0.42, base="caption", case="upper")
+        border = "none"
+    elif layout == "split":
+        # then and now: two photographs side by side (stacked when vertical), each crop holding its subject
+        fr = {"kind": "none", "border": 0.0, "bottom": 0.0, "color": k.pal["ground"], "caption_in": False}
+        if k.vertical:
+            cells, labs = [(0.08, 0.06, 0.84, 0.36), (0.08, 0.50, 0.84, 0.36)], [0.455, 0.895]
+        else:
+            cells, labs = [(0.06, 0.12, 0.425, 0.66), (0.515, 0.12, 0.425, 0.66)], [0.86, 0.86]
+        labels = ct.get("labels") or [it.get("caption") for it in items]
+        end = gap + land + hold + photo_room(k, "slide", 2)
+        for i, ((asset, aw, ah), it) in enumerate(zip(assets, items)):
+            cell = (k.X(cells[i][0]), k.Y(cells[i][1]), k.X(cells[i][2]), k.Y(cells[i][3]))
+            L, cx, cy, w, h, _ = _cell_photo(k, it, asset, aw, ah, cell, fr, shadow=False)
+            t, side = gap * i, -1 if i == 0 else 1
+            a = entrance_anim(k, "slide", t, land, cx, cy, w, h, 0.0, e)
+            a["rot"] = [{"f": k.f(t), "v": -3.0 * side}, {"f": k.f(t + land), "v": 0.0, "ease": e}]
+            if side > 0:
+                a["cardX"] = [{"f": k.f(t), "v": round(k.wu - cx + w / 2 + 40, 1)}, {"f": k.f(t + land), "v": 0, "ease": e}]
+            L["animate"] = a
+            L = k.add(L, "then" if i == 0 else "now")
+            cards.append({"layer": L, "enter": "slide", "t": t, "land": land, "geom": card_geom(k, cx, cy, w, h, 0.0, side)})
+            if i < len(labels) and labels[i]:
+                k.text("label", str(labels[i]), k.Y(labs[i]), x=cx, size=36, color=k.sub_ink, t=t + land + 0.2, reveal="fade",
+                       dur=0.8, exit_t=end - 0.5, maxw=0.4 if not k.vertical else 0.8, base="label", case="upper")
+        layers_meta["exit_map"] = {"slide-through": "lift-away"}   # carrying on would drive one photograph across the other
+        border = "none"
+    elif layout == "scrapbook":
+        # prints taped down at slight angles, overlapping, with a handwritten note; no card covers another's subject
+        fr = frame_spec(k)
+        if fr["kind"] == "none":
+            fr = dict(fr, kind="print", border=14.0, bottom=14.0, color="#efeae0", caption_in=True)
+        else:
+            fr = dict(fr, bottom=fr["border"] if fr["kind"] != "polaroid" else fr["bottom"])
+        if k.vertical:
+            slots = {2: [(0.40, 0.30), (0.60, 0.58)], 3: [(0.36, 0.24), (0.64, 0.44), (0.40, 0.66)],
+                     4: [(0.33, 0.22), (0.67, 0.30), (0.35, 0.50), (0.65, 0.62)],
+                     5: [(0.32, 0.20), (0.68, 0.27), (0.34, 0.46), (0.66, 0.55), (0.36, 0.72)]}[n]
+            bw, bh, note_at = 0.50, 0.27, (0.62, 0.86)
+        else:
+            slots = {2: [(0.33, 0.46), (0.58, 0.42)], 3: [(0.24, 0.42), (0.47, 0.36), (0.66, 0.50)],
+                     4: [(0.22, 0.36), (0.44, 0.30), (0.64, 0.38), (0.36, 0.68)],
+                     5: [(0.20, 0.34), (0.42, 0.30), (0.64, 0.34), (0.30, 0.68), (0.53, 0.68)]}[n]
+            bw, bh, note_at = 0.25, 0.40, (0.79, 0.76)
+        boxes, rots = [], []
+        for i, (asset, aw, ah) in enumerate(assets):
+            w, h = card_geometry(k, aw / ah, k.X(bw), k.Y(bh), fr["border"], fr["bottom"])
+            boxes.append([k.X(slots[i][0]), k.Y(slots[i][1]), w, h])
+            rots.append(round((3.0 + (i * 2.3) % 4.0) * (1 if i % 2 else -1), 2))
+        note = ct.get("note")
+        note_size = 46
+        if note:
+            font = k.font("hand")
+            note_lines = wrap_lines(str(note), font, note_size, 0, False, k.X(0.26 if not k.vertical else 0.56), 3)
+            nw = max(est_width(ln, font, note_size) for ln in note_lines) + 56
+            nh = len(note_lines) * note_size * 1.15 + 40
+            boxes.append([k.X(note_at[0]), k.Y(note_at[1]), nw, nh])
+
+        def focus_units(i):
+            if i >= n or not items[i].get("focus") or len(items[i]["focus"]) != 4:
+                return None
+            cx, cy, w, h = boxes[i]
+            x0, y0 = cx - w / 2 + fr["border"], cy - h / 2 + fr["border"]
+            iw, ih = w - 2 * fr["border"], h - fr["border"] - fr["bottom"]
+            fx, fy, fw, fh = (float(v) for v in items[i]["focus"])
+            return (x0 + fx * iw, y0 + fy * ih, x0 + (fx + fw) * iw, y0 + (fy + fh) * ih)
+        covered = keep_subjects_clear(k, boxes, focus_units)
+        if covered:
+            k.warnings.append(f"scrapbook: subjects still covered by a later card or the note: {covered}")
+        t_last = gap * (n - 1)
+        end = t_last + land + hold + (1.4 if note else 0) + photo_room(k, "tape", n)
+        for i, ((asset, aw, ah), it) in enumerate(zip(assets, items)):
+            cx, cy, w, h = boxes[i]
+            t = gap * i
+            L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, None, rots[i], card_focus(aw / ah, w, h, fr, it.get("focus"))[0])
+            L["animate"] = entrance_anim(k, "tape", t, land, cx, cy, w, h, rots[i], e)
+            L = k.add(L, "print")
+            extras = entrance_extras(k, "tape", t, land, cx, cy, w, h, rots[i], fr)
+            cards.append({"layer": L, "enter": "tape", "t": t, "land": land, "geom": card_geom(k, cx, cy, w, h, rots[i], -1), "extras": extras})
+        if note:
+            cx, cy, nw, nh = boxes[-1]
+            ink = k.pal["ink"] if k.light_ground else "#2b2620"
+            paper = mix(k.pal["ground"], "#ffffff", 0.7) if k.light_ground else "#efe7d6"
+            k.text("hand", str(note), cy, x=cx, size=note_size, lines=note_lines, color=ink, t=t_last + land + 0.6, reveal="sweep",
+                   dur=1.1, exit_t=end - 0.5, shadow={}, case="none", base="note",
+                   box={"color": paper, "padding": [28, 20], "radius": 2, "revealFrom": "left"}, extra={"rotation": -2.5})
+        border = fr["kind"] + "+tape"
+    else:                                                # polaroid-row: polaroids in a row, each with its own typed caption card
+        b_frac, bb_frac = 0.06, 0.24
+        paper = mix(k.pal["ground"], "#ffffff", 0.75) if k.light_ground else "#ecebe6"
+        caps = [it.get("caption") for it in items]
+        cap_room = 96 if any(caps) else 0
+        cols = n if not k.vertical else (1 if n <= 2 else 2)
+        rows = math.ceil(n / cols)
+        area_w, area_h, top = k.wu * 0.88, k.hu * 0.80, k.hu * (0.11 if rows == 1 else 0.08)
+        cell_w, cell_h = area_w / cols, area_h / rows
+        w0 = min(cell_w * 0.86, (cell_h * 0.92 - cap_room) / (1 - 2 * b_frac + b_frac + bb_frac))
+        t_last = gap * (n - 1) * 0.75
+        end = t_last + land + hold + 0.6 + photo_room(k, "develop", n)
+        for i, ((asset, aw, ah), it) in enumerate(zip(assets, items)):
+            r, c = divmod(i, cols)
+            nin = cols if r < rows - 1 else n - (rows - 1) * cols
+            ccx = k.wu / 2 - area_w / 2 + (cols - nin) * cell_w / 2 + cell_w * (c + 0.5)
+            ccy = top + cell_h * (r + 0.5) - cap_room / 2 + (k.hu * 0.018) * (1 if i % 2 else -1)
+            b, bb = w0 * b_frac, w0 * bb_frac
+            fr = {"kind": "polaroid", "border": round(b, 1), "bottom": round(bb, 1), "color": paper, "caption_in": False}
+            side = w0 - 2 * b
+            iw, ih, fpt, _ = fit_focus(aw / ah, side, side, it.get("focus"))
+            w, h = iw + 2 * b, ih + b + bb
+            rot = round((2.5 + 1.5 * (i % 2)) * (1 if i % 2 else -1), 2)
+            L = photo_layer(k, asset, (ccx - w / 2, ccy - h / 2, w, h), fr, None, rot, fpt)
+            t = gap * i * 0.75
+            L["animate"] = entrance_anim(k, "develop", t, land, ccx, ccy, w, h, rot, e)
+            L = k.add(L, "polaroid")
+            entrance_extras(k, "develop", t, land, ccx, ccy, w, h, rot, fr)
+            cards.append({"layer": L, "enter": "develop", "t": t, "land": land, "geom": card_geom(k, ccx, ccy, w, h, rot, -1)})
+            if caps[i]:
+                k.text("mono", str(caps[i]), ccy + h / 2 + 52, x=ccx, size=30, color=k.pal["ink"] if k.light_ground else "#2b2620",
+                       t=t + land + 0.9, reveal="type", exit_t=end - 0.5, maxw=min(0.9, cell_w * 0.92 / k.wu), shadow={}, base="caption",
+                       box={"color": mix(paper, "#000000", 0.04), "padding": [20, 12], "radius": 2, "revealFrom": "left"},
+                       extra={"rotation": round(-rot * 0.4, 2)})
+        border = "polaroid"
+    photo_exits(k, cards, end, layers_meta.get("exit_map"))
+    if layout in ("scrapbook", "polaroid-row"):
+        k.creep(0.0, end, 0.02)
+    k.meta["composition"] = {"layout": layout, "images": n}
+    record_treatment(k, "photo_stack", layout, [c["enter"] for c in cards], border)
     return end
 
 
@@ -2029,16 +2586,39 @@ def countries_path(k, scale):
 def map_ground(k):
     """Map scenes sit on the style's water; paper styles get their fibre over everything (multiply)."""
     k.opaque = True
-    k.bg_override = k.pal["water"] if k.st["map"].get("base") in ("paper", "flat") else k.pal["ground"]
-    k.paper_over = k.st["map"].get("base") == "paper" and k.st["texture"].get("paper", 0) > 0
+    k.bg_override = k.pal["water"] if (k.st["map"].get("base") in ("paper", "flat") or k.st["map"].get("relief_multiply")) else k.pal["ground"]
+    k.paper_over = (k.st["map"].get("base") == "paper" or bool(k.st["map"].get("relief_multiply"))) and k.st["texture"].get("paper", 0) > 0
 
 
 def map_base(k, view, scale, spanlon, spanlat, t_in=0.0, dur_in=1.2, tilt=True, borders=True):
     m, pal = k.st["map"], k.pal
     L = {"type": "geo", "view": view, "geojson": countries_path(k, scale), "z": 1}
     kind = m.get("base", "relief")
-    if kind == "relief" and m.get("relief", "none") != "none":
+    fade = {"opacity": [{"f": k.f(t_in), "v": 0}, {"f": k.f(t_in + dur_in), "v": 1, "ease": "inOutCubic"}]}
+    contours = None
+    if m.get("hatch") and getattr(k, "out", None) is not None:      # engraved water lines: a tiled pattern under the land
+        name = mt.hatch_tile(k.out / "assets", m["hatch"], mix(pal["water"], pal["ink"], 0.55))
+        k.meta.setdefault("assets", []).append({"role": "hatch", "source": "generated", "copy": f"assets/{name}"})
+        k.add({"type": "texture", "kind": "image", "image": f"assets/{name}", "mode": "tile", "tileScale": 1.0, "z": 0,
+               "animate": copy.deepcopy(fade)}, "hatch")
+    relief_over = None
+    if kind == "relief" and m.get("relief", "none") != "none" and m.get("relief_multiply"):
+        # flat land and water underneath, the (graded) relief multiplied over it: the sea keeps its own colour
         rp = geodata.relief_path(m["relief"])
+        if m.get("derive"):
+            rp, contours, rec = mt.derived_relief(m["relief"], int(m["derive"].get("steps", 7)))
+            k.meta["map_treatment_derived"] = rec
+        L["fill"] = pal["land"]
+        L["stroke"] = alpha(pal["ink"], 0.28)
+        relief_over = {"type": "geo", "view": view, "raster": {"image": str(rp), "bounds": geodata.RELIEF_BOUNDS}, "rasterAdjust": m["rasterAdjust"],
+                       "blend": "multiply", "z": 1, "sfx": {"cue": "none"}}
+        k.meta.setdefault("geodata_sources", []).append(str(rp)) if str(rp) not in k.meta.get("geodata_sources", []) else None
+    elif kind == "relief" and m.get("relief", "none") != "none":
+        rp = geodata.relief_path(m["relief"])
+        if m.get("derive"):                              # topographic: banded hillshade plus contour-like step edges (not elevation)
+            bands, contours, rec = mt.derived_relief(m["relief"], int(m["derive"].get("steps", 7)))
+            k.meta["map_treatment_derived"] = rec
+            rp = bands
         L["raster"] = {"image": str(rp), "bounds": geodata.RELIEF_BOUNDS}
         L["rasterAdjust"] = m["rasterAdjust"]
         L["fill"] = "#00000000"
@@ -2047,15 +2627,30 @@ def map_base(k, view, scale, spanlon, spanlat, t_in=0.0, dur_in=1.2, tilt=True, 
     else:
         L["fill"] = pal["land"]
         L["stroke"] = alpha(pal["ink"], 0.42 if kind == "paper" else 0.28)
+    if "border_alpha" in m:                              # a treatment's line weight for the borders
+        L["stroke"] = alpha(pal["ground"] if m.get("border_ground") else (pal["ink"] if k.light_ground else "#ffffff"), m["border_alpha"])
     if not borders:                                     # no emphasis on country lines: the land reads as one mass
         L["stroke"] = "#00000000" if kind == "relief" and m.get("relief", "none") != "none" else L["fill"]
     if m.get("graticule"):
-        step = 5 if spanlat < 25 else (10 if spanlat < 60 else 30)
-        L["graticule"] = {"step": step, "color": alpha(pal["ink"] if k.light_ground else "#ffffff", 0.11), "width": 1, "over": True}
+        step = (5 if spanlat < 25 else (10 if spanlat < 60 else 30)) * int(m.get("graticule_step_mult", 1))
+        L["graticule"] = {"step": step, "color": alpha(pal["ink"] if k.light_ground else "#ffffff", m.get("graticule_alpha", 0.11)), "width": 1, "over": True}
     if tilt and m.get("tiltShift"):
         L["pitch"] = {"deg": 0, "tiltShift": {"focus": 0.55, "width": 0.34, "maxBlur": 7}, "haze": {"color": mix(pal["ground"], "#ffffff", 0.3), "amount": 0.22, "reach": 0.45}}
-    L["animate"] = {"opacity": [{"f": k.f(t_in), "v": 0}, {"f": k.f(t_in + dur_in), "v": 1, "ease": "inOutCubic"}]}
-    return k.add(L, "base")
+    L["animate"] = fade
+    if relief_over is not None:                          # land stroke goes on top of the multiplied relief, not under it
+        stroke, L["stroke"] = L["stroke"], "#00000000"
+        grat = L.pop("graticule", None)
+        base = k.add(L, "base")
+        relief_over["animate"] = copy.deepcopy(fade)
+        k.add(relief_over, "relief")
+        k.add({"type": "geo", "view": view, "geojson": L["geojson"], "fill": "#00000000", "stroke": stroke, "z": 1, "sfx": {"cue": "none"},
+               "animate": copy.deepcopy(fade), **({"graticule": grat} if grat else {})}, "borders")
+    else:
+        base = k.add(L, "base")
+    if contours is not None:
+        k.add({"type": "geo", "view": view, "raster": {"image": str(contours), "bounds": geodata.RELIEF_BOUNDS}, "blend": "multiply", "z": 1,
+               "sfx": {"cue": "none"}, "animate": copy.deepcopy(fade)}, "contours")
+    return base
 
 
 def region_layer(k, view, scale, names, color, t, draw_s, labels=None, glow=True, base="highlight", quiet=False):
@@ -2064,14 +2659,16 @@ def region_layer(k, view, scale, names, color, t, draw_s, labels=None, glow=True
     admin = [geodata.country(n, scale)["admin"] for n in names]
     keys = {"borderDraw": [{"f": k.f(t), "v": 0}, {"f": k.f(t + draw_s), "v": 1, "ease": "inOutCubic"}]}
     gcol = (k.pal["ink"] if not k.light_ground else None)
-    if glow and not quiet and k.st["map"].get("glow"):
+    m = k.st["map"]
+    if glow and not quiet and m.get("glow"):
         k.add({"type": "geo", "view": view, "geojson": countries_path(k, scale), "fill": "#00000000", "stroke": "#00000000", "highlight": admin,
                "highlightColor": "#00000000", "highlightStroke": color, "highlightWidth": 3.0, "z": 1, "sfx": {"cue": "none"},
-               "effects": {"glow": {"color": color, "radius": 11, "intensity": 1.5}},
+               "effects": {"glow": {"color": color, "radius": m.get("glow_radius", 11), "intensity": 1.5}},
                "animate": {"borderDraw": keys["borderDraw"]}}, base + "-edge")
     L = {"type": "geo", "view": view, "geojson": countries_path(k, scale), "fill": "#00000000", "stroke": "#00000000", "highlight": admin,
-         "highlightColor": alpha(color, 0.2 if quiet else 0.3), "highlightStroke": color,
-         "highlightWidth": 2.4 if quiet else 3.4, "z": 1, "sfx": {"cue": "none"},
+         "highlightColor": alpha(color, m.get("highlight_alpha", 0.3) * (0.7 if quiet else 1.0)), "highlightStroke": color,
+         "highlightWidth": (m["highlight_width"] * (0.75 if quiet else 1.0)) if "highlight_width" in m else (2.4 if quiet else 3.4),
+         "z": 1, "sfx": {"cue": "none"},
          "animate": {"borderDraw": keys["borderDraw"],
                      "hi": [{"f": k.f(t + draw_s * 0.55), "v": 0}, {"f": k.f(t + draw_s * 0.55 + 1.3), "v": 1, "ease": "outCubic"}]}}
     if labels:
@@ -2082,7 +2679,12 @@ def region_layer(k, view, scale, names, color, t, draw_s, labels=None, glow=True
 def area_label(k, scale, name, t, color=None, size=40):
     rec = geodata.country(name, scale)
     return {"at": rec["centroid"], "text": rec["admin"].upper(), "f": k.f(t), "dur": k.f(1.4), "size": size, "tracking": 14,
-            "color": k.c(color or "ink"), "font": k.font("label")}
+            "color": k.c(color or "ink"), "font": map_label_font(k)}
+
+
+def map_label_font(k):
+    """The map's label font: a treatment may name one (contemporary-infographic: a heavy sans); otherwise the label role."""
+    return k.st["map"].get("label_font") or k.font("label")
 
 
 def map_markers(k, view, places, color, t0, step=0.32, beacon=True, number0=1):
@@ -2136,9 +2738,10 @@ def map_markers(k, view, places, color, t0, step=0.32, beacon=True, number0=1):
             for ux, uy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                 seg(x + fx_(ux * 26), y + fy_(uy * 26), x + fx_(ux * 44), y + fy_(uy * 44), fi, color, 3, "xh-tick")
         elif shape == "badge":
-            ell(x, y, 48, fi, "badge", fill=color, stroke=ink, width=3)
+            ell(x, y, BADGE_D, fi, "badge", fill=color, stroke=ink, width=3)
             tcol = gnd if contrast(gnd, color) >= contrast("#ffffff", color) else "#ffffff"
-            k.text("label", str(number0 + i), y * k.hu, x=x * k.wu, size=30, align="center", color=tcol, t=fi / k.fps, reveal="none", base="badge-n",
+            tcol = ensure_contrast(tcol, color, 4.5)               # the number must read at a glance, at any output size
+            k.text("display", str(number0 + i), y * k.hu, x=x * k.wu, size=BADGE_TEXT, align="center", color=tcol, t=fi / k.fps, reveal="none", base="badge-n",
                    tracking=0, case="none", shadow={}, maxw=0.1, lines=[str(number0 + i)], extra={"sfx": {"cue": "none"}})
         else:
             raise KitError(f"marker must be dot-ring, pin, crosshair or badge (got {shape!r})")
@@ -2167,16 +2770,26 @@ def route_len_frac(k, view, pts):
 
 
 def label_style(k):
-    mode = k.st["map"].get("labels", "tracked-caps")
+    m = k.st["map"]
+    mode = m.get("labels", "tracked-caps")
     if mode == "hand":
-        return {"role": "hand", "size": 60, "case": "none", "tracking": 0, "sub_size": 32}
-    if mode == "serif-spaced":
-        return {"role": "editorial", "size": 42, "case": "upper", "tracking": 5, "sub_size": 32}
-    if mode == "mono-caps":                              # typed labels, as on an archive index card
-        return {"role": "mono", "size": 36, "case": "upper", "tracking": 3, "sub_size": 32}
-    if mode == "plate":                                  # a flat label plate behind each name
-        return {"role": "label", "size": 36, "case": k.tcase("label"), "tracking": 4, "sub_size": 32, "plate": True}
-    return {"role": "label", "size": 40, "case": k.tcase("label"), "tracking": 6, "sub_size": 32}
+        ls = {"role": "hand", "size": 60, "case": "none", "tracking": 0, "sub_size": 32}
+    elif mode == "serif-spaced":
+        ls = {"role": "editorial", "size": 42, "case": "upper", "tracking": 5, "sub_size": 32}
+    elif mode == "mono-caps":                            # typed labels, as on an archive index card
+        ls = {"role": "mono", "size": 36, "case": "upper", "tracking": 3, "sub_size": 32}
+    elif mode == "stamp":                                # postcard: typed caps on a paper plate inside a ruled border
+        ls = {"role": "mono", "size": 36, "case": "upper", "tracking": 4, "sub_size": 32, "plate": True, "stamp": True}
+    elif mode == "plate":                                # a flat label plate behind each name
+        ls = {"role": "label", "size": 36, "case": "upper" if m.get("label_font") else k.tcase("label"), "tracking": 4, "sub_size": 32, "plate": True}
+    else:
+        ls = {"role": "label", "size": 40, "case": k.tcase("label"), "tracking": 6, "sub_size": 32}
+    if m.get("label_font") and ls["role"] == "label":
+        ls["font"] = m["label_font"]
+    if k.vertical and m.get("vertical"):                 # 9:16 is composed on its own: bigger names, stacked sides first
+        ls["vscale"] = float(m["vertical"].get("label_scale", 1.08))
+        ls["sides"] = list(m["vertical"].get("sides") or [])
+    return ls
 
 
 def place_label_boxes(k, view, places, ls, zoom_max, route_xy=(), size_mult=1.0):
@@ -2184,16 +2797,16 @@ def place_label_boxes(k, view, places, ls, zoom_max, route_xy=(), size_mult=1.0)
     polyline, the other labels, every marker and the safe area. A label always sits next to its own marker."""
     pr = Proj(view, k.W, k.H)
     pts = [(pr.pt(p["lon"], p["lat"])[0] * k.wu, pr.pt(p["lon"], p["lat"])[1] * k.hu) for p in places]
-    font = k.font(ls["role"])
+    font = ls.get("font") or k.font(ls["role"])
     upper = ls["case"] == "upper"
-    sz = ls["size"] * (1.08 if k.vertical else 1.0) * size_mult
+    sz = ls["size"] * (ls.get("vscale", 1.08) if k.vertical else 1.0) * size_mult
     sub_sz = ls["sub_size"] * (1.0 if not k.vertical else 1.05)
     reqs = [{"text": p["label"], "font": font, "size": sz, "tracking": ls["tracking"], "case": "upper" if upper else "none"} for p in places]
     reqs += [{"text": str(p["sub"]), "font": k.font("mono"), "size": sub_sz, "tracking": 2} for p in places if p.get("sub")]
     mets = text_metrics(reqs)
     sub_m = iter(mets[len(places):])
     shape = k.kit("marker", "dot-ring")
-    taken = [((x - 30, y - 74, 60, 80) if shape == "pin" else ((x - 30, y - 30, 60, 60) if shape in ("badge", "crosshair") else (x - 26, y - 26, 52, 52))) for x, y in pts]
+    taken = [((x - 30, y - 74, 60, 80) if shape == "pin" else ((x - 38, y - 38, 76, 76) if shape == "badge" else ((x - 30, y - 30, 60, 60) if shape == "crosshair" else (x - 26, y - 26, 52, 52)))) for x, y in pts]
     out = []
     zm = zoom_max
     bx0, bx1 = k.wu * 0.5 - (k.wu * 0.5 - k.wu * (SAFE_X + 0.015)) / zm, k.wu * 0.5 + (k.wu * 0.5 - k.wu * (SAFE_X + 0.015)) / zm
@@ -2211,13 +2824,16 @@ def place_label_boxes(k, view, places, ls, zoom_max, route_xy=(), size_mult=1.0)
             w = max(w, sm["width"] + 14)
             sub_h = sm["height"] + 2
         H_ = h + sub_h
-        g = 20.0 + (14.0 if shape in ("badge", "crosshair") else 0.0) + (12.0 if shape == "pin" else 0.0)
+        g = 20.0 + (22.0 if shape == "badge" else (14.0 if shape == "crosshair" else 0.0)) + (12.0 if shape == "pin" else 0.0)
         # (name, rect x, rect y, align): rect is the whole block (name + sub), adjacent to the marker
         cands = [("right", x + g, y - h / 2, "left"), ("left", x - g - w, y - h / 2, "right"),
                  ("above", x - w / 2, y - g - H_, "center"), ("below", x - w / 2, y + g, "center"),
                  ("above-right", x + g * 0.7, y - g * 0.7 - H_, "left"), ("below-right", x + g * 0.7, y + g * 0.7, "left"),
                  ("above-left", x - g * 0.7 - w, y - g * 0.7 - H_, "right"), ("below-left", x - g * 0.7 - w, y + g * 0.7, "right")]
         pref = p.get("side")
+        if ls.get("sides"):                              # the treatment's side order for this orientation
+            rank = {s_: i_ for i_, s_ in enumerate(ls["sides"])}
+            cands.sort(key=lambda c_: rank.get(c_[0], len(rank)))
         best, bs = None, 1e18
         for i, (side, rx, ry, al) in enumerate(cands):
             r = (rx, ry, w, H_)
@@ -2236,7 +2852,8 @@ def place_label_boxes(k, view, places, ls, zoom_max, route_xy=(), size_mult=1.0)
                 best, bs = (side, r, al), pen_
         side, r, al = best
         taken.append((r[0] - 6, r[1] - 4, r[2] + 12, r[3] + 8))
-        tx = r[0] if al == "left" else (r[0] + r[2] if al == "right" else r[0] + r[2] / 2)
+        inset = plate / 2                                # a plate's padding sits inside the measured block, not over the marker
+        tx = r[0] + inset if al == "left" else (r[0] + r[2] - inset if al == "right" else r[0] + r[2] / 2)
         out.append({"side": side, "x": tx, "y": r[1] + h / 2 + 2, "align": al, "size": sz, "rect": r, "w": w, "sub_y": r[1] + h + sub_h / 2, "sub_size": sub_sz,
                     "score": bs})
     return out, taken
@@ -2245,7 +2862,7 @@ def place_label_boxes(k, view, places, ls, zoom_max, route_xy=(), size_mult=1.0)
 def emit_place_label(k, p, b, ls, t, halo, minsize=26):
     a = {"opacity": [{"f": k.f(t), "v": 0}, {"f": k.f(t + 0.7), "v": 1, "ease": "outCubic"}],
          "x": [{"f": k.f(t), "v": -10 if b["align"] == "left" else (10 if b["align"] == "right" else 0)}, {"f": k.f(t + 0.8), "v": 0, "ease": k.ez("enter")}]}
-    lab = {"type": "text", "lines": [p["label"]], "font": k.font(ls["role"]), "size": b["size"], "tracking": ls["tracking"], "minSize": minsize,
+    lab = {"type": "text", "lines": [p["label"]], "font": ls.get("font") or k.font(ls["role"]), "size": b["size"], "tracking": ls["tracking"], "minSize": minsize,
            "color": k.pal["ink"], "position": [round(k.fx(b["x"]), 4), round(k.fy(b["y"]), 4)], "align": b["align"], "z": 1,
            **({"case": "upper"} if ls["case"] == "upper" else {}), "effects": {"glow": halo}, "animate": a, "sfx": {"cue": "none"}}
     if ls.get("plate"):
@@ -2253,6 +2870,17 @@ def emit_place_label(k, p, b, ls, t, halo, minsize=26):
         lab["color"] = k.pal["ground"] if contrast(k.pal["ground"], k.pal["ink"]) >= 4.5 else "#ffffff"
         lab["box"] = {"color": k.pal["ink"], "padding": [14, 7], "radius": 3, "revealFrom": "left"}
         a["boxReveal"] = [{"f": k.f(t), "v": 0}, {"f": k.f(t + 0.6), "v": 1, "ease": k.ez("enter")}]
+    if ls.get("stamp"):                                  # a paper plate, ink type, and a ruled border in the postal colour
+        lab["color"] = k.pal["ink"]
+        lab["box"] = {"color": mix(k.pal["ground"], "#ffffff", 0.5), "padding": [14, 8], "radius": 1, "revealFrom": "left"}
+        tw = b["w"] - 14 - 32                            # the name's own width (the block adds 14 + a 2 x 16 plate)
+        left = b["x"] if b["align"] == "left" else (b["x"] - tw if b["align"] == "right" else b["x"] - tw / 2)
+        x0, w_ = left - 14, tw + 28
+        h_ = b["size"] * 1.15 + 16
+        y0 = b["y"] - h_ / 2
+        k.add({"type": "rect", "rect": [round(k.fx(x0 - 6), 5), round(k.fy(y0 - 6), 5), round(k.fx(w_ + 12), 5), round(k.fy(h_ + 12), 5)],
+               "stroke": k.pal["subject"], "strokeWidth": 3, "radius": 2, "z": 1, "sfx": {"cue": "none"},
+               "animate": {"opacity": copy.deepcopy(a["opacity"])}}, "stamp-rule")
     k.add(lab, "place")
     if p.get("sub"):
         k.add({"type": "text", "lines": [str(p["sub"])], "font": k.font("mono"), "size": b["sub_size"], "tracking": 2, "minSize": minsize,
@@ -2428,10 +3056,13 @@ def c_route_map(k, ct, freeze_at=None):
     subj = [(p["lon"], p["lat"]) for p in places if p["kind"] != "counter"]
     ctr = [(p["lon"], p["lat"]) for p in places if p["kind"] == "counter"]
     idx_t = 0
+    mcol = k.pal["ink"] if k.st["map"].get("highlight_alpha", 0.3) > 0.6 and hi else k.c("subject")   # solid fills would swallow a subject-coloured marker
+    m0 = len(k.layers)
     if subj:
-        map_markers(k, view, subj, k.c("subject"), T["markers"])
+        map_markers(k, view, subj, mcol, T["markers"])
     if ctr:
         map_markers(k, view, ctr, k.c("counter"), T["markers"] + 0.32 * len(subj), number0=len(subj) + 1)
+    marker_layers = k.layers[m0:]
     if route_pts:
         rcol = k.c(ct["route_color"]) if ct.get("route_color") else route_color(k)
         sym = kind == "symbolic"
@@ -2460,6 +3091,8 @@ def c_route_map(k, ct, freeze_at=None):
             RL = route_layer(wd, rcol, dash, "route")
             if k.st["map"].get("glow") or rstyle == "solid-glow":
                 RL["routeGlow"] = {"color": rcol, "radius": 12, "intensity": 1.0}
+        # markers sit on top of the route line: a dash must never cut through a pin head or a badge number
+        k.layers = [x for x in k.layers if not any(x is m for m in marker_layers)] + marker_layers
     # labels last, one every half second
     halo = label_halo(k)
     lt = labels_t + 0.5 * len(area_names)
@@ -2636,7 +3269,667 @@ def c_map_window(k, ct):
     return end
 
 
+# ====================================================================== components: subject-aware photographs
+READABLE_MIN = 0.35      # share of a type_behind title that must stay in front of the cut-out (refused below)
+READABLE_WARN = 0.5      # warned below
+HIDDEN_AIM = 0.3         # the share hidden behind the subject that placement aims for: clearly behind, still readable
+CUTOUT_WINDOW = 1.1      # the cut-out's image window is this much larger than the frame, so its parallax offset never clips it
+
+
+def _sm():
+    import subject_mask
+    return subject_mask
+
+
+def subject_source(k, ct):
+    """(report, photo, cutout) from content: `subject` (a subject_mask.py report), `cutout` (supplied, same size as
+    `image`), or Apple Vision on `image` now. Refusals and missing tools become KitError."""
+    sm = _sm()
+    try:
+        if ct.get("subject"):
+            p = Path(ct["subject"]).expanduser()
+            try:
+                rep = json.loads(p.read_text())
+            except (OSError, ValueError) as e:
+                raise KitError(f"cannot read subject report {p}: {e}")
+            if rep.get("refused"):
+                raise KitError(f"refused: the subject report says {rep['refused']}")
+            if ct.get("image"):                    # a stale report must not put another photograph on screen
+                img = Path(ct["image"]).expanduser()
+                if not img.is_file():
+                    raise KitError(f"image not found: {img}")
+                sha, src = rep.get("source_sha256"), rep.get("source_image")
+                if sha:
+                    if hashlib.sha256(img.read_bytes()).hexdigest() != sha:
+                        raise KitError(f"refused: the subject report {p} was made from another image ({src}), not {img}")
+                elif not src or Path(src).expanduser().resolve() != img.resolve():
+                    raise KitError(f"refused: the subject report {p} does not name {img} as its source")
+            photo, cut = rep.get("photo") or p.parent / "photo.jpg", rep.get("cutout") or p.parent / "cutout.png"
+            if not (Path(photo).is_file() and Path(cut).is_file()):
+                raise KitError(f"subject report {p}: its photograph and cut-out are missing (expected beside it)")
+            sm.quality(rep)
+        elif ct.get("cutout"):
+            photo, cut = need(ct, "image", str), ct["cutout"]
+            rep = sm.supplied(cut, photo)
+        else:
+            rep = sm.isolate(need(ct, "image", str), person=bool(ct.get("person")))
+            photo, cut = rep["photo"], rep["cutout"]
+    except sm.SubjectRefused as e:
+        raise KitError(f"refused: {e}") from None
+    except sm.SubjectError as e:
+        raise KitError(str(e)) from None
+    except SystemExit as e:                       # swiftc missing: swift_tools explains what to install
+        raise KitError(str(e)) from None
+    return rep, photo, cut
+
+
+def subject_assets(k, photo, cut):
+    """Copies of the photograph and its cut-out in OUT/assets, at one identical pixel size (they must register)."""
+    photo, cut = Path(photo).expanduser(), Path(cut).expanduser()
+    for p in (photo, cut):
+        if not p.is_file():
+            raise KitError(f"image not found: {p}")
+    try:
+        (w, h), pw = _sm().image_size(cut), _sm().image_size(photo)
+    except _sm().SubjectError as e:
+        raise KitError(str(e)) from None
+    if tuple(pw) != (w, h):
+        raise KitError(f"the cut-out ({w}x{h}) and the photograph ({pw[0]}x{pw[1]}) differ in size: they must register exactly")
+    out_dir = k.out / "assets"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    scale = min(1.0, 2560 / max(w, h))
+    tw, th = (max(2, int(round(w * scale))), max(2, int(round(h * scale)))) if scale < 1 else (w, h)
+    names = []
+    for src, tag in ((photo, "photo"), (cut, "cutout")):
+        hsh = hashlib.sha1(src.read_bytes()).hexdigest()[:10]
+        keep = scale == 1 and (src.suffix.lower() == ".png" if tag == "cutout" else src.suffix.lower() in (".jpg", ".jpeg", ".png"))
+        ext = src.suffix.lower() if keep else (".png" if tag == "cutout" else ".jpg")
+        dest = out_dir / f"{tag}-{src.stem[:24]}-{hsh}{ext}"
+        if not dest.is_file():
+            if keep:
+                shutil.copyfile(src, dest)
+            else:
+                vf = f"scale={tw}:{th}:flags=lanczos" + (",format=rgba" if tag == "cutout" else "")
+                ff("-i", src, "-vf", vf, "-frames:v", "1", *(["-q:v", "2"] if ext == ".jpg" else []), dest)
+        k.meta.setdefault("assets", []).append({"role": tag, "source": str(src), "copy": f"assets/{dest.name}", "size": [tw, th]})
+        names.append(f"assets/{dest.name}")
+    return names[0], names[1], tw, th
+
+
+class Cover:
+    """The image-layer geometry: the picture fills the frame (cover) and scales about the frame centre; a cut-out may
+    also be offset (units). Frame positions are in units (1080 short side), image positions are fractions."""
+
+    def __init__(self, k, iw, ih):
+        self.wu, self.hu, self.iw, self.ih = k.wu, k.hu, iw, ih
+        self.s0 = max(k.wu / iw, k.hu / ih)
+
+    def to_frame(self, fx, fy, s=1.0, off=(0.0, 0.0)):
+        return (self.wu / 2 + off[0] + (fx - 0.5) * self.iw * self.s0 * s, self.hu / 2 + off[1] + (fy - 0.5) * self.ih * self.s0 * s)
+
+    def to_image(self, x, y, s=1.0, off=(0.0, 0.0)):
+        return (0.5 + (x - self.wu / 2 - off[0]) / (self.iw * self.s0 * s), 0.5 + (y - self.hu / 2 - off[1]) / (self.ih * self.s0 * s))
+
+    def rect(self, box, scales=(1.0,), pad=0.0):
+        """A box [x, y, w, h] (image fractions) as a frame rect (x0, y0, x1, y1) in units, padded by a share of its size,
+        the union over the given background scales."""
+        x, y, w, h = box[:4]
+        x, y, w, h = x - w * pad, y - h * pad, w * (1 + 2 * pad), h * (1 + 2 * pad)
+        pts = [self.to_frame(px, py, s) for s in scales for px, py in ((x, y), (x + w, y + h))]
+        return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
+
+
+def subject_faces(ct, rep):
+    """Face boxes (image fractions): content `faces`, the faces of a vision_dense.swift detections file (`detections`,
+    the reframe input), and the faces the subject helper found. Boxes are evidence of where faces are, never of who."""
+    faces, src = [], []
+    for f in ct.get("faces") or []:
+        if not (isinstance(f, (list, tuple)) and len(f) >= 4 and all(isinstance(v, (int, float)) for v in f[:4])):
+            raise KitError("faces must be [[x, y, w, h], ...] fractions of the image")
+        faces.append([float(v) for v in f[:4]])
+    if faces:
+        src.append("content")
+    if ct.get("detections"):
+        p = Path(ct["detections"]).expanduser()
+        try:
+            frames = [json.loads(line) for line in p.read_text().splitlines() if line.strip()]
+        except (OSError, ValueError) as e:
+            raise KitError(f"cannot read detections {p}: {e}")
+        if ct.get("detections_clip"):
+            frames = [f for f in frames if f.get("clip") == ct["detections_clip"]]
+        if len(frames) > 1 and ct.get("detections_t") is None:
+            raise KitError(f"detections {p} has {len(frames)} frames: give detections_t (the still's time in the clip, seconds) "
+                           "so only that frame's faces are used")
+        if frames:
+            t = float(ct.get("detections_t") or 0)
+            near = min(frames, key=lambda f: abs(float(f.get("t", 0)) - t))
+            fs = [[float(v) for v in b[:4]] for b in near.get("faces") or []]
+            if fs:
+                faces += fs
+                src.append("detections")
+    rf = [[float(v) for v in b[:4]] for b in rep.get("faces") or []]
+    if rf:
+        faces += rf
+        src.append("vision")
+    return faces, src
+
+
+def parallax_pivot(rep, faces):
+    """Where the cut-out is pinned to its photograph (image fractions): the largest face, else the upper subject."""
+    if faces:
+        x, y, w, h = max(faces, key=lambda b: b[2] * b[3])
+        return x + w / 2, y + h / 2
+    x, y, w, h = rep["bbox"]
+    return x + w / 2, y + h * 0.2
+
+
+def parallax_plan(k, ct, rep, faces, iw, ih, depth_default, push_default):
+    """The 2.5D move: the photograph pushes `push`, the cut-out scales `depth` more about the pivot (the largest face,
+    else the upper subject), offset so the pivot stays where the photograph has it. transforms: the cut-out's
+    (photo scale, cut-out scale, offset in units) at the start and the end, for occlusion checks."""
+    cov = Cover(k, iw, ih)
+    depth = clamp(float(ct.get("depth", depth_default)), 0.0, 0.08)
+    push = clamp(float(ct.get("push", push_default)), 0.0, 0.10)
+    piv = parallax_pivot(rep, faces)
+    px, py = cov.to_frame(*piv)
+    sb1, sc1 = 1.0 + push, 1.0 + push + depth
+    off1 = ((px - k.wu / 2) * (sb1 - sc1), (py - k.hu / 2) * (sb1 - sc1))
+    return {"cov": cov, "depth": depth, "push": push, "pivot": piv, "transforms": [(1.0, 1.0, (0.0, 0.0)), (sb1, sc1, off1)]}
+
+
+def depth_layers(k, plan, photo_a, cut_a, end, text_between=None):
+    """Background photograph, optional text layers (callables), the cut-out on top, moving by the plan."""
+    sb1, sc1, off1 = plan["transforms"][1]
+    f0, f1 = 0, k.f(end)
+    ease = "inOutCubic"
+    k.add({"type": "image", "image": photo_a, "rect": [0, 0, 1, 1], "z": 1, "sfx": {"cue": "none"},
+           "animate": {"scale": [{"f": f0, "v": 1.0}, {"f": f1, "v": round(sb1, 4), "ease": ease}]}}, "photo")
+    for fn in text_between or []:
+        fn()
+    g = CUTOUT_WINDOW
+    m = (g - 1) / 2
+    k.add({"type": "image", "image": cut_a, "rect": [-m, -m, g, g], "z": 1, "sfx": {"cue": "none"},
+           "effects": {"shadow": {"blur": 22, "offset": [0, 6], "opacity": 0.3, "color": "#000000"}},
+           # the renderer applies an image layer's x/y to its window and again to the picture: half the offset is written
+           "animate": {"scale": [{"f": f0, "v": round(1 / g, 5)}, {"f": f1, "v": round(sc1 / g, 5), "ease": ease}],
+                       "x": [{"f": f0, "v": 0}, {"f": f1, "v": round(off1[0] / 2, 3), "ease": ease}],
+                       "y": [{"f": f0, "v": 0}, {"f": f1, "v": round(off1[1] / 2, 3), "ease": ease}]}}, "cutout")
+    k.meta["parallax"] = {"pivot": [round(v, 4) for v in plan["pivot"]], "photo_scale": [1.0, round(sb1, 4)],
+                          "cutout_scale": [1.0, round(sc1, 4)], "depth": round(plan["depth"], 4)}
+
+
+def subject_honesty(k, rep, faces, face_src):
+    h = {"mask_source": rep["source"], "coverage": rep["coverage"], "bbox": rep["bbox"], "edge_ratio": rep.get("edge_ratio"),
+         "fine_edge_risk": bool(rep.get("fine_edge_risk")), "quality": rep.get("quality"),
+         "faces": len(faces), "face_source": face_src or None}
+    if rep.get("report"):
+        h["report"] = rep["report"]
+    k.meta["honesty"]["subject"] = h
+    k.warnings += [w for w in rep.get("warnings") or [] if w not in k.warnings]
+    return h
+
+
+def _hidden_share(cov, alpha, rects, transforms, step):
+    """Share of sample points over the rects (units) that the cut-out hides (alpha >= 0.5) in any of the transforms."""
+    tot = hid = 0
+    for x0, y0, x1, y1 in rects:
+        nx, ny = max(2, int((x1 - x0) / step)), max(2, int((y1 - y0) / step))
+        for j in range(ny):
+            y = y0 + (j + 0.5) * (y1 - y0) / ny
+            for i in range(nx):
+                x = x0 + (i + 0.5) * (x1 - x0) / nx
+                tot += 1
+                if any(alpha.at(*cov.to_image(x, y, sc, off)) >= 0.5 for _, sc, off in transforms):
+                    hid += 1
+    return hid / tot if tot else 0.0
+
+
+def _intersects(a, b):
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def text_block_rects(k, lines, font, size, track, upper, x, yc, align, lead):
+    """Glyph rects (units) of a centred-at-yc text block: cap height of each line, measured width."""
+    lh = size * lead
+    top = yc - len(lines) * lh / 2
+    rects = []
+    for i, s in enumerate(lines):
+        w = est_width(s, font, size, track, upper)
+        x0 = x if align == "left" else (x - w if align == "right" else x - w / 2)
+        cy = top + (i + 0.5) * lh
+        ch = size * (0.72 if upper else 0.8)
+        rects.append((x0, cy - ch / 2, x0 + w, cy + ch / 2))
+    return rects
+
+
+def place_behind(k, ct, cov, alpha, transforms, face_zones, lines, font, size, track, upper, lead):
+    """The text block position: overlapping the subject (about HIDDEN_AIM of it behind the cut-out), never over a face
+    zone, at least READABLE_MIN readable. Returns (x, yc, align, readable, rects) or raises KitError with the reason."""
+    margin = left_x(k)
+    xs = {"left": margin, "center": k.wu / 2, "right": k.wu - margin}
+    aligns = [ct["align"]] if ct.get("align") in xs else ["center", "left", "right"]
+    if ct.get("align") not in (None, "auto") and ct.get("align") not in xs:
+        raise KitError("align must be auto, center, left or right")
+    bh = len(lines) * size * lead
+    lo, hi = 0.07 * k.hu + bh / 2, 0.93 * k.hu - bh / 2
+    if "text_y" in ct:
+        ys = [clamp(float(ct["text_y"]), 0.0, 1.0) * k.hu]
+    else:
+        band = {"upper": (0.0, 0.4), "middle": (0.3, 0.7), "lower": (0.6, 1.0)}.get(ct.get("position", "auto"), (0.0, 1.0))
+        a, b = max(lo, band[0] * k.hu), min(hi, band[1] * k.hu)
+        ys = [a + (b - a) * i / 24 for i in range(25)] if b > a else [(lo + hi) / 2]
+    step = max(4.0, size / 14)
+    best, why = None, {"face": 0, "readable": 0, "best_readable": 0.0}
+    for al in aligns:
+        for yc in ys:
+            rects = text_block_rects(k, lines, font, size, track, upper, xs[al], yc, al, lead)
+            if any(_intersects(r, z) for r in rects for z in face_zones):
+                why["face"] += 1
+                continue
+            readable = 1 - _hidden_share(cov, alpha, rects, transforms, step)
+            why["best_readable"] = max(why["best_readable"], readable)
+            if readable < READABLE_MIN:
+                why["readable"] += 1
+                continue
+            score = -abs((1 - readable) - HIDDEN_AIM) - 0.15 * abs(yc / k.hu - 0.45) - (0.0 if al == "center" else 0.03)
+            if best is None or score > best[0]:
+                best = (score, xs[al], yc, al, readable, rects)
+    if best is None:
+        if why["face"] and not why["readable"]:
+            raise KitError("refused: every text position covers the face region; shorten the text or give text_y away from the face")
+        raise KitError(f"refused: at most {why['best_readable']:.0%} of the text would stay readable in front of the subject "
+                       f"(needs {READABLE_MIN:.0%}); shorten the text, use a position away from the subject, or a smaller subject")
+    return best[1:]
+
+
+def _ink_over(k, luma, cov, rects):
+    vals = [luma.at(*cov.to_image((r[0] + r[2]) / 2 + (r[2] - r[0]) * dx, (r[1] + r[3]) / 2)) for r in rects for dx in (-0.4, -0.2, 0, 0.2, 0.4)]
+    g = sum(vals) / len(vals) if vals else 0.5
+    under = rgb_hex((g * 255,) * 3)
+    pick = max((k.pal["ink"], k.pal["ground"]), key=lambda c: contrast(c, under))
+    if contrast(pick, under) < 3.0:
+        pick = "#ffffff" if contrast("#ffffff", under) >= contrast("#111111", under) else "#111111"
+    return pick, under, round(contrast(pick, under), 2)
+
+
+def c_type_behind(k, ct):
+    text = need(ct, "text", str)
+    rep, photo, cut = subject_source(k, ct)
+    photo_a, cut_a, iw, ih = subject_assets(k, photo, cut)
+    faces, face_src = subject_faces(ct, rep)
+    hon = subject_honesty(k, rep, faces, face_src)
+    sm = _sm()
+    alpha = sm.load_grid(k.out / cut_a, "alpha")
+    luma = sm.load_grid(k.out / photo_a, "luma", cols=96)
+    reveal = ct.get("reveal") or k.kit("title_reveal", "mask-up")
+    rv = {"mask-up": "rise", "type": "type", "tracking": "tracking", "stagger-words": "words", "hand": "rise"}
+    if reveal not in rv:
+        raise KitError(f"reveal must be one of {', '.join(rv)}")
+    font, case, track = k.font("display"), k.tcase("display"), k.track("display")
+    upper = case == "upper"
+    lead = 0.98 if upper else 1.04
+    S = (190 if k.vertical else 230) * float(k.kit("title_scale", 1.0))
+    maxw = 0.84
+    want = 3 if k.vertical else 2
+    for _ in range(18):
+        lines = wrap_lines(text, font, S, track, upper, maxw * k.wu)
+        if len(lines) <= want and max(est_width(s, font, S, track, upper) for s in lines) <= maxw * k.wu:
+            break
+        S *= 0.92
+    hold = k.hold_s(ct, 4.0)
+    t0, dur = 0.5, 1.1
+    exit_t = t0 + dur * k.tempo + hold + 0.6
+    end = exit_t + 0.6
+    plan = parallax_plan(k, ct, rep, faces, iw, ih, 0.025, 0.04)      # known before any layer: place the text against it
+    cov, transforms, push = plan["cov"], plan["transforms"], plan["push"]
+    if faces:
+        zones = [cov.rect(f, (1.0, 1.0 + push), pad=0.15) for f in faces]
+        hon["face_region"] = "faces (" + ", ".join(face_src) + ")"
+    else:
+        x, y, w, h = rep["bbox"]
+        zones = [cov.rect([x, y, w, h * 0.25], (1.0, 1.0 + push), pad=0.05)]
+        hon["face_region"] = "assumed: the top quarter of the subject box (no face boxes given or found)"
+    x, yc, al, readable, rects = place_behind(k, ct, cov, alpha, transforms, zones, lines, font, S, track, upper, lead)
+    hidden = 1 - readable
+    hon["readable_text_ratio"] = round(readable, 3)
+    hon["text_behind_ratio"] = round(hidden, 3)
+    if readable < READABLE_WARN:
+        k.warnings.append(f"type_behind: only {readable:.0%} of the text is readable in front of the subject")
+    if hidden < 0.05:
+        k.warnings.append(f"type_behind: the text barely passes behind the subject ({hidden:.0%} hidden): the device will not read")
+    ink, under, ratio = _ink_over(k, luma, cov, rects)
+    hon["text_contrast"] = ratio
+    if ratio < 3.0:
+        k.warnings.append(f"type_behind: text contrast {ratio}:1 over the photograph is under 3:1")
+    shade = "#000000" if lum(ink) > 0.4 else "#ffffff"
+
+    def text_layer():
+        k.text("display", text, yc, x=x, size=S, align=al, color=ink, t=t0, reveal=rv[reveal], dur=dur, exit_t=exit_t, lines=lines,
+               leading=lead, maxw=maxw, base="title", tracking=track, case=case if upper else "none",
+               shadow={"shadow": {"blur": 20, "offset": [0, 3], "opacity": 0.35, "color": shade}})
+    depth_layers(k, plan, photo_a, cut_a, end, text_between=[text_layer])
+    k.meta["text_block"] = {"align": al, "y": round(yc / k.hu, 4), "size": round(S, 1), "lines": lines}
+    return end
+
+
+def c_cutout_depth(k, ct):
+    rep, photo, cut = subject_source(k, ct)
+    photo_a, cut_a, iw, ih = subject_assets(k, photo, cut)
+    faces, face_src = subject_faces(ct, rep)
+    subject_honesty(k, rep, faces, face_src)
+    end = k.hold_s(ct, 5.0)
+    depth_layers(k, parallax_plan(k, ct, rep, faces, iw, ih, 0.04, 0.03), photo_a, cut_a, end)
+    return end
+
+
 # ====================================================================== components registry
+# ====================================================================== kinetic words (timed to speech)
+KINETIC_BOLDER = {"Cochin": "Cochin-Bold", "Didot": "Didot-Bold", "Baskerville-SemiBold": "Baskerville-Bold", "Baskerville": "Baskerville-Bold",
+                  "AvenirNext-DemiBold": "AvenirNext-Heavy", "AvenirNext-Medium": "AvenirNext-Bold", "HelveticaNeue-Medium": "HelveticaNeue-Bold",
+                  "Rockwell-Regular": "Rockwell-Bold", "Superclarendon-Regular": "Superclarendon-Bold", "MarkerFelt-Thin": "MarkerFelt-Wide",
+                  "Georgia": "Georgia-Bold", "Palatino-Roman": "Palatino-Bold", "Avenir-Medium": "Avenir-Heavy", "GillSans-SemiBold": "GillSans-Bold"}
+KINETIC_LINGER_S = 0.35       # a phrase stays this long after its last word is spoken before it starts to leave
+KINETIC_GAP_S = 0.6           # a pause this long between words starts a new phrase
+KINETIC_ARRIVE_F = 4          # frames a word takes to settle (it is visible from its onset frame)
+SENTENCE_END = re.compile(r"[.!?;:…—]$")
+
+
+def _word_rec(w, t0, t1):
+    w = str(w).strip()
+    t0 = float(t0)
+    t1 = float(t1) if t1 is not None else t0 + 0.25
+    return {"w": w, "t0": t0, "t1": max(t1, t0 + 0.04)}
+
+
+def _utf8(s):
+    """Token bytes joined back into characters (lone surrogate escapes from a split character become the character)."""
+    try:
+        return s.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    except UnicodeEncodeError:
+        return s.encode("utf-8", "replace").decode("utf-8", "replace")
+
+
+def words_from_transcript(path):
+    """Word timings from a transcript file. Accepts {"words": [{w|word|text, t0|start, t1|end}]} (or the bare list), and
+    whisper.cpp full JSON (-oj -ojf, what transcribe.py keeps in its cache): tokens are merged into words at their
+    leading space and timed by the token offsets, which whisper.cpp estimates per token (approximate, not a forced
+    alignment). Segment-only timing is refused: it cannot place a word."""
+    try:
+        # whisper.cpp splits a UTF-8 character across tokens: keep the raw bytes (surrogateescape) and join them per word
+        data = json.loads(Path(path).expanduser().read_bytes().decode("utf-8", "surrogateescape"))
+    except (OSError, ValueError) as e:
+        raise KitError(f"cannot read transcript {path}: {e}")
+    if isinstance(data, dict) and isinstance(data.get("words"), list):
+        data = data["words"]
+    if isinstance(data, list):
+        out = []
+        for x in data:
+            if not isinstance(x, dict):
+                raise KitError("transcript words must be {w, t0, t1} records")
+            w = x.get("w", x.get("word", x.get("text")))
+            t0 = x.get("t0", x.get("start"))
+            if w is None or t0 is None:
+                raise KitError("transcript words need w and t0")
+            out.append(_word_rec(w, t0, x.get("t1", x.get("end"))))
+        return out, "explicit word timings"
+    if isinstance(data, dict) and isinstance(data.get("transcription"), list):
+        out, cur = [], None
+        has_tokens = False
+        for seg in data["transcription"]:
+            seg_start = len(out)
+            for tok in seg.get("tokens") or []:
+                txt = tok.get("text") or ""
+                off = tok.get("offsets") or {}
+                if txt.startswith("[_") or txt.startswith("<|") or "from" not in off:
+                    continue
+                has_tokens = True
+                t0, t1 = off["from"] / 1000.0, off.get("to", off["from"]) / 1000.0
+                if txt.startswith(" ") or cur is None:
+                    if cur and cur["w"].strip():
+                        out.append(cur)
+                    cur = {"w": txt.strip(), "t0": t0, "t1": t1}
+                else:
+                    cur["w"] += txt
+                    cur["t1"] = max(cur["t1"], t1)
+            if cur and cur["w"].strip():
+                out.append(cur)
+            cur = None
+            mine = out[seg_start:]
+            for x in mine:
+                x["w"] = _utf8(x["w"])
+            said = _utf8(seg.get("text") or "").split()       # the segment's text is whole characters: trust it word for word
+            if any("\ufffd" in x["w"] for x in mine) and len(said) == len(mine):
+                for x, w in zip(mine, said):
+                    x["w"] = w
+        if not has_tokens:
+            raise KitError("transcript has segment timing only; kinetic words need word timing: whisper.cpp full JSON "
+                           "(-oj -ojf, the transcribe.py cache file) or an explicit words list")
+        out = [_word_rec(x["w"], x["t0"], x["t1"]) for x in out if re.search(r"\w", x["w"])]
+        return out, "whisper.cpp token timestamps (approximate, not forced alignment)"
+    raise KitError("unknown transcript format: give {words: [...]} or whisper.cpp full JSON")
+
+
+def kinetic_source(ct):
+    """(words in graphic seconds, provenance). Explicit words are graphic times unless `from` is given."""
+    if ct.get("transcript"):
+        words, timing = words_from_transcript(ct["transcript"])
+        src = str(ct["transcript"])
+    elif isinstance(ct.get("words"), list) and ct["words"]:
+        words, timing, src = [], "explicit word timings", "content"
+        for x in ct["words"]:
+            if not isinstance(x, dict) or x.get("w", x.get("word")) is None or x.get("t0") is None:
+                raise KitError("words entries need {w, t0, t1}")
+            words.append(_word_rec(x.get("w", x.get("word")), x["t0"], x.get("t1")))
+    else:
+        raise KitError("kinetic_words needs words [{w, t0, t1}] or transcript (+ from, to)")
+    t_from = float(ct.get("from", 0) or 0)
+    t_to = float(ct["to"]) if ct.get("to") is not None else None
+    words = sorted((w for w in words if w["t0"] >= t_from - 1e-6 and (t_to is None or w["t0"] < t_to)), key=lambda w: w["t0"])
+    for w in words:
+        w["t0"], w["t1"] = round(w["t0"] - t_from, 4), round(min(w["t1"], t_to if t_to is not None else w["t1"]) - t_from, 4)
+    if not words:
+        raise KitError("no words in the chosen span")
+    return words, {"source": src, "timing": timing, "from": t_from, "to": t_to}
+
+
+def _display(w):
+    return re.sub(r"[,.;:…]+$", "", w) or w
+
+
+def _norm(w):
+    return re.sub(r"[^\w']", "", w.lower())
+
+
+def key_value(keys, f, dflt=1.0):
+    """A keyed property at frame f, linearly interpolated (the renderer eases, but never crosses zero between keys)."""
+    if not keys:
+        return dflt
+    if f <= keys[0]["f"]:
+        return keys[0]["v"]
+    for a, b in zip(keys, keys[1:]):
+        if a["f"] <= f < b["f"]:
+            return a["v"] + (b["v"] - a["v"]) * (f - a["f"]) / max(1e-9, b["f"] - a["f"])
+    return keys[-1]["v"]
+
+
+def word_visible(L, f):
+    a = L.get("animate") or {}
+    return key_value(a.get("opacity"), f) > 0 and key_value(a.get("fade"), f) > 0
+
+
+def c_kinetic_words(k, ct):
+    words, prov = kinetic_source(ct)
+    cap = int(ct.get("max_on_screen", 4))
+    if not 1 <= cap <= 8:
+        raise KitError("max_on_screen must be 1-8")
+    emph = ct.get("emphasis") or []
+    emph_words = {_norm(e) for e in emph if isinstance(e, str)}
+    emph_idx = {e for e in emph if isinstance(e, int)}
+    kin = dict(k.kit("kinetic", {}) or {})
+    font = kin.get("font") or k.font("display")
+    efont = kin.get("emphasis_font") or KINETIC_BOLDER.get(font, font)
+    escale = clamp(float(kin.get("emphasis_scale", 1.3)), 1.0, 1.8)
+    case = k.tcase("display")
+    track = k.track("display")
+    V = k.vertical
+    size = float(ct.get("size", 132 if V else 108))
+    maxw = k.X(0.78 if V else 0.60)
+    max_lines = 3 if V else 2
+    pos = ct.get("position") or "auto"
+    ys = {"upper": 0.30 if V else 0.28, "middle": 0.42 if V else 0.50, "lower": 0.62 if V else 0.72}
+    if pos == "auto":
+        pos = "middle" if V else "lower"
+    if pos not in ys:
+        raise KitError("position must be auto, upper, middle or lower")
+    yc = k.Y(ys[pos])
+    ink = k.ink
+    if k.opaque:
+        e_col = ensure_contrast(k.pal["subject"], k.pal["ground"], 4.5)
+    else:
+        e_col = ensure_contrast(mix(k.pal["subject"], "#ffffff", 0.3), "#1c1c1c", 4.5)
+    e_col = kin.get("emphasis_color") and k.c(kin["emphasis_color"]) or e_col
+    for i, w in enumerate(words):
+        w["text"] = _display(w["w"])
+        w["emph"] = _norm(w["w"]) in emph_words or i in emph_idx
+        w["size"] = round(size * (escale if w["emph"] else 1.0), 1)
+        w["font"] = efont if w["emph"] else font
+    mets = text_metrics([{"text": w["text"], "font": w["font"], "size": w["size"], "tracking": track, "case": case} for w in words])
+    for w, m in zip(words, mets):
+        w["width"], w["asc"], w["desc"] = m["width"], m.get("ascent", w["size"] * 0.8), m.get("descent", w["size"] * 0.25)
+    space = size * 0.3
+
+    def lines_of(ws):
+        lines, cur, cw = [], [], 0.0
+        for w in ws:
+            add = w["width"] + (space if cur else 0)
+            if cur and cw + add > maxw:
+                lines.append(cur)
+                cur, cw = [w], w["width"]
+            else:
+                cur.append(w)
+                cw += add
+        if cur:
+            lines.append(cur)
+        return lines
+
+    phrases, cur = [], []
+    for i, w in enumerate(words):
+        if cur:
+            prev = cur[-1]
+            brk = (len(cur) >= cap or w["t0"] - prev["t1"] >= KINETIC_GAP_S or SENTENCE_END.search(prev["w"])
+                   or (prev["w"].endswith(",") and len(cur) >= 2) or len(lines_of(cur + [w])) > max_lines)
+            if brk:
+                phrases.append(cur)
+                cur = []
+        cur.append(w)
+    phrases.append(cur)
+    for w in words:
+        if w["width"] > maxw:
+            k.warnings.append(f"kinetic_words: {w['text']!r} is wider than the line ({w['width']:.0f} > {maxw:.0f} units)")
+    pref = k.exit_pref if k.exit_pref not in (None, "legacy") else None
+    report, short = [], []
+    gone_last = 0
+    for pi, ph in enumerate(phrases):
+        lines = lines_of(ph)
+        pitch = max(w["size"] for w in ph) * 1.12
+        top = yc - pitch * (len(lines) - 1) / 2
+        for li, ln in enumerate(lines):
+            lw = sum(w["width"] for w in ln) + space * (len(ln) - 1)
+            x = k.wu / 2 - lw / 2
+            base = top + li * pitch + size * 0.3              # one baseline per line, whatever each word's size
+            for w in ln:
+                w["x"], w["y"] = x, base - (w["asc"] - w["desc"]) / 2
+                x += w["width"] + space
+        entries = []
+        for w in ph:
+            f0 = k.f(w["t0"])
+            L = k.text("display", w["text"], w["y"], x=w["x"], size=w["size"], align="left", color=e_col if w["emph"] else ink,
+                       t=w["t0"], reveal="fade", lines=[w["text"]], tracking=track, case=case, base="word", group=f"p{pi}")
+            L["font"] = w["font"]
+            a = {"opacity": [{"f": f0 - 1, "v": 0}, {"f": f0 + 2, "v": 1, "ease": "outCubic"}],
+                 "y": [{"f": f0 - 1, "v": round(w["size"] * 0.28, 2)}, {"f": f0 + KINETIC_ARRIVE_F, "v": 0, "ease": "outCubic"}]}
+            if w["emph"]:
+                a["scale"] = [{"f": f0 - 1, "v": 1.25}, {"f": f0 + 6, "v": 1.0, "ease": "outBack"}]
+            L["animate"] = a
+            L["readGroup"] = f"p{pi}"
+            w["layer"], w["f0"] = L, f0
+            entries.append({"layer": L, "kind": "text", "t": w["t0"], "enter_end_f": f0 + KINETIC_ARRIVE_F})
+        n = len(ph)
+        nxt = k.f(phrases[pi + 1][0]["t0"]) if pi + 1 < len(phrases) else None
+        lf = life.choose("fade", k.tone, "title", k.index, n, None, pref)
+        exit_f = max(1, int(round(lf["exit_s"] * k.fps)))
+        gap = min(int(round(0.12 * k.fps)), int(0.5 * k.fps) // max(1, n - 1)) if n > 1 else 0
+        spread = gap * (n - 1)
+        arrive_first, arrive_last = ph[0]["f0"] + KINETIC_ARRIVE_F, ph[-1]["f0"] + KINETIC_ARRIVE_F
+        R = int(math.ceil(life.reading_time(n) * k.fps))
+        x0 = max(k.f(ph[-1]["t1"] + KINETIC_LINGER_S), arrive_first + R, arrive_last + int(math.ceil(life.WORD_MIN_S * k.fps)))
+        G = x0 + spread + exit_f
+        squeezed = None
+        if nxt is not None and G > nxt:
+            G = nxt                                       # gone on the frame the next phrase's first word appears
+            avail = G - arrive_last
+            if avail >= 4:
+                exit_f = max(2, min(exit_f, avail * 2 // 3))
+                spread = min(spread, avail - exit_f)
+                gap = spread // max(1, n - 1)
+                lf = dict(lf, exit_s=exit_f / k.fps)
+                squeezed = "exit shortened to fit before the next phrase"
+            else:
+                lf = life.choose("fade", k.tone, "title", k.index, n, None, "cut")
+                exit_f, spread, gap = 1, 0, 0
+                squeezed = "cut: the next phrase follows at once"
+        for e in entries:
+            e["life"] = lf
+        life.choreograph(entries, G, k.fps, gap_s=gap / k.fps if n > 1 else 0.12, max_spread_s=max(spread, 0) / k.fps)
+        x_start = min(min([kk["f"] for p in ("exitY", "exitOpacity", "fade") for kk in (e["layer"]["animate"].get(p) or [])[:1]] or [G])
+                      for e in entries)
+        held = (x_start - arrive_first) / k.fps
+        rec = {"phrase": " ".join(w["text"] for w in ph), "words": n, "lines": len(lines), "t0": ph[0]["t0"], "gone_t": round(G / k.fps, 3),
+               "exit": lf["exit"], "relation": lf["relation"], "held_s": round(held, 2), "needs_s": life.reading_time(n)}
+        if squeezed:
+            rec["note"] = squeezed
+        # the audit's own measure, on this phrase alone: the phrase's reading time and each word's own minimum
+        found = [x for x in life.audit({"fps": k.fps, "frames": 0, "layers": [w["layer"] for w in ph]}) if x["kind"] == "short-hold"]
+        for x in found:
+            short.append(dict(rec, check=x["layer"], detail=x["detail"]))
+        if found:
+            k.warnings.append(f"kinetic_words: \"{rec['phrase']}\": " + "; ".join(x["detail"] for x in found)
+                              + " (the next phrase follows; slow the cut or lower max_on_screen)")
+        for r in k._pool:
+            if r["layer"] in [w["layer"] for w in ph]:
+                r["exit"] = G / k.fps
+        if len(lines) == 1 and n > 1:                    # one line: its scrim grows with the words instead of waiting empty
+            padx = SCRIM_PAD[0]
+            x0, x1 = ph[0]["x"] - padx, ph[-1]["x"] + ph[-1]["width"] + padx
+            grow, prev = [], None
+            for w in ph:
+                frac = round(min(1.0, (w["x"] + w["width"] + padx - x0) / (x1 - x0)), 4)
+                if prev is None:
+                    grow.append({"f": w["f0"] - 1, "v": frac})
+                else:
+                    grow += [{"f": max(grow[-1]["f"], w["f0"] - 1), "v": prev}, {"f": w["f0"] + 3, "v": frac, "ease": "outCubic"}]
+                prev = frac
+            k.pool_reveal = getattr(k, "pool_reveal", {})
+            k.pool_reveal[f"p{pi}"] = grow
+        report.append(rec)
+        gone_last = max(gone_last, G)
+    k.meta.setdefault("lifecycle", []).append({"kind": "kinetic", "tone": k.tone, "phrases": [
+        {"phrase": r["phrase"], "exit": r["exit"], "relation": r["relation"], "gone_t": r["gone_t"]} for r in report]})
+    # never more than max_on_screen words at once (counted from the written keys, every frame)
+    top_count = 0
+    for f in range(0, gone_last + 1):
+        vis = sum(1 for w in words if word_visible(w["layer"], f))
+        top_count = max(top_count, vis)
+    if top_count > cap:
+        raise KitError(f"kinetic_words: {top_count} words on screen at once, more than max_on_screen {cap}")
+    k.meta["kinetic"] = {**prov, "words": len(words), "phrases": report, "max_on_screen": cap, "max_visible": top_count,
+                         "short_holds": short, "emphasis": [w["text"] for w in words if w["emph"]],
+                         "onsets": [{"w": w["text"], "t0": w["t0"], "frame": w["f0"]} for w in words],
+                         "layout": {"orientation": "vertical" if V else "horizontal", "position": pos, "line_width_units": round(maxw),
+                                    "max_lines": max_lines, "size": size, "emphasis_scale": escale, "font": font, "emphasis_font": efont}}
+    return (gone_last + 1) / k.fps
+
+
 COMPONENTS = {
     "title": {"fn": c_title, "opaque": False, "job": "name the film, a part or an idea", "schema": {
         "text": "the title", "sub?": "one line under it", "reveal?": "mask-up | type | tracking | stagger-words | hand (the family's default)",
@@ -2667,16 +3960,40 @@ COMPONENTS = {
         "image": "the scan", "focus_rect": "[x, y, w, h] fractions of the image", "highlight_rects?": "[[x, y, w, h], ...]",
         "circle_rect?": "[x, y, w, h]", "label?": "typed caption"}},
     "photo_card": {"fn": c_photo_card, "opaque": True, "job": "hold one photograph", "schema": {
-        "image": "path", "caption?": "text", "focus?": "[fx, fy] kept in view", "from?": "auto (default: the family's list, rotated by index) | drop | slide | fade-up | tape | develop | none",
-        "index?": "the card's number in the film (0, 1, 2...): drives the from:auto rotation", "hold_s?": "5.5"}},
+        "image": "path (or video)", "video?": "a clip instead of image: plays inside the card from in", "in?": "seconds into the clip (video)",
+        "audio?": "video: true emits the clip's sound as a native_build role location item (muted otherwise)",
+        "caption?": "text", "focus?": "[fx, fy] kept in view, or [x, y, w, h] kept whole", "from?": "auto (default: the family's list, rotated by index) | drop | slide | fade-up | tape | develop | none",
+        "index?": "the card's number in the film (0, 1, 2...): drives the from:auto rotation", "hold_s?": "5.5",
+        "ground?": "flat | paper", "photo_exit?": "a photo exit or relation (motion_lifecycle.py vocabulary)"}},
     "photo_stack": {"fn": c_photo_stack, "opaque": True, "job": "build a set of photographs one by one", "schema": {
-        "images": "[paths] (up to 12)", "layout?": "pile (alias scatter) | stack | grid | row | strip (contact strip) | fan (the family's default)", "from?": "pile only: auto | drop | slide | fade-up | tape | develop", "order?": "[indices]", "focus?": "index to lift at the end",
+        "images": "[paths or {image, focus?: [fx, fy] | [x, y, w, h] kept whole, caption?} or {video, in?, focus?, caption?, audio?} (footage in the slot)] (up to 12)",
+        "layout?": "pile (alias scatter) | stack | grid | row | strip (contact strip) | fan (the family's default) | editorial (2-3: hero and supporting crops, no borders) | split (2: then and now) | scrapbook (2-5: taped prints and a note) | polaroid-row (2-5: polaroids with caption cards)",
+        "from?": "pile only: auto | drop | slide | fade-up | tape | develop", "order?": "[indices]", "focus?": "index to lift at the end (pile, grid...)",
+        "caption?": "editorial: one line in the negative space", "labels?": "split: [then, now] (else the images' captions)", "note?": "scrapbook: a handwritten note",
+        "ground?": "flat | paper (editorial defaults to flat)", "photo_exit?": "a photo exit or relation (motion_lifecycle.py vocabulary)",
         "gap_s?": "seconds between arrivals (1.5-3)"}},
     "map_window": {"fn": c_map_window, "opaque": True, "job": "open a window in a map onto the footage below", "schema": {
         "map": "route_map content (places) or region_highlight content (regions)", "window?": "circle | rounded", "window_rect?": "[x, y, w, h] fractions",
         "open_at_s?": "after the map has revealed", "close_at_s?": "open + 4.5"}},
     "chapter": {"fn": c_chapter, "opaque": True, "job": "start a part of the film", "schema": {
         "title": "text", "number?": "1 or '01'", "sub?": "one line", "duration_s?": "6"}},
+    "type_behind": {"fn": c_type_behind, "opaque": True, "job": "set a title behind the subject of a photograph", "schema": {
+        "text": "the title (short: two lines at most, three vertical)", "image": "the photograph (Apple Vision isolates its subject unless subject or cutout is given)",
+        "subject?": "a subject_mask.py report (photo + cut-out + measurements)", "cutout?": "an RGBA cut-out of image, same pixel size (mask source: supplied)",
+        "faces?": "[[x, y, w, h], ...] image fractions the text must never cover", "detections?": "vision_dense.swift JSONL (the reframe input): the faces of the frame nearest detections_t",
+        "detections_t?": "seconds: required when the JSONL has more than one frame", "detections_clip?": "keep only this clip's lines",
+        "position?": "auto | upper | middle | lower", "align?": "auto | center | left | right", "text_y?": "fixed block centre (fraction); refused if it covers a face or under 35 % stays readable",
+        "depth?": "0.025: extra scale of the cut-out over its photograph (0-0.08)", "push?": "0.04: the photograph's slow push", "reveal?": "mask-up | type | tracking | stagger-words",
+        "hold_s?": "4", "person?": "true: people only (person segmentation)"}},
+    "cutout_depth": {"fn": c_cutout_depth, "opaque": True, "job": "give a photograph depth: its subject moves apart from the background", "schema": {
+        "image": "the photograph", "subject?": "a subject_mask.py report", "cutout?": "an RGBA cut-out, same pixel size", "faces?": "[[x, y, w, h]] image fractions (the pivot)",
+        "depth?": "0.04: extra scale of the cut-out (0-0.08)", "push?": "0.03", "hold_s?": "5", "person?": "true: people only"}},
+    "kinetic_words": {"fn": c_kinetic_words, "opaque": False, "job": "set spoken words on screen as they are said", "schema": {
+        "words": "[{w, t0, t1}] seconds in the graphic (or the clip with from)", "transcript?": "instead of words: {words: [...]} or whisper.cpp full JSON (transcribe.py cache)",
+        "from?": "start of the span (seconds in the transcript; graphic time 0)", "to?": "end of the span",
+        "emphasis?": "[words or word indices] set larger, bolder, in the subject colour", "max_on_screen?": "4 (1-8): words visible at once",
+        "position?": "auto (horizontal lower, vertical middle) | upper | middle | lower", "size?": "80 horizontal, 96 vertical",
+        "tone?": "lifecycle tone for the phrase exits", "bg?": "ground for an opaque card"}},
     "counter": {"fn": c_counter, "opaque": True, "job": "land a number", "schema": {
         "to": "number", "from?": "0", "unit?": "text under the number", "label?": "small caps line", "decimals?": "auto", "roll_s?": "2.6", "hold_s?": "3.2"}},
 }
@@ -2690,7 +4007,7 @@ def resolve_component(name):
     return name
 
 
-def build(component, style, content, size, fps, out):
+def build(component, style, content, size, fps, out, defer_footage=False):
     name = resolve_component(component)
     comp = COMPONENTS[name]
     opaque = comp["opaque"]
@@ -2699,7 +4016,16 @@ def build(component, style, content, size, fps, out):
         opaque = True
     elif bg == "transparent" and name not in ("route_map", "globe_zoom", "region_highlight", "map_window", "document"):
         opaque = False
+    tname, tchoice = mt.resolve(style, content, name)
+    tinfo = None
+    if tname:                                            # the map's treatment: palette, labels, texture, lines, tempo; never the geography
+        style, tinfo = mt.apply(style, tname, int(content.get("index", 0) or 0), size[1] > size[0])
+        if tchoice:
+            tinfo["chosen"] = {"reasons": tchoice["reasons"], "alternative": tchoice["alternative"], "inputs": tchoice["inputs"]}
     k = K(style, size[0], size[1], fps, opaque=opaque, name=name)
+    k.treatment = tinfo
+    if tinfo:
+        k.meta["map_treatment"] = tinfo
     k.scrim = content.get("scrim", True) is not False
     if content.get("scrim") == "ground":
         k.use_ground_scrim()
@@ -2710,8 +4036,15 @@ def build(component, style, content, size, fps, out):
         k.tone = content["tone"]
     if content.get("exit"):
         k.exit_pref = content["exit"]
+    k.photo_exit_pref = content.get("photo_exit")
+    if content.get("ground") in ("flat", "paper"):
+        k.flat_ground = content["ground"] == "flat"
+    elif content.get("ground") is not None:
+        raise KitError("ground must be flat or paper")
     end = comp["fn"](k, content)
     k.end(end)
+    if not defer_footage:                                # render_component decodes after it has gated and claimed the space
+        decode_footage(k)
     return k
 
 
@@ -2888,7 +4221,16 @@ def render_component(component, style_path, content_path, out, size=(1920, 1080)
     name = out.name
     out.mkdir(parents=True, exist_ok=True)
     try:
-        k = build(component, style, content, size, fps, out)
+        k = build(component, style, content, size, fps, out, defer_footage=True)
+        fbytes = footage_estimate(k)
+        if fbytes:                                       # decoded clip frames are written before the movie: gate and claim them too
+            need_f = int(fbytes * storage_plan.MARGIN)
+            storage.gate(out, "package", need_gb=max(0.1, need_f / 1e9))
+            try:
+                with resource_ledger.claim("motion_kit", name + ":footage", need_f, str(out)):
+                    decode_footage(k)
+            except ValueError as e:
+                raise KitError(f"not enough room to decode the footage of {name} safely alongside other jobs: {e}")
         spec = k.spec()
         (out / "spec.json").write_text(json.dumps(spec, indent=1))
         win = k.meta.get("window")
@@ -2926,14 +4268,21 @@ def render_component(component, style_path, content_path, out, size=(1920, 1080)
         rman.unlink(missing_ok=True)
         cues = json.loads(cue_path.read_text())
         extra = k.meta.get("extra_cues")
+        footage_rows, location_audio = footage_manifest(k, seq_in)
         man = {"kit_version": KIT_VERSION, "component": k.component, "name": name, "size": list(size), "fps": fps, "frames": spec["frames"],
                "duration_s": round(dur, 3), "style": {"family": style["family"], "seed": style.get("seed", 0), "film": style.get("film", ""),
                                                       "hash": style_hash(style), "file": str(style_path)},
                "content": content, "honesty": k.meta.get("honesty", {}), "geodata_sources": k.meta.get("geodata_sources", []),
                "geodata_places": k.meta.get("geodata_places", []), "assets": k.meta.get("assets", []), "warnings": k.warnings + rm.get("warnings", []),
                "lifecycle": {"graphic": k.meta.get("lifecycle"), "audit": life.audit(spec)},
+               "treatment": k.meta.get("treatment"),
+               "footage": footage_rows or None,
+               "footage_bytes": sum(r["frames_bytes"] or 0 for r in footage_rows) if footage_rows else None,
+               "kinetic": k.meta.get("kinetic"),
                "timeline": k.meta.get("timeline"), "preview_t": k.meta.get("preview_t"), "window": {kk: vv for kk, vv in (win or {}).items() if kk != "matte"} or None,
-               "attribution": geodata.ATTRIBUTION if k.meta.get("geodata_sources") else None,
+               "attribution": ((k.meta["map_treatment"]["attribution"] if k.meta.get("map_treatment") else geodata.ATTRIBUTION)
+                               if k.meta.get("geodata_sources") else None),
+               "map_treatment": ({**k.meta["map_treatment"], "derived": k.meta.get("map_treatment_derived")} if k.meta.get("map_treatment") else None),
                "renderer": {"layers": len(rm.get("layers", [])), "fonts": rm.get("fonts", [])},
                "spec": "spec.json", "movie": None if spec_only else mov.name, "note": k.meta.get("note")}
         (out / "manifest.json").write_text(json.dumps(man, indent=1))
@@ -2949,6 +4298,8 @@ def render_component(component, style_path, content_path, out, size=(1920, 1080)
                 a["src"] = "sfx.wav"
             man["sfx"] = {"palette": pal, "events": len(rep["events"]), "dropped": len(rep["dropped"]), "stem": "sfx.wav"}
             (out / "manifest.json").write_text(json.dumps(man, indent=1))
+        if location_audio:                               # the clips' own sound: separate, authentic, editable
+            pkg.setdefault("audio", []).extend(location_audio)
         (out / "package.json").write_text(json.dumps(pkg, indent=1))
         if do_preview:
             preview(out)
@@ -2969,6 +4320,28 @@ def cmd_families(a):
     return 0
 
 
+def cmd_treatments(a):
+    if a.family or a.tone or a.film_type or a.purpose:
+        ch = mt.choose_treatment(a.family, a.film_type, a.tone, a.purpose, a.index)
+        if a.json:
+            print(json.dumps(ch, indent=1))
+        else:
+            print(f"{ch['treatment']} (variant {ch['variant']}; runner-up {ch['alternative']})")
+            for r in ch["reasons"]:
+                print(f"  because {r}")
+        return 0
+    rows = mt.describe()
+    if a.json:
+        print(json.dumps(rows, indent=1))
+        return 0
+    for r in rows:
+        print(f"{r['name']:26s} {r['about']}")
+        print(f"{'':26s} for {r['for']}; labels {r['labels']}; {r['lines']}; {r['tempo']}")
+    print("set map.treatment in the style (a name or auto), or \"treatment\" in a map's content; no urban treatment "
+          "(Natural Earth has no city-scale streets or blocks)")
+    return 0
+
+
 def cmd_components(a):
     for n, c in COMPONENTS.items():
         print(f"{n}: {c['job']}")
@@ -2980,6 +4353,17 @@ def cmd_components(a):
 
 def cmd_style(a):
     st = make_style(a.family, a.seed, a.name)
+    if a.tone:
+        st["motion"]["tone"] = a.tone
+    if a.film_type:
+        st["film_type"] = a.film_type
+    if a.map_treatment and a.map_treatment != "none":
+        if a.map_treatment == "auto":                    # fixed once for the film, so every map agrees
+            ch = mt.choose_treatment(a.family, a.film_type, a.tone)
+            st["map"]["treatment"], st["map"]["treatment_reasons"] = ch["treatment"], ch["reasons"]
+        else:
+            mt.get(a.map_treatment)
+            st["map"]["treatment"] = a.map_treatment
     h = check_history(st, a.allow_same)
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -3008,12 +4392,23 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("families").set_defaults(fn=cmd_families)
     sub.add_parser("components").set_defaults(fn=cmd_components)
+    t = sub.add_parser("treatments")
+    t.add_argument("--family", choices=sorted(FAMILIES))
+    t.add_argument("--tone")
+    t.add_argument("--film-type")
+    t.add_argument("--purpose")
+    t.add_argument("--index", type=int, default=0)
+    t.add_argument("--json", action="store_true")
+    t.set_defaults(fn=cmd_treatments)
     s = sub.add_parser("style")
     s.add_argument("--family", required=True, choices=sorted(FAMILIES))
     s.add_argument("--seed", type=int, default=0)
     s.add_argument("--name", help="the film's name (recorded in the style and the history)")
     s.add_argument("--project")
     s.add_argument("--allow-same", action="store_true")
+    s.add_argument("--map-treatment", help="a treatment name, auto (chosen from family, --film-type and --tone) or none (the family's own map)")
+    s.add_argument("--film-type")
+    s.add_argument("--tone")
     s.add_argument("--out", required=True)
     s.set_defaults(fn=cmd_style)
     r = sub.add_parser("render")
@@ -3036,7 +4431,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         return a.fn(a)
-    except (KitError, geodata.GeodataError, storage.StorageRefused) as e:
+    except (KitError, geodata.GeodataError, storage.StorageRefused, mt.TreatmentError) as e:
         print(f"motion_kit: {e}", file=sys.stderr)
         return 2
 

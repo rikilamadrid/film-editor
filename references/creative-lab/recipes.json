@@ -65,8 +65,8 @@
   {
    "id": "type.kinetic-words",
    "category": "typography",
-   "title": "Kinetic words timed to speech or beat",
-   "purpose": "Key words of a line appear as they are said or on the beat, so the phrase lands with the voice or music.",
+   "title": "Kinetic words timed to speech",
+   "purpose": "The words of a line appear as they are said, grouped into short phrases that clear on the speaker's pauses, with the key words set larger, bolder and in the film's subject colour.",
    "fit": {
     "intents": [
      "rhythm",
@@ -80,35 +80,90 @@
     ]
    },
    "needs": [
-    "dialogue|music"
+    "dialogue"
    ],
    "avoid": "Long sentences, solemn or intimate moments, anything already subtitled.",
-   "source_conditions": "A transcript with word times (transcribe.py) or music beats (music_analysis.py); at most one phrase on screen.",
+   "source_conditions": "Word times: whisper.cpp full JSON from transcribe.py's cache (token timestamps, approximate) or an explicit words list checked by ear; a short span (one or two sentences).",
    "parameters": {
-    "reveal": "words",
-    "stagger_f": "3-6 per word",
-    "exit": "pass-through (lift) on energetic films"
+    "max_on_screen": "4 (2-4 for fast speech)",
+    "emphasis": "1-2 words per phrase",
+    "phrase_break": "pause >= 0.6 s, sentence or clause end, line full",
+    "exit": "lifecycle by tone (mirror fade, pass-through lift; cut when the next phrase follows at once)"
    },
    "routes": {
-    "kit": "motion_kit.py render title reveal stagger-words",
+    "kit": "motion_kit.py render kinetic_words",
     "native": "AE text animator range selector by words: planned",
-    "independent": "motion_render.swift staggerBy word"
+    "independent": "motion_kit (one text layer per word, onset on its frame)"
    },
    "implements": [
-    "motion.title",
+    "motion.kinetic_words",
     "card:GR2",
-    "card:SD2"
+    "card:SD2",
+    "script:scripts/transcribe.py"
    ],
    "formats": [
     "horizontal",
     "vertical"
    ],
    "resources": "light",
-   "limits": "Word timing must be supplied by hand.",
+   "limits": "whisper.cpp token times are estimates, not forced alignment: check onsets by ear on the cut. Speech faster than the reading rule is reported (short_holds), not slowed. No beat (music) timing yet.",
    "licensing": "original implementation; no third-party assets",
    "references": [],
-   "validation": "Words reveal is K-tested; timing to transcript words is manual: no word-aligned automation yet.",
-   "status": "experimental"
+   "validation": "K: tests/test_footage_compositions.py: onsets within one frame of the word times in 16:9 and 9:16, never more than max_on_screen words, lifecycle audit clean on paused speech and short holds reported on fast speech, transcript parsing; rendered onset frame checked on macOS.",
+   "status": "working"
+  },
+  {
+   "id": "type.behind-subject",
+   "category": "typography",
+   "title": "Title behind the subject",
+   "purpose": "A big word set between a photograph and its cut-out, so the subject stands in front of the title: the person owns the frame and the title still reads.",
+   "fit": {
+    "intents": [
+     "introduce",
+     "reveal",
+     "memory"
+    ],
+    "tones": [
+     "calm",
+     "nostalgic",
+     "neutral",
+     "energetic"
+    ]
+   },
+   "needs": [
+    "photo",
+    "subject"
+   ],
+   "avoid": "Group photographs, faces in the only place the text could go, long titles (the subject hides too much), fine hair against a busy ground.",
+   "source_conditions": "A single clear subject with ground beside it; at least 35 % of the text must stay readable in front of the cut-out and it never crosses a face region.",
+   "parameters": {
+    "text": "one to four words",
+    "position": "auto|upper|middle|lower",
+    "depth": "0.02-0.04",
+    "tone": "the film's tone (title lifecycle)"
+   },
+   "routes": {
+    "kit": "motion_kit.py render type_behind",
+    "native": "AE registered_pair with type_between (experimental, not run natively)",
+    "independent": "subject_mask.py (Apple Vision) + motion_render.swift: photo, text, cut-out layers"
+   },
+   "implements": [
+    "motion.type_behind",
+    "lab-subject-mask",
+    "script:scripts/subject_mask.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Placement estimates text width; readable share is measured on the matte, not on rendered glyphs; the face region is assumed (top quarter of the subject) when no face boxes are known; one subject.",
+   "licensing": "original implementation; no third-party assets",
+   "references": [
+    "references/motion-kit.md#subject-aware-photographs-type_behind-cutout_depth"
+   ],
+   "validation": "K: tests/test_subject_mask.py — readable-ratio refusal, face avoidance, layer order, both orientations and a clean lifecycle audit on generated fixtures; on macOS the strict safe-area render check and a real Vision run on a generated figure. No real photographs or production yet.",
+   "status": "working"
   },
   {
    "id": "lower-third.character",
@@ -139,7 +194,7 @@
    },
    "routes": {
     "kit": "motion_kit.py render lower_third",
-    "native": "Premiere graphics track; AE lower_third_reveal (experimental)",
+    "native": "Premiere graphics track; AE ae-lower-third-reveal (native-verified)",
     "independent": "motion_kit"
    },
    "implements": [
@@ -187,12 +242,14 @@
    "routes": {
     "kit": "lower_third over a held frame",
     "native": "Premiere Frame Hold segment (manual) + graphic",
-    "independent": "render frame hold"
+    "independent": "transition_render.py render freeze-intro (held frame with a 5 % push) + motion_kit lower_third laid over separately"
    },
    "implements": [
     "card:MO3",
     "motion.lower_third",
-    "script:scripts/transition_select.py"
+    "script:scripts/transition_select.py",
+    "lab-transition-render",
+    "script:scripts/transition_render.py"
    ],
    "formats": [
     "horizontal",
@@ -202,8 +259,8 @@
    "limits": "Native Frame Hold is not automated through the connector.",
    "licensing": "original implementation; no third-party assets",
    "references": [],
-   "validation": "Selection is tested (transition_select); the native held-frame route is unproved (capability matrix: freeze frames D rendered / M native).",
-   "status": "experimental"
+   "validation": "K: tests/test_transition_render.py renders it from synthetic sources (frame count, cut frame, cues). Independent ffmpeg render, not a native Premiere transition; not yet used in a production. The lower third is the kit's, laid over separately.",
+   "status": "working"
   },
   {
    "id": "chapter.card",
@@ -347,7 +404,7 @@
   {
    "id": "photo.accumulate",
    "category": "photography",
-   "title": "Accumulating photographs (stack, grid, strip, fan)",
+   "title": "Accumulating photographs (pile, grid, strip, fan)",
    "purpose": "Many photographs of one tradition or trip build up into a whole, instead of a slideshow.",
    "fit": {
     "intents": [
@@ -368,11 +425,12 @@
    "source_conditions": "Three to twelve photographs with a shared subject or event; varied orientation helps.",
    "parameters": {
     "layout": "pile|grid|strip|fan",
-    "index": "film order, so stacks vary"
+    "index": "film order, so stacks vary",
+    "tone": "chooses the cards' entrance-matched exits"
    },
    "routes": {
     "kit": "motion_kit.py render photo_stack",
-    "native": "Photoshop ps-masked-collage / ps-smart-object-layout (experimental)",
+    "native": "Photoshop ps-masked-collage (native-verified) / ps-smart-object-layout (experimental)",
     "independent": "motion_kit"
    },
    "implements": [
@@ -386,10 +444,244 @@
     "vertical"
    ],
    "resources": "light",
-   "limits": "Consecutive stills must not share one treatment.",
+   "limits": "Consecutive stills must not share one treatment: check with motion_lifecycle.py variety --photos.",
    "licensing": "original implementation; no third-party assets",
    "references": [],
-   "validation": "K: kit tests; Photoshop layouts experimental.",
+   "validation": "K: kit tests; cards leave by entrance-matched exits in choreographed order (tests/test_photo_compositions.py); Photoshop layouts experimental.",
+   "status": "working"
+  },
+  {
+   "category": "photography",
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "status": "working",
+   "id": "photo.editorial",
+   "title": "Editorial spread (hero and supporting crops)",
+   "purpose": "One photograph leads and two crops support it, with negative space and no borders: a magazine page, not a slideshow.",
+   "fit": {
+    "intents": [
+     "memory",
+     "introduce",
+     "reveal"
+    ],
+    "tones": [
+     "calm",
+     "neutral",
+     "nostalgic"
+    ]
+   },
+   "needs": [
+    "photos>=2"
+   ],
+   "avoid": "Photographs of equal weight; low-resolution scans that cannot take a large hero crop.",
+   "source_conditions": "A clear lead photograph and one or two details; give each a focus box so every crop keeps its subject.",
+   "parameters": {
+    "layout": "editorial",
+    "images": "2-3, hero first, each {image, focus: [x, y, w, h]}",
+    "caption": "one line in the negative space"
+   },
+   "routes": {
+    "kit": "motion_kit.py render photo_stack layout editorial",
+    "native": "none",
+    "independent": "motion_kit"
+   },
+   "implements": [
+    "motion.photo_stack",
+    "card:PH4"
+   ],
+   "limits": "Two or three images only; flat ground by default.",
+   "validation": "K: kit tests in 16:9 and 9:16, focus boxes never cropped, lifecycle audit and a transparent last frame (tests/test_photo_compositions.py)."
+  },
+  {
+   "category": "photography",
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "status": "working",
+   "id": "photo.then-now",
+   "title": "Then and now split",
+   "purpose": "Two photographs of one place or person, years apart, side by side (stacked when vertical) so the change is the story.",
+   "fit": {
+    "intents": [
+     "time-jump",
+     "reveal",
+     "memory"
+    ],
+    "tones": [
+     "calm",
+     "neutral",
+     "nostalgic",
+     "energetic"
+    ]
+   },
+   "needs": [
+    "photos>=2"
+   ],
+   "avoid": "Photographs that do not share a subject or viewpoint; more than two moments.",
+   "source_conditions": "Two photographs of the same subject; the dates are known (labels are the editor's claim, verify them).",
+   "parameters": {
+    "layout": "split",
+    "labels": "[then, now]",
+    "images": "exactly 2, with focus boxes"
+   },
+   "routes": {
+    "kit": "motion_kit.py render photo_stack layout split",
+    "native": "none",
+    "independent": "motion_kit"
+   },
+   "implements": [
+    "motion.photo_stack"
+   ],
+   "limits": "Exactly two images; no wipe between them (use photo.video-match for a dissolve).",
+   "validation": "K: kit tests in 16:9 and 9:16, focus boxes never cropped, lifecycle audit (tests/test_photo_compositions.py)."
+  },
+  {
+   "category": "photography",
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "status": "working",
+   "id": "photo.scrapbook",
+   "title": "Scrapbook page with a handwritten note",
+   "purpose": "Taped prints at slight angles and a handwritten note: a personal, made-by-hand page for family and trip memories.",
+   "fit": {
+    "intents": [
+     "memory",
+     "emotion"
+    ],
+    "tones": [
+     "nostalgic",
+     "calm",
+     "comedic"
+    ]
+   },
+   "needs": [
+    "photos>=2"
+   ],
+   "avoid": "Formal or tense films; documentary evidence that must read as neutral.",
+   "source_conditions": "Two to five snapshots of one occasion; the note is a short line in the family's voice, never an invented quote.",
+   "parameters": {
+    "layout": "scrapbook",
+    "note": "a short line",
+    "images": "2-5"
+   },
+   "routes": {
+    "kit": "motion_kit.py render photo_stack layout scrapbook",
+    "native": "none",
+    "independent": "motion_kit"
+   },
+   "implements": [
+    "motion.photo_stack",
+    "card:PH4"
+   ],
+   "limits": "At most five prints; overlapping cards are moved off each other's focus boxes.",
+   "validation": "K: kit tests (no card or note covers an earlier card's focus box, tape peels before its print, lifecycle audit, render check) in tests/test_photo_compositions.py."
+  },
+  {
+   "category": "photography",
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "status": "working",
+   "id": "photo.polaroid-row",
+   "title": "Polaroid row with caption cards",
+   "purpose": "Polaroids develop one after another in a row, each with its own typed caption card: names, places or days.",
+   "fit": {
+    "intents": [
+     "memory",
+     "introduce",
+     "rhythm"
+    ],
+    "tones": [
+     "nostalgic",
+     "calm",
+     "neutral"
+    ]
+   },
+   "needs": [
+    "photos>=2"
+   ],
+   "avoid": "Captions that are guesses; more than five moments.",
+   "source_conditions": "Two to five photographs with short, verified captions; square crops keep each focus box whole.",
+   "parameters": {
+    "layout": "polaroid-row",
+    "images": "2-5 {image, focus?, caption?}"
+   },
+   "routes": {
+    "kit": "motion_kit.py render photo_stack layout polaroid-row",
+    "native": "none",
+    "independent": "motion_kit"
+   },
+   "implements": [
+    "motion.photo_stack"
+   ],
+   "limits": "Square crops only; leaves by fade-to-paper (or a fade).",
+   "validation": "K: kit tests in 16:9 and 9:16, focus boxes never cropped, lifecycle audit and a transparent last frame (tests/test_photo_compositions.py)."
+  },
+  {
+   "id": "photo.footage-in-frame",
+   "category": "photography",
+   "title": "Moving footage inside a photograph's frame",
+   "purpose": "A clip plays inside a print, polaroid or editorial crop beside stills, so a page of memories breathes: same border, tape, tilt and exit as the photographs.",
+   "fit": {
+    "intents": [
+     "memory",
+     "introduce",
+     "rhythm",
+     "time-jump"
+    ],
+    "tones": [
+     "nostalgic",
+     "calm",
+     "neutral",
+     "energetic"
+    ]
+   },
+   "needs": [
+    "video"
+   ],
+   "avoid": "Busy clips with camera shake in small slots; more than two moving slots in one composition; a clip whose sound matters more than its picture.",
+   "source_conditions": "A few seconds of steady footage per slot from `in`; a focus box (reframe.py) for the subject; the clip's own sound only as the location item it emits.",
+   "parameters": {
+    "slot": "{video, in, focus?: [x, y, w, h], caption?, audio?: true}",
+    "layouts": "photo_card, photo_stack editorial | split | scrapbook | polaroid-row (and pile, grid...)",
+    "audio": "muted in the graphic; audio: true emits a native_build role location item"
+   },
+   "routes": {
+    "kit": "motion_kit.py render photo_stack (a {video} slot) or photo_card {video}",
+    "native": "Premiere nested clip under a matte: planned",
+    "independent": "motion_render.swift photo layer frames (decoded with ffmpeg)"
+   },
+   "implements": [
+    "motion.photo_stack",
+    "motion.photo_card"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "medium",
+   "limits": "Frames are decoded to JPEG in the graphic's assets (about 0.1-0.3 MB a frame); a clip at another frame rate is resampled to the graphic's; a clip shorter than its slot holds its last frame (warned).",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "validation": "K: tests/test_footage_compositions.py: frame-coded synthetic clips in editorial and polaroid-row slots show the exact clip frame at sampled graphic frames (stills and the ProRes 4444 movie), focus block whole, transparent outside the slots, location audio item.",
    "status": "working"
   },
   {
@@ -461,31 +753,37 @@
     "subject"
    ],
    "avoid": "Group photographs with overlapping people; low-resolution scans where the cut-out edge shows.",
-   "source_conditions": "A clean subject edge (ps-subject-isolate) and enough background to fill behind it.",
+   "source_conditions": "One clear subject with a clean edge; the subject at most about half the frame, and enough background around it (subject_mask.py refuses no subject or coverage outside 1-90 %).",
    "parameters": {
-    "parallax_px": "20-60",
-    "type_behind": "optional"
+    "depth": "0.02-0.06 extra scale of the cut-out (2.5D)",
+    "push": "0.03-0.05",
+    "type_behind": "optional (type.behind-subject)"
    },
    "routes": {
-    "kit": "none",
-    "native": "Photoshop ps-subject-isolate + AE ae-parallax-depth (experimental)",
-    "independent": "planned (macOS Vision subject mask)"
+    "kit": "motion_kit.py render cutout_depth (content image, or subject / cutout)",
+    "native": "Photoshop ps-subject-isolate (experimental) + AE ae-parallax-depth (native-verified)",
+    "independent": "subject_mask.py (Apple Vision matte and cut-out) + motion_render.swift image layers"
    },
    "implements": [
+    "motion.cutout_depth",
+    "lab-subject-mask",
     "ps-subject-isolate",
     "ae-parallax-depth",
-    "card:PH6"
+    "card:PH6",
+    "script:scripts/subject_mask.py"
    ],
    "formats": [
     "horizontal",
     "vertical"
    ],
    "resources": "light",
-   "limits": "Needs native validation.",
+   "limits": "One subject; Vision masks are soft at hair and fur (flagged, not fixed); the photograph still holds the subject behind the cut-out, so depth stays small and the cut-out is pinned at the face; no native Adobe validation.",
    "licensing": "original implementation; no third-party assets",
-   "references": [],
-   "validation": "Offline tests only; not run natively in Photoshop or After Effects.",
-   "status": "experimental"
+   "references": [
+    "references/motion-kit.md#subject-aware-photographs-type_behind-cutout_depth"
+   ],
+   "validation": "K: tests/test_subject_mask.py — Python layer with a fake mask on generated fixtures (Linux CI), plus on macOS a real Vision run on a generated figure and a rendered frame proving the cut-out covers its own subject through the parallax. No real photographs or production yet; the Adobe route remains untested natively.",
+   "status": "working"
   },
   {
    "id": "photo.video-match",
@@ -517,11 +815,13 @@
    "routes": {
     "kit": "photo_card + xfade",
     "native": "Premiere frame hold + Cross Dissolve",
-    "independent": "ffmpeg xfade"
+    "independent": "transition_render.py render photo-video (photo held registered on the subject, then xfade into footage)"
    },
    "implements": [
     "card:PH5",
-    "script:scripts/transition_select.py"
+    "script:scripts/transition_select.py",
+    "lab-transition-render",
+    "script:scripts/transition_render.py"
    ],
    "formats": [
     "horizontal",
@@ -531,8 +831,8 @@
    "limits": "",
    "licensing": "original implementation; no third-party assets",
    "references": [],
-   "validation": "Selection tested (transition_select); registration is manual.",
-   "status": "experimental"
+   "validation": "K: tests/test_transition_render.py renders it from synthetic sources (frame count, cut frame, registration error recorded). Independent ffmpeg render, not a native Premiere transition; not yet used in a production.",
+   "status": "working"
   },
   {
    "id": "annotate.evidence",
@@ -850,8 +1150,8 @@
   {
    "id": "map.style-select",
    "category": "cartography",
-   "title": "Map style chosen from the film's identity",
-   "purpose": "Pick the map language from the art direction (archive-desk, field-notebook, clean-editorial, night-atlas, sand-relief, travel-journal) rather than one house map.",
+   "title": "Map treatment chosen from the film's identity",
+   "purpose": "Pick the map's cartographic treatment (minimal-editorial, analogue-atlas, topographic, documentary, vintage-postcard, contemporary-infographic) from the family, film type, tone and purpose, with reasons, rather than one house map; one treatment per film, varied per graphic.",
    "fit": {
     "intents": [
      "place-change",
@@ -869,28 +1169,230 @@
     "place"
    ],
    "avoid": "",
-   "source_conditions": "The film's art-direction.json family.",
+   "source_conditions": "The film's art-direction.json (family, motion.tone, film_type) or explicit treatment names.",
    "parameters": {
-    "family": "see motion_kit.py families"
+    "map.treatment": "a treatment name | auto | none (the family's own map)",
+    "treatment": "per-graphic override in content",
+    "purpose": "orientation|journey|arrival|comparison|data|terrain|memory",
+    "index": "graphic number: picks the variant"
    },
    "routes": {
-    "kit": "motion_kit.py style --family",
+    "kit": "motion_kit.py treatments [--family --tone --film-type --purpose]; motion_kit.py style --map-treatment auto",
     "native": "none",
-    "independent": "motion_kit"
+    "independent": "motion_kit + map_treatments"
    },
    "implements": [
     "card:MP2",
-    "card:GR1"
+    "card:GR1",
+    "script:scripts/map_treatments.py"
    ],
    "formats": [
     "horizontal",
     "vertical"
    ],
    "resources": "light",
-   "limits": "Satellite, topographic relief beyond Natural Earth rasters and vintage postcard treatments are not built yet.",
+   "limits": "Natural Earth only (public domain): no satellite imagery, no street or block-level (urban) maps, no OpenStreetMap data; relief is Natural Earth shaded relief at 30 px per degree, so tight city views soften; the selector is a scored table, not a learned model.",
    "licensing": "original implementation; no third-party assets",
-   "references": [],
-   "validation": "K: six families with map treatments.",
+   "references": [
+    "references/motion-kit.md#map-treatments"
+   ],
+   "validation": "K: tests/test_map_treatments.py (selection, geography invariance, vertical composition; renders on macOS) and stills rendered from real Natural Earth data; no production yet.",
+   "status": "working"
+  },
+  {
+   "id": "map.treatment-editorial",
+   "category": "cartography",
+   "title": "Editorial and infographic map treatments",
+   "purpose": "A flat map that informs without decoration: minimal-editorial (quiet, thin lines) or contemporary-infographic (solid fills, bold plates).",
+   "fit": {
+    "intents": [
+     "introduce",
+     "place-change",
+     "contrast"
+    ],
+    "tones": [
+     "neutral",
+     "energetic",
+     "comedic",
+     "calm"
+    ]
+   },
+   "needs": [
+    "place"
+   ],
+   "avoid": "Nostalgic or archival films, where a flat digital map breaks the period feel.",
+   "source_conditions": "Verified places or Natural Earth country names; Natural Earth geodata fetched (geodata.py fetch).",
+   "parameters": {
+    "treatment": "minimal-editorial|contemporary-infographic"
+   },
+   "routes": {
+    "kit": "map.treatment minimal-editorial in the style, or content treatment, then motion_kit.py render route_map|region_highlight|globe_zoom|map_window",
+    "native": "none",
+    "independent": "motion_kit + map_treatments"
+   },
+   "implements": [
+    "motion.route_map",
+    "motion.region_highlight",
+    "card:MP2",
+    "script:scripts/map_treatments.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "No relief or texture by design; infographic fills hide terrain.",
+   "licensing": "Natural Earth: public domain; generated textures are original",
+   "references": [
+    "references/motion-kit.md#map-treatments"
+   ],
+   "validation": "K: tests/test_map_treatments.py (spec checks anywhere, frame renders on macOS) and stills from real Natural Earth data; no production yet.",
+   "status": "working"
+  },
+  {
+   "id": "map.treatment-atlas",
+   "category": "cartography",
+   "title": "Analogue atlas and vintage postcard map treatments",
+   "purpose": "A printed or remembered map: analogue-atlas (cream paper, engraved water lines, serif labels, graticule) or vintage-postcard (warm duotone relief, stamp labels, deckled border).",
+   "fit": {
+    "intents": [
+     "place-change",
+     "memory",
+     "introduce"
+    ],
+    "tones": [
+     "nostalgic",
+     "calm",
+     "comedic"
+    ]
+   },
+   "needs": [
+    "place"
+   ],
+   "avoid": "Tense or data-led moments; using both treatments in one film.",
+   "source_conditions": "Verified places or Natural Earth country names; Natural Earth geodata fetched (geodata.py fetch).",
+   "parameters": {
+    "treatment": "analogue-atlas|vintage-postcard"
+   },
+   "routes": {
+    "kit": "map.treatment analogue-atlas in the style, or content treatment, then motion_kit.py render route_map|region_highlight|globe_zoom|map_window",
+    "native": "none",
+    "independent": "motion_kit + map_treatments"
+   },
+   "implements": [
+    "motion.route_map",
+    "motion.region_highlight",
+    "card:MP2",
+    "script:scripts/map_treatments.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Textures are generated (paper, hatching, deckle), not scanned; the postcard's relief is Natural Earth shaded relief graded warm.",
+   "licensing": "Natural Earth: public domain; generated textures are original",
+   "references": [
+    "references/motion-kit.md#map-treatments"
+   ],
+   "validation": "K: tests/test_map_treatments.py (spec checks anywhere, frame renders on macOS) and stills from real Natural Earth data; no production yet.",
+   "status": "working"
+  },
+  {
+   "id": "map.treatment-relief",
+   "category": "cartography",
+   "title": "Topographic map treatment (stepped relief)",
+   "purpose": "Show terrain where it matters (mountains, passes, overland journeys): banded hillshade with contour-like lines over pale land and blue water.",
+   "fit": {
+    "intents": [
+     "place-change",
+     "introduce"
+    ],
+    "tones": [
+     "calm",
+     "neutral",
+     "nostalgic"
+    ]
+   },
+   "needs": [
+    "place"
+   ],
+   "avoid": "Claiming heights or contour intervals: the bands are stepped shading, not elevation.",
+   "source_conditions": "Verified places or Natural Earth country names; Natural Earth geodata fetched (geodata.py fetch).",
+   "parameters": {
+    "treatment": "topographic"
+   },
+   "routes": {
+    "kit": "map.treatment topographic in the style, or content treatment, then motion_kit.py render route_map|region_highlight|globe_zoom|map_window",
+    "native": "none",
+    "independent": "motion_kit + map_treatments"
+   },
+   "implements": [
+    "motion.route_map",
+    "motion.region_highlight",
+    "card:MP2",
+    "script:scripts/map_treatments.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Derived with ffmpeg from Natural Earth shaded relief (no elevation data in the kit), so the lines are contour-like, not contours; 30 px per degree softens below about 15 degrees across.",
+   "licensing": "Natural Earth: public domain; generated textures are original",
+   "references": [
+    "references/motion-kit.md#map-treatments"
+   ],
+   "validation": "K: tests/test_map_treatments.py (derived rasters reproducible by source SHA-256; frame renders on macOS) and stills from real Natural Earth data; no production yet.",
+   "status": "experimental"
+  },
+  {
+   "id": "map.treatment-documentary",
+   "category": "cartography",
+   "title": "Documentary map treatment (dark evidence map)",
+   "purpose": "The map as evidence: dark ground, dimmed relief, a glowing subject and a strong route.",
+   "fit": {
+    "intents": [
+     "place-change",
+     "contrast",
+     "reveal"
+    ],
+    "tones": [
+     "tense",
+     "neutral",
+     "energetic"
+    ]
+   },
+   "needs": [
+    "place"
+   ],
+   "avoid": "Light, personal or comedic films; glowing every element (one subject glows).",
+   "source_conditions": "Verified places or Natural Earth country names; Natural Earth geodata fetched (geodata.py fetch).",
+   "parameters": {
+    "treatment": "documentary"
+   },
+   "routes": {
+    "kit": "map.treatment documentary in the style, or content treatment, then motion_kit.py render route_map|region_highlight|globe_zoom|map_window",
+    "native": "none",
+    "independent": "motion_kit + map_treatments"
+   },
+   "implements": [
+    "motion.route_map",
+    "motion.region_highlight",
+    "card:MP2",
+    "script:scripts/map_treatments.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Glow is a renderer effect; very small regions can bloom past their borders at low resolution.",
+   "licensing": "Natural Earth: public domain; generated textures are original",
+   "references": [
+    "references/motion-kit.md#map-treatments"
+   ],
+   "validation": "K: tests/test_map_treatments.py (spec checks anywhere, frame renders on macOS) and stills from real Natural Earth data; no production yet.",
    "status": "working"
   },
   {
@@ -1028,22 +1530,208 @@
    "routes": {
     "kit": "none",
     "native": "adjustment layer Transform + Directional Blur (manual)",
-    "independent": "planned"
+    "independent": "transition_render.py render (shifted-copy motion blur along the measured pan, ProRes 422 HQ clip + anchored whoosh cue)"
    },
    "implements": [
+    "lab-transition-render",
     "card:ED4",
-    "script:scripts/transition_select.py"
+    "script:scripts/transition_select.py",
+    "script:scripts/transition_render.py"
    ],
    "formats": [
     "horizontal",
     "vertical"
    ],
    "resources": "light",
-   "limits": "",
+   "limits": "Renders only when both pans are real, fast, in the same direction and similar in brightness (measured when not stated); synthetic blur cannot rescue a static shot.",
    "licensing": "original implementation; no third-party assets",
    "references": [],
-   "validation": "Selection conditions tested; the effect itself is not automated.",
-   "status": "experimental"
+   "validation": "K: tests/test_transition_render.py renders it from synthetic sources (blur measured peaking at the cut and recovering; whoosh onset 4-8 frames before the cut, peaking on it). Independent ffmpeg render, not a native Premiere transition; not yet used in a production.",
+   "status": "working"
+  },
+  {
+   "category": "editorial",
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "status": "working",
+   "id": "edit.zoom-through",
+   "title": "Zoom-through transition",
+   "purpose": "Push into a detail and arrive somewhere new.",
+   "fit": {
+    "intents": [
+     "reveal",
+     "place-change"
+    ],
+    "tones": [
+     "energetic",
+     "neutral"
+    ]
+   },
+   "needs": [
+    "video"
+   ],
+   "avoid": "Calm or reflective passages; an outgoing shot that is not already pushing in.",
+   "source_conditions": "Outgoing shot pushing in (motion.dir in), similar brightness (luma gap <= 0.3).",
+   "parameters": {
+    "frames": "10-16, cut at the middle",
+    "scale": "A 1.0-2.6 ease-in, B 1.5-1.0 ease-out, 3-frame overlap",
+    "sound": "air swell peaking on the cut"
+   },
+   "routes": {
+    "kit": "none",
+    "native": "AE/Premiere: scale keyframes with eases (manual)",
+    "independent": "transition_render.py render zoom-through"
+   },
+   "implements": [
+    "lab-transition-render",
+    "card:ED9",
+    "script:scripts/transition_render.py"
+   ],
+   "limits": "Zoom blur is an accumulation of zoomed copies, not optical; zooming past 2.6x softens the source.",
+   "validation": "K: tests/test_transition_render.py renders it from synthetic sources (frame count, cut frame, cues). Independent ffmpeg render, not a native Premiere transition; not yet used in a production."
+  },
+  {
+   "category": "editorial",
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "status": "working",
+   "id": "edit.directional-wipe",
+   "title": "Directional wipe",
+   "purpose": "A soft wipe whose direction means something: eastward, forward in time.",
+   "fit": {
+    "intents": [
+     "place-change",
+     "time-jump"
+    ],
+    "tones": [
+     "neutral",
+     "energetic",
+     "comedic"
+    ]
+   },
+   "needs": [],
+   "avoid": "Any join where the direction would be arbitrary.",
+   "source_conditions": "A graphic context or a place change, and a direction from the join (stated, coordinates, or dates).",
+   "parameters": {
+    "frames": "10-20 (14)",
+    "edge": "8 % soft edge, eased"
+   },
+   "routes": {
+    "kit": "motion_kit rect revealFrom",
+    "native": "AE: shape-layer wipe (manual)",
+    "independent": "transition_render.py render directional-wipe"
+   },
+   "implements": [
+    "lab-transition-render",
+    "card:MO6",
+    "script:scripts/transition_render.py"
+   ],
+   "limits": "Refused without a direction to express; never guesses one.",
+   "validation": "K: tests/test_transition_render.py renders it from synthetic sources (eastward place change wipes left to right; refusal without a direction). Independent ffmpeg render, not a native Premiere transition; not yet used in a production."
+  },
+  {
+   "category": "editorial",
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "status": "working",
+   "id": "edit.dissolve",
+   "title": "Motivated dissolve",
+   "purpose": "Let time pass, or memory overlap the present.",
+   "fit": {
+    "intents": [
+     "time-jump",
+     "memory",
+     "emotion"
+    ],
+    "tones": [
+     "calm",
+     "nostalgic",
+     "neutral"
+    ]
+   },
+   "needs": [
+    "video"
+   ],
+   "avoid": "Continuity joins; energetic passages; dissolves as decoration.",
+   "source_conditions": "A motivation: time-jump, memory or emotion. Uses source handles past the cut on both sides.",
+   "parameters": {
+    "frames": "12 fast, 20 medium, 30 slow",
+    "sound": "no designed cue; l-cut the outgoing sound"
+   },
+   "routes": {
+    "kit": "none",
+    "native": "Premiere: Cross Dissolve (native_build)",
+    "independent": "transition_render.py render dissolve"
+   },
+   "implements": [
+    "lab-transition-render",
+    "card:ED10",
+    "script:scripts/transition_render.py"
+   ],
+   "limits": "Missing source handles are held from the nearest frame and reported.",
+   "validation": "K: tests/test_transition_render.py renders it from synthetic sources (frame count, cut frame, empty cue plan with an l-cut note). Independent ffmpeg render, not a native Premiere transition; not yet used in a production."
+  },
+  {
+   "category": "editorial",
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "status": "working",
+   "id": "edit.dip",
+   "title": "Dip to black or white",
+   "purpose": "A chapter break or a pause of real time, with a beat of silence.",
+   "fit": {
+    "intents": [
+     "time-jump",
+     "emotion",
+     "memory",
+     "introduce"
+    ],
+    "tones": [
+     "calm",
+     "nostalgic",
+     "neutral",
+     "tense"
+    ]
+   },
+   "needs": [],
+   "avoid": "Fast passages; more than a few per film.",
+   "source_conditions": "A real break in time or a chapter (intent time-jump, emotion, memory or introduce).",
+   "parameters": {
+    "frames": "13-22: fade 5-8, held colour 3-6, fade 5-8",
+    "sound": "silence cue over the held colour"
+   },
+   "routes": {
+    "kit": "none",
+    "native": "Premiere: Dip to Black / Dip to White",
+    "independent": "transition_render.py render dip"
+   },
+   "implements": [
+    "lab-transition-render",
+    "card:ED10",
+    "script:scripts/transition_render.py"
+   ],
+   "limits": "",
+   "validation": "K: tests/test_transition_render.py renders it from synthetic sources (the held frames measured black; silence cue passes sound_plan check). Independent ffmpeg render, not a native Premiere transition; not yet used in a production."
   },
   {
    "id": "sound.cue-plan",
@@ -1184,6 +1872,217 @@
    "references": [],
    "validation": "Card and native level keyframes (D); judgement is the editor's.",
    "status": "working"
+  },
+  {
+   "id": "web.procedural-render",
+   "category": "graphics",
+   "title": "Procedural web page rendered as an editable graphic",
+   "purpose": "Generative or data-driven motion written as a small HTML page and rendered deterministically into ProRes (alpha when wanted), with its events and readability checked, when that is simpler than a kit spec or an After Effects project.",
+   "fit": {
+    "intents": [
+     "introduce",
+     "rhythm",
+     "reveal",
+     "contrast"
+    ],
+    "tones": [
+     "calm",
+     "nostalgic",
+     "neutral",
+     "energetic",
+     "comedic",
+     "tense"
+    ]
+   },
+   "needs": [],
+   "avoid": "Anything the motion kit or After Effects already does well; machines without Chrome and Node (optional backend).",
+   "source_conditions": "A page that honours the contract: window.READY, render(t) deterministic, DUR, EV, TEXTS(t).",
+   "parameters": {
+    "page": "folder with index.html, .html or URL",
+    "q": "page query string",
+    "size": "WxH (even)",
+    "fps": "30",
+    "alpha": "transparent ground -> ProRes 4444"
+   },
+   "routes": {
+    "kit": "none",
+    "native": "native_build package (graphics_layers, role gfx), like kit graphics",
+    "independent": "web_render.py render (headless local Chrome via playwright-core)"
+   },
+   "implements": [
+    "lab-web-render",
+    "script:scripts/web_render.py",
+    "script:scripts/web/render.mjs"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "medium",
+   "limits": "Optional backend: needs node + playwright-core + local Chrome (never downloaded). Software raster by default for identical pixels (slower; SPLICE_WEB_GPU=1 for speed). One browser, frames in sequence. No Premiere import recorded yet.",
+   "licensing": "original implementation (MIT); playwright-core Apache-2.0 installed on demand; page contract after the public lemo-opuscar idea, no code copied",
+   "references": [
+    "references/creative-lab/web-backend.md",
+    "references/creative-lab/timeline.md"
+   ],
+   "validation": "K: tests/test_web_render.py run on this Mac (determinism, alpha, events, readcheck); demonstration pages rendered at 640x360 and frames looked at. Optional backend: needs node + playwright-core + local Chrome; skipped on CI.",
+   "status": "working"
+  },
+  {
+   "id": "type.swiss-kinetic",
+   "category": "typography",
+   "title": "Swiss-grid kinetic typography (procedural)",
+   "purpose": "Flush-left type rising through masks on a 12-column grid, hard-cut colour fields between statements: a graphic, rhythmic way to state two or three short lines.",
+   "fit": {
+    "intents": [
+     "introduce",
+     "rhythm",
+     "contrast"
+    ],
+    "tones": [
+     "energetic",
+     "neutral",
+     "comedic"
+    ]
+   },
+   "needs": [],
+   "avoid": "Intimate or solemn moments, long sentences, films whose identity family is soft or handmade.",
+   "source_conditions": "Two or three statements of one to four words a line; reading time is built in (1.0 s + 0.3 s a word).",
+   "parameters": {
+    "words": "scenes split by ';', lines by '|'",
+    "alpha": "1: type only over footage",
+    "ink": "type colour with alpha",
+    "seed": "colour-field order"
+   },
+   "routes": {
+    "kit": "none (motion_kit kinetic type is title.lifecycle)",
+    "native": "After Effects: planned",
+    "independent": "web_render.py render assets/web/kinetic-swiss"
+   },
+   "implements": [
+    "lab-web-render",
+    "script:scripts/web_render.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Optional backend: needs node + playwright-core + local Chrome. System Helvetica Neue only; no art-direction file is read yet (colours are the page's own).",
+   "licensing": "original page (MIT); system fonts; no third-party assets",
+   "references": [
+    "references/creative-lab/web-backend.md"
+   ],
+   "validation": "K: rendered on this Mac (640x360 ProRes 422 HQ, 11.5 s; stills at 1.5 s and 4.2 s looked at); readcheck passes every line; tests/test_web_render.py. No production.",
+   "status": "working"
+  },
+  {
+   "id": "overlay.crt-scanlines",
+   "category": "graphics",
+   "title": "CRT / scanline overlay over footage (procedural, alpha)",
+   "purpose": "Scanlines, phosphor glow, vignette, a slow roll band, grain and optional tracking glitches as a transparent layer, so archive or home-video footage reads as watched on an old set.",
+   "fit": {
+    "intents": [
+     "memory",
+     "time-jump",
+     "contrast"
+    ],
+    "tones": [
+     "nostalgic",
+     "comedic",
+     "tense"
+    ]
+   },
+   "needs": [
+    "video|archive"
+   ],
+   "avoid": "Footage that is not meant to feel like a screen; long stretches (fatigue); over text that must be read cleanly.",
+   "source_conditions": "Footage on the track below; glitch times placed on real picture beats.",
+   "parameters": {
+    "scan": "0..1",
+    "pitch": "px per line at 1080",
+    "glow": "0..1",
+    "tint": "hex",
+    "vignette": "0..1",
+    "roll": "0..1",
+    "noise": "0..0.5",
+    "glitch": "times in s",
+    "osd": "label or empty",
+    "dur": "seconds"
+   },
+   "routes": {
+    "kit": "none",
+    "native": "Premiere: place the ProRes 4444 above the footage (normal blend)",
+    "independent": "web_render.py render assets/web/crt-overlay --alpha"
+   },
+   "implements": [
+    "lab-web-render",
+    "script:scripts/web_render.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "medium",
+   "limits": "Optional backend: needs node + playwright-core + local Chrome. An overlay cannot bend or shift the footage under it (no barrel distortion, no chroma bleed); grain makes ProRes 4444 large (about 24 MB/s at 640x360).",
+   "licensing": "original page (MIT); no third-party assets",
+   "references": [
+    "references/creative-lab/web-backend.md"
+   ],
+   "validation": "K: rendered on this Mac (640x360 ProRes 4444 with alpha, 3 s, power-on and a glitch), a frame composited over a gradient and looked at; readcheck passes the OSD label; tests/test_web_render.py. No production.",
+   "status": "working"
+  },
+  {
+   "id": "sound.av-timeline",
+   "category": "sound",
+   "title": "One audiovisual event timeline for picture and sound",
+   "purpose": "Page events, kit cue sheets, transition plans, music beats, sound plans and dialogue in one sorted list, turned into anchored sound cues and checked against the rendered audio.",
+   "fit": {
+    "intents": [
+     "rhythm",
+     "reveal",
+     "comic",
+     "place-change"
+    ],
+    "tones": [
+     "calm",
+     "nostalgic",
+     "neutral",
+     "energetic",
+     "comedic",
+     "tense"
+    ]
+   },
+   "needs": [],
+   "avoid": "",
+   "source_conditions": "Any of: window.EV, cues.json, transition_select plan, music_analysis .music.json, sound_plan plan, dialogue regions.",
+   "parameters": {
+    "palette": "paper|digital-minimal|silent|file",
+    "tolerance_ms": "20",
+    "dedupe_ms": "10"
+   },
+   "routes": {
+    "kit": "motion_kit cues.json in, sound_plan plan out",
+    "native": "export --to markers for Premiere markers",
+    "independent": "av_timeline.py merge / to-cues / verify"
+   },
+   "implements": [
+    "lab-sound-plan",
+    "script:scripts/av_timeline.py",
+    "card:SD1"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Onset detection finds sharp attacks; slow swells and sounds under a loud bed may be missed or late. Nothing was listened to.",
+   "licensing": "original implementation; no third-party assets",
+   "references": [
+    "references/creative-lab/timeline.md"
+   ],
+   "validation": "K: tests/test_av_timeline.py (synthetic: conversions, merge provenance, motivated defaults, dialogue blocking, a 37 ms offset measured within 3 ms); one sound_plan stem rendered from two demo pages' events verified at 1.1 ms mean error. No production.",
+   "status": "experimental"
   }
  ]
 }

@@ -1,0 +1,237 @@
+{
+ "id": "paper-popup",
+ "name": "Paper pop-up book",
+ "category": "craft & handmade",
+ "summary": "a pop-up book on a real desk: cut-paper pieces with white borders spring up from the page under warm lamp light",
+ "suits": {
+  "film_types": [
+   "family",
+   "travel"
+  ],
+  "tones": [
+   "comedic",
+   "nostalgic",
+   "calm"
+  ],
+  "intents": [
+   "introduce",
+   "place-change",
+   "memory"
+  ]
+ },
+ "needs": [
+  "photos"
+ ],
+ "avoid": "Documentary where evidence must read as untouched, and tense or sad material: the storybook register sweetens it. Never cut real people into paper puppets acting out scenes that did not happen; photographs are mounted as prints on the pages.",
+ "visual": {
+  "principles": [
+   "two worlds: a real desk at human scale and a paper world in the book",
+   "every piece is a flat cut-paper card with a thick off-white border and a cardboard edge",
+   "pieces pop up around their bottom edge, back to front",
+   "flat, saturated paper under real light: soft contact shadows and lens blur"
+  ],
+  "composition": [
+   "the open book: the upper board is the backdrop, the lower page the ground",
+   "one dominant hue family per spread; turning the page is also a colour change",
+   "real photographs mounted as prints that stand up from the page"
+  ],
+  "texture": [
+   "warm paper grain and soft lamp vignette",
+   "white cut borders and small drop shadows"
+  ]
+ },
+ "typography": {
+  "rules": [
+   "a rounded, friendly display face for covers and banners",
+   "a storybook serif for taglines and captions",
+   "titles are paper objects: a card that stands up, never floating type"
+  ],
+  "roles": {
+   "display": "rounded friendly",
+   "editorial": "storybook serif"
+  }
+ },
+ "palette": {
+  "logic": "saturated children's-book colour, never neon, on warm paper; ink is dark brown, never black; a few accents recur across spreads to stitch the book together",
+  "sets": [
+   {
+    "ground": "#F6EEDC",
+    "ink": "#3B2618",
+    "subject": "#2E8B57",
+    "accent": "#C2452D",
+    "muted": "#8A7356",
+    "counter": "#2F78B5"
+   },
+   {
+    "ground": "#F7E9EE",
+    "ink": "#3A2330",
+    "subject": "#B04A86",
+    "accent": "#2E8C77",
+    "muted": "#8F7482",
+    "counter": "#C2452D"
+   },
+   {
+    "ground": "#F4E6CC",
+    "ink": "#3A2A14",
+    "subject": "#C27A12",
+    "accent": "#1E8A8A",
+    "muted": "#8A7650",
+    "counter": "#B5452C"
+   }
+  ]
+ },
+ "motion": {
+  "grammar": [
+   "pieces rise from flat with a slight overshoot and settle",
+   "page turns carry the camera to the next place",
+   "pull-tabs slide pieces sideways; nothing squishes"
+  ],
+  "tone": "comedic",
+  "exits": "pieces fold back down flat, front to back, as the page turns"
+ },
+ "transitions": {
+  "prefer": [
+   "directional-wipe",
+   "match-graphic",
+   "photo-video",
+   "map"
+  ],
+  "avoid": [
+   "smash",
+   "whip",
+   "speed-ramp"
+  ]
+ },
+ "maps": {
+  "treatment": "vintage-postcard",
+  "rules": [
+   "a map is a printed spread in the book, route as a dashed paper trail",
+   "places from the record only"
+  ]
+ },
+ "photos": {
+  "layouts": [
+   "polaroid-row",
+   "fan"
+  ],
+  "rules": [
+   "photographs are mounted prints with a white border; their colour and crop stay true",
+   "faces whole; never cut out a person to play a character"
+  ]
+ },
+ "footage": {
+  "rules": [
+   "footage opens inside a page window or a standing photo card, then can take the full frame",
+   "authentic sound continues; paper sounds sit under it"
+  ]
+ },
+ "sound": {
+  "palette": "paper",
+  "character": "page turns, paper pops and slides, a warm room, a small original acoustic cue (licensed or composed)",
+  "events": [
+   "piece pop as a soft paper snap",
+   "page turn as a whoosh and settle",
+   "pull-tab as a short slide"
+  ]
+ },
+ "formats": {
+  "horizontal": "the open spread across the frame",
+  "vertical": "a single page at a time, pieces rising toward the viewer"
+ },
+ "backends": {
+  "kit": "title, location plate, photo_stack fan/pile with white-border prints, paper texture and overshoot settles",
+  "web": "three.js pop-up page with real folds, lamp light and depth of field: planned",
+  "adobe": "After Effects 3D layers hinged at their base: planned"
+ },
+ "params": {
+  "spread": {
+   "choices": [
+    0,
+    1,
+    2
+   ],
+   "maps_to": "palette set"
+  },
+  "pop_overshoot": {
+   "default": 0.08,
+   "range": [
+    0,
+    0.2
+   ]
+  },
+  "border_px": {
+   "default": 22,
+   "range": [
+    12,
+    32
+   ]
+  }
+ },
+ "art": {
+  "base_family": "travel-journal",
+  "type": {
+   "display": {
+    "font": "ChalkboardSE-Bold",
+    "case": "none",
+    "tracking": 0
+   },
+   "label": {
+    "font": "AvenirNext-Bold",
+    "case": "upper",
+    "tracking": 4
+   },
+   "editorial": {
+    "font": "Charter-Italic",
+    "tracking": 0
+   }
+  },
+  "motion": {
+   "enter": "bezier(0.34,1.56,0.64,1)",
+   "exit": "bezier(0.36,0,0.66,-0.56)",
+   "settle": "outBack",
+   "tempo": 1.05,
+   "step": 0,
+   "handheld": 0
+  },
+  "texture": {
+   "paper": 0.26,
+   "grain": 0.08,
+   "vignette": 0.3
+  },
+  "photo": {
+   "frame": "print",
+   "border": 22,
+   "shadow": 0.45,
+   "tilt": 3
+  },
+  "kit": {
+   "title_align": "center",
+   "title_reveal": "stagger-words",
+   "title_ornament": "none",
+   "title_sub_case": "none",
+   "lower_third": "plate",
+   "location_style": "plate",
+   "photo_from": [
+    "drop",
+    "fade-up"
+   ],
+   "stack_layout": "polaroid-row",
+   "marker": "pin",
+   "route_style": "dashed"
+  },
+  "sound": {
+   "palette": "paper"
+  }
+ },
+ "provenance": {
+  "kind": "adapted-mit",
+  "source": "https://github.com/lemomo-ai/lemo-opuscar/blob/8814b84/styles/paper-popup/STYLE.md",
+  "commit": "8814b84",
+  "licence": "MIT",
+  "notice": "Adapted from Lemo-Opuscar by Lemomo (LemoLab), MIT (commit 8814b84, before v2.0.0); see LICENSES/THIRD-PARTY.md",
+  "changed": "condensed; photographs mounted as prints, no paper puppets of real people; kit approximation without 3D folds, lamp light or depth of field"
+ },
+ "resources": "light (kit renderer); real folds and macro depth of field are planned for the optional web backend (GPU)",
+ "validation": "compose and kit specs tested; style frames reviewed; pop-up 3D folds, cardboard edges and lens blur are not rendered yet",
+ "status": "experimental"
+}

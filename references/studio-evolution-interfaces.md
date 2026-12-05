@@ -32,8 +32,8 @@ of the other's registry or review.
 4. **Studio Evolution does not pick techniques.** A failing `feature-missing` says the brief asked for something the
    plan does not show; choosing how to deliver it is Creative Lab's.
 5. **Reading time: one rule, Creative Lab's.** `story_review.py qa` calls `motion_lifecycle.reading_time` (1.0 s + 0.3 s
-   per word) for the title-dwell finding, so the two checks cannot disagree. `--min-dwell-wps N` is an explicit
-   director-set override that replaces it; nothing else changes the rate. Graphic variety stays with `motion_lifecycle.py audit`.
+   per word) for the title-dwell finding, applied to the readable hold (time on screen minus entrance and exit), so the two checks
+   cannot disagree. `--min-dwell-wps N` is an explicit director-set override over the whole time on screen; nothing else changes the rate. Graphic variety stays with `motion_lifecycle.py audit`.
 
 
 ## Orchestration interface for Studio Experience (Harness C)

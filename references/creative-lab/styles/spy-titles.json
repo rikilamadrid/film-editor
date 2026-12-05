@@ -1,0 +1,237 @@
+{
+ "id": "spy-titles",
+ "name": "Sixties spy title sequence",
+ "category": "graphic & type",
+ "summary": "flat opaque inks on cut paper, silhouettes and credits as architecture, every brass stab a cut",
+ "suits": {
+  "film_types": [
+   "travel",
+   "reel",
+   "music",
+   "family"
+  ],
+  "tones": [
+   "energetic",
+   "comedic",
+   "tense"
+  ],
+  "intents": [
+   "introduce",
+   "reveal",
+   "place-change"
+  ]
+ },
+ "needs": [],
+ "avoid": "Grief, illness or quiet family memory: the jaunty, caper register makes light of them. Never turn a real person into a silhouette 'agent' or invent a mission the trip did not have; credits name real roles in the film, not fictional ones. No gun barrels, gadgets or any franchise's lettering.",
+ "visual": {
+  "principles": [
+   "four flat opaque inks on paper, no gradients: black, cream, one hot colour, one warm secondary",
+   "every edge is scissor-cut; pieces sit on each other with a thin cut gap and a small paper shadow",
+   "abstraction down to silhouettes and shapes; the film's real photographs and footage appear inside cut windows",
+   "type is the set: a credit line becomes a street, a bar, a horizon"
+  ],
+  "composition": [
+   "one dominant ground colour per scene; changing the ground marks a new place",
+   "steep diagonals and lateral tracking in one screen direction",
+   "the one thing the story follows sits on a black keyline and is the brightest shape in frame"
+  ],
+  "texture": [
+   "light paper mottle multiplied over the frame",
+   "very fine grain; no halftone dots"
+  ]
+ },
+ "typography": {
+  "rules": [
+   "condensed heavy display for titles and credits, set in the scene rather than in a band",
+   "a geometric sans for small labels, tracked caps",
+   "credits are real roles of this film (filmed by, music) and every line is fully readable at some moment"
+  ],
+  "roles": {
+   "display": "condensed geometric heavy",
+   "label": "geometric sans caps"
+  }
+ },
+ "palette": {
+  "logic": "one dominant ground ink per scene, black and cream as constants, the hot colour reserved for the one accent and for danger, the secondary marks what the story follows",
+  "sets": [
+   {
+    "ground": "#155F60",
+    "ink": "#F3EBD8",
+    "subject": "#F0D23A",
+    "accent": "#F0D23A",
+    "muted": "#A9CCC8",
+    "counter": "#F07A28"
+   },
+   {
+    "ground": "#EFE4C9",
+    "ink": "#1B1714",
+    "subject": "#C7321C",
+    "accent": "#B52E1A",
+    "muted": "#857661",
+    "counter": "#1B1714"
+   },
+   {
+    "ground": "#F3D6CC",
+    "ink": "#161A22",
+    "subject": "#2A46B8",
+    "accent": "#2A46B8",
+    "muted": "#7C6A70",
+    "counter": "#161A22"
+   }
+  ]
+ },
+ "motion": {
+  "grammar": [
+   "figures and letters step on twos (12 fps); camera and credit slides run on ones",
+   "credits slide in along a line and stop dead on the beat (short ease-out, no overshoot)",
+   "a stop-time freeze on a stab: everything holds for two beats in silence, then resumes"
+  ],
+  "tone": "energetic",
+  "exits": "sliding off along the same diagonal the piece entered on; scenes shatter into strips on the last stab"
+ },
+ "transitions": {
+  "prefer": [
+   "smash",
+   "directional-wipe",
+   "sound-led",
+   "match-graphic",
+   "freeze-intro"
+  ],
+  "avoid": [
+   "dissolve",
+   "dip",
+   "photo-video"
+  ]
+ },
+ "maps": {
+  "treatment": "minimal-editorial",
+  "rules": [
+   "a map is a flat cut-paper plate in the scene's inks",
+   "route in the hot colour, drawn on the beat; no relief"
+  ]
+ },
+ "photos": {
+  "layouts": [
+   "row",
+   "grid"
+  ],
+  "rules": [
+   "photographs sit in hard-edged cut windows, never restyled into silhouettes",
+   "faces stay whole; a person is never cut out and reposed as a figure in a fictional plot"
+  ]
+ },
+ "footage": {
+  "rules": [
+   "footage plays inside a window cut into the ink scene, then can take the full frame on a stab",
+   "authentic location sound stays under the title cue; keep the footage's own colour"
+  ]
+ },
+ "sound": {
+  "palette": "paper",
+  "character": "a punchy original brass-and-percussion cue (licensed or composed), dry paper slaps and cuts, silence on the freeze",
+  "events": [
+   "credit land as a paper slap on the beat",
+   "stab as a hard cut point",
+   "freeze as two beats of silence"
+  ]
+ },
+ "formats": {
+  "horizontal": "lateral tracking across wide credit sets",
+  "vertical": "credits stack as a tower; tracking becomes vertical (rising or falling), one scene ground per screen"
+ },
+ "backends": {
+  "kit": "title, chapter, lower_third, photo_stack row with flat grounds, condensed type and stepped motion",
+  "web": "cut-paper edge and silhouette page: planned",
+  "adobe": "After Effects shape layers with roughened edges: planned"
+ },
+ "params": {
+  "ground": {
+   "choices": [
+    0,
+    1,
+    2
+   ],
+   "maps_to": "palette set"
+  },
+  "step_fps": {
+   "default": 12,
+   "range": [
+    8,
+    24
+   ]
+  },
+  "cut_edge_px": {
+   "default": 1.6,
+   "range": [
+    0,
+    3
+   ]
+  }
+ },
+ "art": {
+  "base_family": "clean-editorial",
+  "type": {
+   "display": {
+    "font": "Futura-CondensedExtraBold",
+    "case": "upper",
+    "tracking": 1
+   },
+   "label": {
+    "font": "Futura-Medium",
+    "case": "upper",
+    "tracking": 8
+   },
+   "editorial": {
+    "font": "Futura-CondensedMedium",
+    "tracking": 1
+   }
+  },
+  "motion": {
+   "enter": "bezier(0.1,0.9,0.2,1)",
+   "exit": "bezier(0.7,0,0.9,0.4)",
+   "settle": "outQuart",
+   "tempo": 0.8,
+   "step": 2,
+   "handheld": 0
+  },
+  "texture": {
+   "paper": 0.16,
+   "grain": 0.06,
+   "vignette": 0.0
+  },
+  "photo": {
+   "frame": "none",
+   "border": 0,
+   "shadow": 0.3,
+   "tilt": 0
+  },
+  "kit": {
+   "title_align": "lower-left",
+   "title_reveal": "stagger-words",
+   "title_ornament": "none",
+   "title_sub_case": "upper",
+   "lower_third": "plate",
+   "location_style": "block",
+   "photo_from": [
+    "slide"
+   ],
+   "stack_layout": "row",
+   "marker": "badge",
+   "route_style": "solid"
+  },
+  "sound": {
+   "palette": "paper"
+  }
+ },
+ "provenance": {
+  "kind": "adapted-mit",
+  "source": "https://github.com/lemomo-ai/lemo-opuscar/blob/8814b84/styles/spy-titles/STYLE.md",
+  "commit": "8814b84",
+  "licence": "MIT",
+  "notice": "Adapted from Lemo-Opuscar by Lemomo (LemoLab), MIT (commit 8814b84, before v2.0.0); see LICENSES/THIRD-PARTY.md",
+  "changed": "condensed; reframed for personal films (real roles in credits, photographs in windows, no fictional missions); no reference titles named; kit approximation without scissor-cut edges or silhouette figures"
+ },
+ "resources": "light (kit renderer); cut edges and silhouettes planned for the optional web backend",
+ "validation": "compose and kit specs tested; style frames reviewed; scissor-cut edges, paper gaps and silhouette figures are not rendered yet",
+ "status": "experimental"
+}

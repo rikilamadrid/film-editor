@@ -59,7 +59,8 @@ def run_one(path, a):
         j = Path(tmp) / "o.json"
         if r.returncode or not j.exists():
             return None, "whisper failed: " + r.stderr[-300:]
-        raw = json.loads(j.read_text(errors="replace")); raw["_elapsed_s"] = round(el, 2)
+        # surrogateescape: whisper.cpp may split a UTF-8 character across tokens; the cache keeps those bytes
+        raw = json.loads(j.read_bytes().decode("utf-8", "surrogateescape")); raw["_elapsed_s"] = round(el, 2)
         return raw, None
 
 
@@ -68,7 +69,7 @@ def segments_from(raw):
     lang = (raw.get("result") or {}).get("language")
     out = []
     for s in raw.get("transcription", []):
-        text = (s.get("text") or "").strip()
+        text = (s.get("text") or "").encode("utf-8", "surrogateescape").decode("utf-8", "replace").strip()
         if not text: continue
         toks = [t for t in s.get("tokens", []) if not (t.get("text", "").startswith("[_") or t.get("text", "").startswith("<|"))]
         conf = round(sum(t.get("p", 0) for t in toks) / len(toks), 3) if toks else 0.0
@@ -137,7 +138,7 @@ def main():
             raw, err = run_one(path, a)
             if raw is None: return aid, None, err, False, dur
             raw["_sha"] = sha; raw["_model"] = os.path.basename(a.model); raw["_lang_arg"] = a.lang
-            cache.write_text(json.dumps(raw, ensure_ascii=False))
+            cache.write_text(json.dumps(raw))   # ASCII escapes: split-character bytes survive the round trip
         return aid, raw, None, cached, dur
 
     with cf.ThreadPoolExecutor(max_workers=a.workers) as ex:
