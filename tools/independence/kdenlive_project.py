@@ -315,8 +315,14 @@ def main():
     ap.add_argument("--media-dir", required=True)
     ap.add_argument("--kdenlive-version", default="26.08.3")
     ap.add_argument("--mlt-version", default="7.43.0")
+    ap.add_argument("--variant", choices=["h16x9", "v9x16"], help="Benchmark 001 edit lists: build that aspect (see kdenlive_bench001.py)")
+    ap.add_argument("--gain-db", type=float, default=0.0)
     a = ap.parse_args()
     edit = json.loads(Path(a.edit).read_text())
+    if a.variant or "variants" in edit:   # Wave 03 benchmark edit list: delegate to the full native mapper
+        import kdenlive_bench001
+        doc = kdenlive_bench001.generate(edit, a.variant or "h16x9", a.media_dir, a.kdenlive_version, a.mlt_version, a.gain_db)
+        Path(a.out).write_text(doc, encoding="utf-8"); print(f"wrote {a.out} ({len(doc)} bytes)"); return
     doc = generate(edit, a.media_dir, a.kdenlive_version, a.mlt_version)
     Path(a.out).write_text(doc, encoding="utf-8")   # the ONE write
     print(f"wrote {a.out} ({len(doc)} bytes)")
