@@ -29,9 +29,11 @@ out with a reason. Dialogue regions block designed cues (sound_plan's dialogue r
 true, in which case the cue ducks 6 dB under the voice. Voices and reactions are never synthesized (sound_plan refuses
 them). The result still goes through `sound_plan.py check` and `render`.
 
-verify measures onsets in rendered audio (ffmpeg decode, 2 ms energy envelope, rise detection, sample refinement) and
+verify is for STEMS: the designed-sound stem alone (sound_plan render), never the full mix, where a music or speech
+transient would pass for the cue. It measures onsets in rendered audio (ffmpeg decode, 2 ms energy envelope, rise detection, sample refinement) and
 reports planned-vs-actual errors for each planned sound: from a sound_plan plan its placed designed cues, from a
-timeline the events of --kinds (default sfx). Exit 0 when every planned onset is found within the tolerance, 1 not.
+timeline the events of --kinds (default sfx). More than one onset inside --window-ms of a planned sound is reported as
+ambiguous and fails that sound. Exit 0 when every planned onset is found, unambiguous, within the tolerance; 1 not.
 """
 import argparse
 import array
@@ -265,9 +267,19 @@ def load_source(spec):
     return CONVERT[typ](data, source=src)
 
 
+def _same_identity(a, b):
+    """sfx are the same only with the same cue, transitions only with the same transition name."""
+    if a["kind"] == "sfx":
+        return (a.get("cue") or None) == (b.get("cue") or None)
+    if a["kind"] == "transition":
+        return (a.get("transition") or None) == (b.get("transition") or None)
+    return True
+
+
 def merge(timelines, fps=30.0, dedupe_ms=10.0):
-    """Combine timelines: sorted, same-kind events within dedupe_ms folded into the first (its 'from' lists the others),
-    ids made unique per source."""
+    """Combine timelines: sorted; a point event of the same kind (and, for sfx and transitions, the same cue or
+    transition) from another source within dedupe_ms is folded into the first (its 'from' lists the others);
+    overlapping regions (dialogue, silence, music-cue) become their union; ids made unique per source."""
     allev, durs = [], []
     for tl in timelines:
         durs.append(tl.get("duration"))
@@ -277,13 +289,19 @@ def merge(timelines, fps=30.0, dedupe_ms=10.0):
     out, ids = [], set()
     tol = dedupe_ms / 1000.0
     for e in allev:
-        twin = next((o for o in reversed(out[-16:]) if o["kind"] == e["kind"] and abs(o["t"] - e["t"]) <= tol + 1e-9
-                     and o["source"] != e["source"]), None)
+        if e["kind"] in REGION_KINDS:              # regions: overlapping or touching ones become their union
+            twin = next((o for o in reversed(out) if o["kind"] == e["kind"]
+                         and e["t"] <= (o["t1"] if o.get("t1") is not None else o["t"]) + tol + 1e-9), None)
+        else:                                      # point events: same identity from another source within tol
+            twin = next((o for o in reversed(out[-16:]) if o["kind"] == e["kind"] and abs(o["t"] - e["t"]) <= tol + 1e-9
+                         and o["source"] != e["source"] and _same_identity(o, e)), None)
         if twin is not None:
-            twin.setdefault("from", [twin["source"]])
-            twin["from"].append(e["source"])
-            if e.get("t1") is not None and twin.get("t1") is None:
-                twin["t1"] = e["t1"]
+            if e["source"] not in twin.get("from", [twin["source"]]):
+                twin.setdefault("from", [twin["source"]])
+                twin["from"].append(e["source"])
+            ends = [x for x in (twin.get("t1"), e.get("t1")) if x is not None]
+            if ends:
+                twin["t1"] = max(ends)
             continue
         eid = e["id"]
         if eid in ids:
@@ -352,7 +370,7 @@ def to_cues(tl, palette="paper", dialogue=None, fps=None):
                 kw = {}
                 near = min(beats, key=lambda b: abs(b - e["t"]), default=None)
                 if near is not None and abs(near - e["t"]) <= 1.0 / fps + 1e-9:
-                    kw["music"] = {"relation": "hits-beat", "beat_t": e["t"]}
+                    kw["music"] = {"relation": "hits-beat", "beat_t": near}
                 add(e, "impact", "weight on the frame where the action lands", {"kind": "synth", "category": "soft-impact"},
                     gain_db=-6.0, **kw)
         elif k == "beat":
@@ -495,21 +513,27 @@ def verify(planned, audio, tolerance_ms=20.0, window_ms=150.0, kinds=("sfx",), d
     used, rows = set(), []
     win = max(window_ms, tolerance_ms) / 1000.0
     for pid, t in sorted(plan, key=lambda x: x[1]):
-        cands = [(abs(o - t), j, o) for j, o in enumerate(found) if j not in used and abs(o - t) <= win]
-        if not cands:
+        cands = sorted((abs(o - t), j, o) for j, o in enumerate(found) if abs(o - t) <= win)
+        free = [c for c in cands if c[1] not in used]
+        if not free:
             rows.append({"id": pid, "planned": round(t, 4), "actual": None, "error_ms": None, "ok": False,
                          "note": f"no onset within {win * 1000:.0f} ms"})
             continue
-        _, j, o = min(cands)
+        _, j, o = free[0]
         used.add(j)
         err = (o - t) * 1000.0
-        rows.append({"id": pid, "planned": round(t, 4), "actual": round(o, 4), "error_ms": round(err, 1),
-                     "ok": abs(err) <= tolerance_ms + 1e-9})
+        row = {"id": pid, "planned": round(t, 4), "actual": round(o, 4), "error_ms": round(err, 1),
+               "ok": abs(err) <= tolerance_ms + 1e-9, "candidates": len(cands)}
+        if len(cands) > 1:                         # another transient could be the cue: not evidence of placement
+            row.update(ok=False, ambiguous=True, note=f"{len(cands)} onsets within {win * 1000:.0f} ms "
+                       f"({', '.join(f'{c[2]:.3f}' for c in cands[:4])} s): ambiguous; verify a stem, not a mix")
+        rows.append(row)
     errs = [abs(r["error_ms"]) for r in rows if r["error_ms"] is not None]
     return {"tolerance_ms": tolerance_ms, "planned": len(plan), "detected": len(found),
             "within": sum(1 for r in rows if r["ok"]), "missing": sum(1 for r in rows if r["actual"] is None),
             "mean_abs_error_ms": round(sum(errs) / len(errs), 2) if errs else None,
             "max_abs_error_ms": round(max(errs), 2) if errs else None, "rows": rows,
+            "ambiguous": sum(1 for r in rows if r.get("ambiguous")),
             "extra_onsets": [o for j, o in enumerate(found) if j not in used],
             "ok": bool(rows) and all(r["ok"] for r in rows)}
 
@@ -588,7 +612,10 @@ def main(argv=None):
                 for row in r["rows"]:
                     err = "missing" if row["actual"] is None else f"{row['error_ms']:+.1f} ms"
                     print(f"{'OK ' if row['ok'] else 'BAD'} {row['id']:<12} planned {row['planned']:.3f} s  {err}")
-                print(f"verify: {r['within']}/{r['planned']} within {r['tolerance_ms']:g} ms; mean |error| "
+                for row in r["rows"]:
+                    if row.get("ambiguous"):
+                        print(f"    {row['id']}: {row['note']}")
+                print(f"verify: {r['within']}/{r['planned']} within {r['tolerance_ms']:g} ms ({r['ambiguous']} ambiguous); mean |error| "
                       f"{r['mean_abs_error_ms']} ms; {len(r['extra_onsets'])} unplanned onset(s)")
             return 0 if r["ok"] else 1
     except TimelineError as e:

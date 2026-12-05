@@ -106,7 +106,50 @@ class Sources(unittest.TestCase):
         self.assertTrue(any(e["kind"] == "dialogue" and e["t1"] == 4.0 for e in merged["events"]))
 
 
+class MergeRegressions(unittest.TestCase):
+    def test_dialogue_regions_are_unioned_not_swallowed(self):
+        a = av.timeline([{"t": 5.0, "t1": 5.5, "kind": "dialogue", "id": "d1", "source": "dialogue:a"}])
+        b = av.timeline([{"t": 5.005, "t1": 9.0, "kind": "dialogue", "id": "d2", "source": "dialogue:b"},
+                         {"t": 8.0, "kind": "visual-hit", "id": "h", "source": "web:p"}])
+        m = av.merge([a, b])
+        dia = [e for e in m["events"] if e["kind"] == "dialogue"]
+        self.assertEqual(len(dia), 1)
+        self.assertEqual((dia[0]["t"], dia[0]["t1"]), (5.0, 9.0))
+        r = av.to_cues(m, "paper")
+        self.assertEqual([x["id"] for x in r["blocked"]], ["h"], "no designed cue lands on the speech at 8 s")
+
+    def test_overlapping_regions_from_one_source_union(self):
+        a = av.timeline([{"t": 1.0, "t1": 3.0, "kind": "silence", "id": "s1", "source": "x"},
+                         {"t": 2.0, "t1": 4.0, "kind": "silence", "id": "s2", "source": "x"}])
+        m = av.merge([a])
+        self.assertEqual([(e["t"], e["t1"]) for e in m["events"]], [(1.0, 4.0)])
+
+    def test_different_sfx_and_transitions_are_not_folded(self):
+        a = av.timeline([{"t": 2.0, "kind": "sfx", "id": "a", "source": "web:p", "cue": "shutter"},
+                         {"t": 4.0, "kind": "transition", "id": "x", "source": "web:p", "transition": "whip"}])
+        b = av.timeline([{"t": 2.004, "kind": "sfx", "id": "b", "source": "kit:c", "cue": "soft-impact"},
+                         {"t": 4.002, "kind": "transition", "id": "y", "source": "kit:c", "transition": "wipe"},
+                         {"t": 2.006, "kind": "sfx", "id": "c", "source": "plan:p", "cue": "shutter"}])
+        m = av.merge([a, b])
+        sfx = [e for e in m["events"] if e["kind"] == "sfx"]
+        self.assertEqual(sorted(e["cue"] for e in sfx), ["shutter", "soft-impact"])
+        self.assertEqual(next(e for e in sfx if e["cue"] == "shutter")["from"], ["web:p", "plan:p"])
+        self.assertEqual(len([e for e in m["events"] if e["kind"] == "transition"]), 2)
+
+
 class ToCues(unittest.TestCase):
+    def test_hits_beat_uses_the_beat_time(self):
+        t = tl({"t": 2.0, "kind": "beat", "id": "b"}, {"t": 2.02, "kind": "visual-hit", "id": "h"})
+        r = av.to_cues(t, "paper", fps=30)
+        c = r["plan"]["cues"][0]
+        self.assertEqual(c["music"], {"relation": "hits-beat", "beat_t": 2.0})
+        self.assertEqual(r["check"]["problems"], [])
+        c["anchor"] = {"event": "moved", "t": 2.1}            # off the beat: sound_plan now catches it
+        import sound_plan
+        probs = sound_plan.check(r["plan"])["problems"]
+        self.assertTrue(any(p["rule"] == "music" for p in probs))
+
+
     def test_motivated_defaults(self):
         t = tl({"t": 0.5, "kind": "graphic-in", "id": "g"}, {"t": 2.0, "kind": "visual-hit", "id": "h"},
                {"t": 3.0, "kind": "visual-hit", "id": "w", "strength": "weak"},
@@ -191,6 +234,17 @@ class Verify(unittest.TestCase):
         self.assertFalse(rows["b"]["ok"])
         self.assertIsNone(rows["c"]["actual"])
         self.assertEqual(r["extra_onsets"], [3.5])
+        self.assertFalse(r["ok"])
+
+    def test_ambiguous_match_fails(self):
+        t = tl({"t": 1.0, "kind": "sfx", "id": "a"}, {"t": 3.0, "kind": "sfx", "id": "b"})
+        r = av.verify(t, None, tolerance_ms=20, detected=[0.995, 1.09, 3.0])
+        rows = {x["id"]: x for x in r["rows"]}
+        self.assertTrue(rows["a"]["ambiguous"])
+        self.assertEqual(rows["a"]["candidates"], 2)
+        self.assertFalse(rows["a"]["ok"], "a nearby transient could be the cue")
+        self.assertTrue(rows["b"]["ok"])
+        self.assertEqual(r["ambiguous"], 1)
         self.assertFalse(r["ok"])
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg needed to decode the synthetic stem")
