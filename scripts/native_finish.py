@@ -167,6 +167,10 @@ def main(argv=None):
     ap.add_argument("--allow-probable", action="store_true", help="probable songs may carry titles")
     ap.add_argument("--no-titles", action="store_true", help="the exported film deliberately shows no song titles")
     ap.add_argument("--allow-title-mismatch", metavar="REASON", help="export despite song-title problems (director's word)")
+    ap.add_argument("--retention", choices=("auto", "off", "report", "apply"), default="auto",
+                    help="native sequence retention (native_retention.py) once the review export is delivered within target: "
+                         "report = plan only, apply = remove obsolete version sequences, auto (default) = report, apply only in "
+                         "Autopilot with \"retention\": {\"native\": \"apply\"} in versions.json")
     ap.add_argument("--generation", type=int, help="the project-lease generation printed by `session.py claim` "
                     "(default: read from the project's lease at start); every lease re-check passes it")
     ap.add_argument("--assume-lease", nargs="?", const=True, default=False, help=argparse.SUPPRESS)   # fake server tests only
@@ -252,7 +256,19 @@ def main(argv=None):
                   note="Measured only. Nobody has listened: the heard verdict is the director's.")
         Path(f"{out}.qa.json").write_text(json.dumps(qa, indent=1) + "\n")
         print(json.dumps({k: qa[k] for k in ("final", "gain_applied_db", "loudness_ok", "true_peak_ok", "notes")}))
-        return 0 if qa["loudness_ok"] and qa["true_peak_ok"] else 6
+        if not (qa["loudness_ok"] and qa["true_peak_ok"]):
+            return 6
+        if a.retention == "off":
+            return 0
+        # the review export is verified: the validated checkpoint at which obsolete native sequences may go
+        import native_retention as NR
+        mode = NR.resolve_mode(a.project, a.retention)
+        with prc.open_client(a.project, a.timeout) as s:
+            connected, _ = s.status(wait=15)
+            outcome = NR.at_checkpoint(s, a.project, a.expect_project, mode, lease=lease, protect=[a.sequence]) if connected \
+                else dict(mode=mode, exit=5, error="the connector is not connected: retention not run")
+        print(json.dumps({"retention": {k: outcome.get(k) for k in ("mode", "planned_removals", "removed", "backup", "error", "exit")}}))
+        return outcome.get("exit", 0) if mode == "apply" else 0
     except (BuildError, prc.ClientError, OSError) as e:
         print(f"native_finish: {e}", file=sys.stderr)
         return getattr(e, "code", 2)
