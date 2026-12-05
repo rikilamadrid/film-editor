@@ -29,6 +29,10 @@ def main():
     sb, other = Path(a.sandbox) / f"run-{time.strftime('%Y%m%d-%H%M%S')}", Path(a.sandbox) / "other"
     for d in (sb, other):
         d.mkdir(parents=True, exist_ok=True); (d / "CLAUDE.md").touch()
+        (d / ".film-editor").mkdir(exist_ok=True); (d / ".film-editor" / "DISPOSABLE").touch()
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import native_guard
+    native_guard.require(sb)           # opt-in, disposable marker and exclusive ownership, before anything is launched
     results = []
     def check(name, ok, detail=""):
         results.append((name, ok)); print(("PASS " if ok else "FAIL ") + name + (f" — {detail}" if detail else ""))

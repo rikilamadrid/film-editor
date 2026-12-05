@@ -8,6 +8,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+### Added (test isolation, native opt-in, Studio Experience lease awareness)
+
+- Tests are isolated by default: under unittest the data home is a throwaway directory unless one is set explicitly, and `tests/test_zz_real_state_untouched.py` fails a run that changed real leases or indexes.
+- `tests/native/native_guard.py`: native tests require `SPLICE87_NATIVE=1`, a `.film-editor/DISPOSABLE` project and shown exclusive ownership (both leases held, no other session, port not owned by another).
+- `splice.py status`, `resume` and `doctor` report recoverable (stale or zombie) leases, live holders as blockers pointing at `session.py recover`, and point at `native_build.py --resume` when a vanished holder left native operations unconfirmed.
+
 ### Fixed (zombie owners and stale-lease recovery)
 
 - A lease whose holder is an exited zombie process (or a reused pid) is stale, not held: ownership is decided from process state, parent, start time, heartbeat and unconfirmed native operations, not from the pid existing. Zombies are no longer counted as other open sessions.
