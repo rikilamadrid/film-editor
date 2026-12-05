@@ -57,6 +57,8 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before != '0000000000000000000000000000000000000000'
         run: python3 tools/identity_guard.py "${{ github.event.before }}..${{ github.sha }}"
         working-directory: splice87
+      - name: Lease recovery (isolated data home; real zombie process, no Adobe app)
+        run: python3 splice87/tests/test_lease_recovery.py
       - name: Lifecycle (fake app boundary; no Adobe app)
         run: python3 splice87/tests/test_app_lifecycle.py
       - name: Structure, installer, adapters, dependencies, publication scan
