@@ -194,7 +194,7 @@
    },
    "routes": {
     "kit": "motion_kit.py render lower_third",
-    "native": "Premiere graphics track; AE lower_third_reveal (experimental)",
+    "native": "Premiere graphics track; AE ae-lower-third-reveal (native-verified)",
     "independent": "motion_kit"
    },
    "implements": [
@@ -430,7 +430,7 @@
    },
    "routes": {
     "kit": "motion_kit.py render photo_stack",
-    "native": "Photoshop ps-masked-collage / ps-smart-object-layout (experimental)",
+    "native": "Photoshop ps-masked-collage (native-verified) / ps-smart-object-layout (experimental)",
     "independent": "motion_kit"
    },
    "implements": [
@@ -761,7 +761,7 @@
    },
    "routes": {
     "kit": "motion_kit.py render cutout_depth (content image, or subject / cutout)",
-    "native": "Photoshop ps-subject-isolate + AE ae-parallax-depth (experimental, not run natively)",
+    "native": "Photoshop ps-subject-isolate (experimental) + AE ae-parallax-depth (native-verified)",
     "independent": "subject_mask.py (Apple Vision matte and cut-out) + motion_render.swift image layers"
    },
    "implements": [
