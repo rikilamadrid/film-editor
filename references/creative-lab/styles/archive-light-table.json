@@ -1,0 +1,217 @@
+{
+ "id": "archive-light-table",
+ "name": "Archive light table",
+ "category": "documentary & archive",
+ "summary": "real archive objects on a backlit table; a loupe brings one to life; catalogue truth pinned to it",
+ "suits": {
+  "film_types": [
+   "family",
+   "documentary",
+   "travel"
+  ],
+  "tones": [
+   "calm",
+   "nostalgic",
+   "neutral",
+   "tense"
+  ],
+  "intents": [
+   "memory",
+   "reveal",
+   "time-jump",
+   "introduce"
+  ]
+ },
+ "needs": [
+  "archive"
+ ],
+ "avoid": "Films without real archive objects: inventing negatives or documents breaks the style's honesty.",
+ "visual": {
+  "principles": [
+   "the objects are real scans at true proportions, with their real damage",
+   "light comes from below: film and glass transmit it, paper glows at its edges",
+   "a loupe is the camera's door; inside it the object changes state (negative to positive, a line lights up)",
+   "catalogue truth: identifiers, dates and readings come from the record, never invented"
+  ],
+  "composition": [
+   "objects lie on one table under one 2D camera",
+   "one signal colour for marks, readings and anchors",
+   "labels attach to objects with an anchor ring and a leader line"
+  ],
+  "texture": [
+   "light vignette and fine grain; no sepia, no film damage, no halftone"
+  ]
+ },
+ "typography": {
+  "rules": [
+   "monospace for identifiers, dates and readings",
+   "a sans for labels, a serif only for titles and a photograph's one name",
+   "quote the source wording when possible"
+  ],
+  "roles": {
+   "mono": "identifiers and readings",
+   "label": "sans labels",
+   "display": "serif title"
+  }
+ },
+ "palette": {
+  "logic": "neutral cool table and the archive's own tones; one signal colour never used as a fill behind pictures",
+  "sets": [
+   {
+    "ground": "#F7F9FB",
+    "ink": "#15171A",
+    "subject": "#eb531d",
+    "accent": "#eb531d",
+    "muted": "#7C828A",
+    "counter": "#15171A"
+   },
+   {
+    "ground": "#F3F5F6",
+    "ink": "#16181B",
+    "subject": "#0A84C6",
+    "accent": "#0A84C6",
+    "muted": "#7A8188",
+    "counter": "#16181B"
+   }
+  ]
+ },
+ "motion": {
+  "grammar": [
+   "slow, precise camera moves across the table",
+   "the loupe lands (1.35x scale settle) and lifts",
+   "pushes into a photograph gain gentle parallax"
+  ],
+  "tone": "calm",
+  "exits": "mirror"
+ },
+ "transitions": {
+  "prefer": [
+   "photo-video",
+   "zoom-through",
+   "l-cut",
+   "dissolve"
+  ],
+  "avoid": [
+   "whip",
+   "smash",
+   "speed-ramp"
+  ]
+ },
+ "maps": {
+  "treatment": "analogue-atlas",
+  "rules": [
+   "maps only as real archive maps on the table, or a minimal locator"
+  ]
+ },
+ "photos": {
+  "layouts": [
+   "editorial",
+   "polaroid-row"
+  ],
+  "rules": [
+   "never regrade the archive into a colour scheme",
+   "faces and inscriptions stay whole in every crop"
+  ]
+ },
+ "footage": {
+  "rules": [
+   "footage opens inside the loupe or a photograph's frame, then takes the full screen"
+  ]
+ },
+ "sound": {
+  "palette": "paper",
+  "character": "quiet room, the click of a loupe set down, paper handled; authentic location audio from the footage when a photograph comes alive",
+  "events": [
+   "loupe land as a soft click",
+   "label pin as a tick"
+  ]
+ },
+ "formats": {
+  "horizontal": "table seen from above, objects spread",
+  "vertical": "one object at a time, loupe centred, caption strip at the bottom"
+ },
+ "backends": {
+  "kit": "document, photo_card with focus, annotate (anchor + leader) and type_behind with the art overrides",
+  "web": "loupe and backlight shader page: planned",
+  "adobe": "After Effects 2.5D camera over scans: planned"
+ },
+ "params": {
+  "signal": {
+   "choices": [
+    "orange",
+    "blue"
+   ],
+   "maps_to": "palette set"
+  },
+  "loupe_magnification": {
+   "default": 2.5,
+   "range": [
+    1.8,
+    3.5
+   ]
+  }
+ },
+ "art": {
+  "base_family": "archive-desk",
+  "type": {
+   "display": {
+    "font": "Baskerville-SemiBold",
+    "case": "none",
+    "tracking": 0
+   },
+   "label": {
+    "font": "AvenirNext-Medium",
+    "case": "none",
+    "tracking": 1
+   },
+   "mono": {
+    "font": "Menlo-Regular"
+   }
+  },
+  "motion": {
+   "enter": "bezier(0.22,1,0.36,1)",
+   "exit": "bezier(0.45,0,0.55,1)",
+   "tempo": 1.1,
+   "handheld": 0,
+   "step": 0,
+   "push": 0.04
+  },
+  "texture": {
+   "paper": 0.0,
+   "grain": 0.12,
+   "vignette": 0.18
+  },
+  "photo": {
+   "frame": "none",
+   "border": 0,
+   "shadow": 0.35,
+   "tilt": 0
+  },
+  "kit": {
+   "title_reveal": "type",
+   "title_ornament": "rule",
+   "lower_third": "plate",
+   "location_style": "stamp",
+   "photo_from": [
+    "fade-up"
+   ],
+   "stack_layout": "editorial",
+   "marker": "dot-ring",
+   "route_style": "dashed"
+  },
+  "sound": {
+   "palette": "paper"
+  }
+ },
+ "provenance": {
+  "kind": "adapted-mit",
+  "source": "https://github.com/lemomo-ai/lemo-opuscar/blob/8814b84/styles/archive-lighttable/STYLE.md",
+  "commit": "8814b84",
+  "licence": "MIT",
+  "notice": "Adapted from Lemo-Opuscar by Lemomo (LemoLab), MIT (commit 8814b84, before v2.0.0); see LICENSES/THIRD-PARTY.md",
+  "changed": "condensed; aligned with SPLICE 87 factual-integrity rules (fact_check.py, catalogue truth); backlit table and loupe shader not yet rendered"
+ },
+ "resources": "light (kit renderer); loupe and transmission shading planned for the optional web backend",
+ "validation": "compose and kit specs tested; the loupe and backlight are not rendered yet",
+ "status": "experimental"
+}
