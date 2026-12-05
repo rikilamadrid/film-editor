@@ -163,8 +163,8 @@ def measure(join, log):
                     "evidence": f["evidence"]})
 
 
-def conditions(join, method):
-    """-> list of checked condition strings; raises Refused with the missing ones."""
+def join_conditions(join, method):
+    """Conditions decided by the join alone (render and the cue paths share them). -> (checked, missing)."""
     if method not in ts.T:
         raise Refused(method, [f"{method!r} is not in transition_select's vocabulary"])
     if method not in METHODS:
@@ -176,6 +176,20 @@ def conditions(join, method):
         checked.append(f"wipe direction: {why}")
         if d is None:
             missing.append(f"a direction to express ({why}): params.direction, out/in lon+lat, or out/in date")
+    return checked, missing
+
+
+def cue_conditions(join, method):
+    """The renderer's own checks that need no media: raise Refused, so cue plans never promise a refused render."""
+    checked, missing = join_conditions(join, method)
+    if missing:
+        raise Refused(method, missing, checked)
+    return checked
+
+
+def conditions(join, method):
+    """-> list of checked condition strings; raises Refused with the missing ones."""
+    checked, missing = join_conditions(join, method)
     for side, key in (("out", "t_out"), ("in", "t_in")):
         s = join[side]
         if method == "freeze-intro" and side == "out":
@@ -190,6 +204,42 @@ def conditions(join, method):
         photo = "out" if join["out"].get("kind") == "photo" else "in"
         if join[photo].get("src") and not _is_image(join[photo]["src"]) and join[photo].get("t_out" if photo == "out" else "t_in") is None:
             missing.append(f"{photo}.src a still image (or a frame time) for the photograph")
+    if missing:
+        raise Refused(method, missing, checked)
+    return checked
+
+
+def source_conditions(join, method, L, fps):
+    """Join times must lie inside the sources, and no side may be mostly padding. -> checked; raises Refused."""
+    F, c = L["frames"], L["cut"]
+    missing, checked = [], []
+    sides = (("in", "t_in", 0.0),) if method == "freeze-intro" else (("out", "t_out", c / fps), ("in", "t_in", c / fps))
+    for side, key, back in sides:
+        s = join[side]
+        if _is_image(s["src"]) or (method == "photo-video" and L["photo"] == side):
+            if method == "photo-video" and not _is_image(s["src"]):
+                _, _, dur = probe(s["src"])
+                t = float(s.get(key) or 0.0)
+                if dur is not None and not 0 <= t < dur:
+                    missing.append(f"{side}.{key} {t:g} s inside {Path(s['src']).name} (0-{dur:.3f} s)")
+            continue
+        _, _, dur = probe(s["src"])
+        t = float(s[key])
+        if dur is None:
+            checked.append(f"{side}: duration unknown, range not checked")
+            continue
+        bad = t > dur + 1e-6 if key == "t_out" else t >= dur - 1e-6
+        if t < 0 or bad:
+            missing.append(f"{side}.{key} {t:g} s inside {Path(s['src']).name} (0-{dur:.3f} s)")
+            continue
+        checked.append(f"{side}.{key} {t:g} s inside the source ({dur:.3f} s)")
+        if method == "freeze-intro":
+            continue
+        start = t - back
+        real = max(0.0, min(dur, start + F / fps) - max(0.0, start)) * fps
+        if real < F / 2 - 1e-6:
+            missing.append(f"{side}: at least half of the {F} frames from the source (only {real:.0f} real; the rest "
+                           "would be held padding)")
     if missing:
         raise Refused(method, missing, checked)
     return checked
@@ -475,6 +525,7 @@ def render(join, out_dir, fps=30.0, size=None, transition=None, do_measure=True)
         measure(join, mlog)
     checked = conditions(join, method)
     L = layout(join, method, fps)
+    checked += source_conditions(join, method, L, fps)
     F, c = L["frames"], L["cut"]
     if size:
         W, H = (int(v) for v in str(size).lower().split("x"))
@@ -495,7 +546,16 @@ def render(join, out_dir, fps=30.0, size=None, transition=None, do_measure=True)
     else:
         sources = [(o["src"], a_start), (i["src"], b_start)]
     for k, (src, start) in enumerate(sources):
-        args, pre[k] = segment_input(src, start, F, fps, pads)
+        side = ("out", "in")[k]
+        if method == "photo-video" and L["photo"] == side:
+            ps = join[side]
+            t = ps.get("t_out" if side == "out" else "t_in")
+            # the photograph is the frame AT its own time: a separate input seeked there (the graph keeps frame 0)
+            args = (["-i", str(src)] if _is_image(src) or t is None else
+                    ["-ss", f"{float(t):.4f}", "-t", f"{3 / fps:.4f}", "-i", str(src)])
+            pre[k] = 0
+        else:
+            args, pre[k] = segment_input(src, start, F, fps, pads)
         inputs += args
     g = [norm("0", "a", W, H, F, fps, pre[0]), norm("1", "b", W, H, F, fps, pre[1])]
     tmp = tempfile.mkdtemp(prefix="s87-trans-")
@@ -611,15 +671,16 @@ def cue_plan(join, method, fps, L=None):
 
     if method in ("whip", "directional-wipe"):
         peak = _natural("air-soft") / 2                       # air-soft peaks mid-envelope
-        lead = max(4, min(8, int(round(peak * fps))))
+        lead_s = max(4 / 30, min(8 / 30, peak))               # 4-8 frames at 30 fps, held in seconds at any fps
+        lead = round(lead_s * fps, 2)
         cue("whoosh" if method == "whip" else "air", purpose="transition", relation="lead",
-            offset_ms=round(lead / fps * 1000, 3), source={"kind": "synth", "category": "air-soft"},
+            offset_ms=round(lead_s * 1000, 3), source={"kind": "synth", "category": "air-soft"},
             gain_db=(-12.0 if quiet else -6.0) if method == "whip" else -12.0,
             fades={"in_ms": 0, "out_ms": 20, "shape": "linear"},
-            why=(f"designed whoosh rides the whip: starts {lead} frames before the cut, peaks on it, no hit after"
-                 if method == "whip" else f"air carries the wipe across the frame: starts {lead} frames before the "
+            why=(f"designed whoosh rides the whip: starts {lead:g} frames before the cut, peaks on it, no hit after"
+                 if method == "whip" else f"air carries the wipe across the frame: starts {lead:g} frames before the "
                  "cut, peaks as the edge crosses the middle"),
-            sync={"lead_frames": lead, "peak": "cut frame"})
+            sync={"lead_frames": lead, "lead_s": round(lead_s, 4), "peak": "cut frame"})
     elif method == "zoom-through":
         n = _natural("swell")
         lead_s = 0.86 * n                                      # swell envelope peaks near 86 % of its length
@@ -656,17 +717,26 @@ def cue_plan(join, method, fps, L=None):
 
 def film_cues(joins, results, fps=30.0):
     """All joins of a film -> one sound plan with the rendered transitions' anchored cues (no media needed)."""
-    events, cues, notes = [], [], []
+    events, cues, notes, added = [], [], [], 0.0
     for k, (j, r) in enumerate(zip(joins, results)):
         j = dict(j)
         j.setdefault("id", r.get("id") or f"j{k + 1}")
+        if j.get("t") is not None and added:
+            j["t"] = float(j["t"]) + added            # earlier freeze-intros inserted time before this join
         m = r["choice"]
         if m in METHODS:
             try:
-                p = cue_plan(j, m, fps)
+                cue_conditions(j, m)
+                L = layout(j, m, fps)
+                p = cue_plan(j, m, fps, L)
+            except Refused as e:
+                notes.append(f"{j['id']}: {m}: would be refused by transition_render ({'; '.join(e.missing)}); no cues")
+                continue
             except (KeyError, RenderError) as e:
                 notes.append(f"{j['id']}: {m}: no cues ({e})")
                 continue
+            if m == "freeze-intro":
+                added += L["frames"] / fps
             events += p["events"]
             cues += p["cues"]
             notes += [f"{j['id']}: {n}" for n in p["notes"]]
@@ -704,9 +774,7 @@ def main(argv=None):
         join = json.loads(Path(ns.join).read_text(encoding="utf-8"))
         if ns.cmd == "cues":
             m, _ = resolve(join, ns.transition)
-            conditions_only = list(ts.T[m]["needs"](join)) if m in ts.T else [f"unknown {m}"]
-            if m not in METHODS or conditions_only:
-                raise Refused(m, conditions_only or [f"{m} is not rendered"])
+            cue_conditions(join, m)
             text = json.dumps(cue_plan(join, m, ns.fps), indent=2) + "\n"
             Path(ns.out).write_text(text) if ns.out else sys.stdout.write(text)
             return 0

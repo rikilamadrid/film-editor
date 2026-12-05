@@ -9,7 +9,7 @@
     "ffmpeg"
   ],
   "command": "python3 scripts/transition_render.py render JOIN.json --out OUT_DIR",
-  "evidence": "K: tests/test_transition_render.py renders every method from synthetic sources (frame counts, cut frame, whip blur peaking at the cut, dip reaching black, wipe direction, cues passing sound_plan check, whoosh onset 4-8 frames before the cut and peaking on it). Independent ffmpeg rendering, not a native Premiere transition; not yet used in a production.",
+  "evidence": "K: tests/test_transition_render.py renders every method from synthetic sources and tests: frame counts and cut frame; whip blur peaking at the cut and recovering; dip reaching black; wipe direction from coordinates; refusal when conditions fail, when t_out/t_in lie outside the source or a side would be mostly padding; the photograph taken at its own frame time; cues passing sound_plan check; the whoosh starting 4-8 frames (in seconds) before the cut and peaking on it at 24, 30 and 60 fps; cue paths refusing what render refuses and shifting later cues by inserted freeze time. Independent ffmpeg rendering, not a native Premiere transition; not yet used in a production.",
   "preview": {
     "kind": "none"
   },
