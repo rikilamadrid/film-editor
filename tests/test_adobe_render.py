@@ -177,6 +177,18 @@ class NativeRenderer(unittest.TestCase):
                 R.render(self.package, renderer='synthetic-aerender')
         self.assert_uncertain()
 
+    def test_same_metadata_replacement_after_decode_cannot_get_render_evidence(self):
+        def process(command, **kwargs):
+            result = self.run_process(command, **kwargs)
+            if command[0] == 'ffmpeg':
+                self.movie.write_bytes(b'REPLACED MOV FIXTURE ONLY!')
+            return result
+
+        with patch.object(R.subprocess, 'run', side_effect=process):
+            with self.assertRaisesRegex(C.AdobeError, 'changed during probe or decode'):
+                R.render(self.package, renderer='synthetic-aerender')
+        self.assert_uncertain()
+
     def test_mock_success_writes_narrow_evidence_and_releases(self):
         with patch.object(R.subprocess, 'run', side_effect=self.run_process) as process:
             result = R.render(self.package, renderer='synthetic-aerender')

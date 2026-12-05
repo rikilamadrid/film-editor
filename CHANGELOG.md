@@ -57,6 +57,9 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 ### Added (Studio Evolution increment 06, phase and worker orchestration)
 - Session tasks can track phase completion evidence and worker runs by their harness identities. Phase records preserve requested and observed routing, budgets, concurrency and application ownership across a handoff.
 
+### Fixed (Studio Evolution increment 07, native portability and independent fallback)
+- Premiere hand-off probes the actual interchange movie against its recorded metadata. Offline relink preserves URL encoding when restored folders contain reserved characters, and the synthetic recovery flow verifies analysis, XML references and an FFmpeg preview. Adobe readiness reports a denied Automation probe before recipe dispatch.
+
 
 ## 1.16.1 — 2026-12-03
 

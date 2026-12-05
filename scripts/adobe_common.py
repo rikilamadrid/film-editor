@@ -237,7 +237,9 @@ def readiness_probe(app, output_dir):
                                  text=True, timeout=15)
     except subprocess.TimeoutExpired as exc:
         raise AdobeError('Adobe running-state probe timed out; inspect app before retrying') from exc
-    if running.returncode or running.stdout.strip().lower() != 'true':
+    if running.returncode:
+        raise AdobeError('Adobe running-state probe failed; inspect macOS Automation permission: ' + running.stderr.strip())
+    if running.stdout.strip().lower() != 'true':
         raise AdobeError('Adobe app is not already running; launch it manually and finish startup dialogs before a fresh operation')
     if marker.exists() or marker.is_symlink():
         raise AdobeError('Readiness marker collision; refuse stale evidence')

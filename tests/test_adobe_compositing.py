@@ -346,6 +346,12 @@ class FrameQa(unittest.TestCase):
 
 
 class PremiereHandoff(unittest.TestCase):
+    def setUp(self):
+        self.probes = {}
+        probe = patch.object(handoff, 'probe_movie', side_effect=lambda path: self.probes[path.resolve()])
+        self.probe = probe.start()
+        self.addCleanup(probe.stop)
+
     def package(self, **video):
         d = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d, True)
@@ -353,6 +359,7 @@ class PremiereHandoff(unittest.TestCase):
         stream = {'codec_type': 'video', 'codec_name': 'qtrle', 'pix_fmt': 'argb', 'width': 1920, 'height': 1080,
                   'avg_frame_rate': '25/1'}
         stream.update(video)
+        self.probes[(d / 'composition.mov').resolve()] = {'streams': [stream]}
         (d / 'render-evidence.json').write_text(json.dumps({
             'state': 'rendered-and-decoded', 'output_sha256': hashlib.sha256(b'synthetic movie bytes').hexdigest(),
             'probe': {'streams': [stream], 'format': {'duration': '6'}}}))
@@ -378,6 +385,13 @@ class PremiereHandoff(unittest.TestCase):
         (d / 'composition.mov').write_bytes(b'something else')
         with self.assertRaises(adobe_common.AdobeError):
             handoff.check(d, '25', (1920, 1080))
+
+    def test_unmatched_probe_claim_is_refused_even_when_file_hash_matches(self):
+        d = self.package()
+        self.probes[(d / 'composition.mov').resolve()]['streams'][0]['width'] = 1280
+        result = handoff.check(d, '25', (1280, 1080))
+        self.assertEqual(result['status'], 'refused')
+        self.assertTrue(any('render metadata' in p for p in result['problems']))
 
     def test_rates(self):
         self.assertEqual(handoff.rate('29.97'), handoff.rate('30000/1001'))

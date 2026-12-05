@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 
@@ -53,8 +54,11 @@ def render(package, renderer=DEFAULT_RENDERER):
                                    stdout=log, stderr=subprocess.STDOUT, timeout=600)
         except subprocess.TimeoutExpired as e:
             raise AdobeError('Render timed out; inspect renderer/application before recovery; never retry blindly') from e
-        if p.returncode or not movie.is_file() or not movie.stat().st_size:
+        if p.returncode or movie.is_symlink() or not movie.is_file() or not movie.stat().st_size:
             raise AdobeError('Native render failed; inspect aerender.log')
+        with movie.open('rb') as handle:
+            rendered_stat = os.fstat(handle.fileno())
+            output_digest = hashlib.file_digest(handle, 'sha256').hexdigest()
         probe = subprocess.run(['ffprobe','-v','error','-show_streams','-show_format','-of','json',str(movie)],
                                capture_output=True,text=True,timeout=60,check=True)
         info=json.loads(probe.stdout)
@@ -77,8 +81,16 @@ def render(package, renderer=DEFAULT_RENDERER):
             raise AdobeError('Render frame rate disagrees with native comp')
         subprocess.run(['ffmpeg','-nostdin','-v','error','-xerror','-i',str(movie),'-f','null','-'],
                        capture_output=True,timeout=300,check=True)
+        with movie.open('rb') as handle:
+            same_file = os.path.samestat(rendered_stat, os.fstat(handle.fileno()))
+            actual_digest = hashlib.file_digest(handle, 'sha256').hexdigest()
+            current = movie.lstat()
+        if (not same_file or not os.path.samestat(rendered_stat, current) or current.st_size != rendered_stat.st_size
+                or current.st_mtime_ns != rendered_stat.st_mtime_ns or current.st_ctime_ns != rendered_stat.st_ctime_ns
+                or actual_digest != output_digest):
+            raise AdobeError('Native render changed during probe or decode; no render evidence was written')
         result={'state':'rendered-and-decoded','project_sha256':hashlib.sha256(project.read_bytes()).hexdigest(),
-                'output_sha256':hashlib.sha256(movie.read_bytes()).hexdigest(), 'probe':info,
+                'output_sha256':output_digest, 'probe':info,
                 'scope':'native render, metadata, full decode and alpha-capable format; visual/alpha content not approved'}
         atomic_json(out/'render-evidence.json',result)
         sidecar=out/'composition.mov.splice87.json'

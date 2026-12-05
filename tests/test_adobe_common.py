@@ -101,6 +101,18 @@ class Transport(unittest.TestCase):
             self.assertIn('get running', run.call_args.args[0][2])
         self.assertEqual(json.loads((self.root / 'home/leases/after-effects.json').read_text())['state'], 'uncertain')
 
+    def test_automation_denial_cannot_be_mistaken_for_a_cold_application_or_retried(self):
+        import subprocess
+        script = self.root / 'build.jsx'
+        script.write_text('composition mutation')
+        denied = subprocess.CompletedProcess([], 1, '', 'not authorized to send Apple events (-1743)')
+        with patch.object(A.subprocess, 'run', return_value=denied) as run:
+            with self.assertRaisesRegex(A.AdobeError, 'Automation.*1743'):
+                A.run_script('after-effects', script, self.root)
+            self.assertEqual(run.call_count, 1)
+        self.assertFalse((self.root / 'transport.json').exists())
+        self.assertEqual(json.loads((self.root / 'home/leases/after-effects.json').read_text())['state'], 'uncertain')
+
     def test_exit_zero_without_marker_never_dispatches_recipe(self):
         import subprocess
         script = self.root / 'build.jsx'; script.write_text('composition mutation')

@@ -18,6 +18,12 @@ Reproduce offline checks with `python3 -m unittest discover -s tests -p 'test_ad
 
 Known gaps: advanced type animators, tracking/roto, geographic AE maps, MOGRT, native PSD import into AE/Premiere, verified alpha compositing in Premiere, automated AME batch submission and progress callbacks. Photo/footage compositing in AE and subject isolation and smart-object layouts in Photoshop are implemented but **experimental** until the runbook below passes. Illustrator is absent and deferred. Motion-kit integration currently translates palette/display font only.
 
+## Offline recovery and interchange
+
+`python3 tests/test_offline_recovery.py` exercises a disposable path repair and the connector-free fallback on generated media. It leaves the original working project bytes intact, resolves URL-escaped restored references, catalogues the restored footage, and produces FCP XML and a labelled FFmpeg plan preview. The fixture compares decoded preview frames around the alpha overlay and verifies the XML refers to both render and footage. `adobe_handoff.py` probes the actual QuickTime bytes against the recorded render metadata and refuses a frame-rate mismatch or a changed movie. The mock Automation-denial check in `tests/test_adobe_common.py` confirms the recipe is never dispatched after the denied readiness call.
+
+This evidence establishes offline path repair, readable files, XML references and the FFmpeg composite. Reopening the repaired project, Premiere interpretation of the XML and alpha, native Photoshop/After Effects interchange and AME queue recovery still require a disposable project and the corresponding application leases.
+
 ## Native validation runbook: compositing recipes (root operator only)
 
 Scope: AE `photo_collage`, `registered_pair`, `mask_reveal`, `track_matte`, `footage_window` (generator 5), the

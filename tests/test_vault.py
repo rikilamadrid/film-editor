@@ -400,6 +400,26 @@ class VaultTests(unittest.TestCase):
         self.assertFalse(self.vault.relink(plain, '/old', '/new', out2)['gzip'])
         self.assertIn(b'<FilePath>/new/footage/clip 01.mov</FilePath>', out2.read_bytes())
 
+    def test_relink_preserves_url_options_and_refuses_paths_that_escape_the_restore(self):
+        old = '/old'
+        restored = self.root / 'Restored #1'
+        restored.mkdir()
+        source = self.root / 'references.prproj'
+        output = self.root / 'relinked.prproj'
+        (restored / 'clip.mov').write_bytes(b'clip')
+        template = '<PremiereData><Media><PathURL>{}</PathURL></Media></PremiereData>'
+        source.write_text(template.format('file:///old/clip.mov?media=1#video'))
+        self.vault.relink(source, old, str(restored), output)
+        self.assertIn('Restored%20%231/clip.mov?media=1#video', output.read_text())
+        output.unlink()
+
+        (restored / 'alias.mov').symlink_to(self.root / 'outside.mov')
+        for raw in ('file:///old/%2E%2E/outside.mov', 'file:///old/alias.mov'):
+            source.write_text(template.format(raw))
+            with self.assertRaisesRegex(V.VaultError, 'escapes'):
+                self.vault.relink(source, old, str(restored), output)
+            self.assertFalse(output.exists())
+
     def test_relink_refuses_projects_on_the_vault(self):
         self.vault.archive(self.source, 'relink-archive')
         archived = self.disk / 'relink-archive/data/nested/edit.prproj'
