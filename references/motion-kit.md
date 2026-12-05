@@ -121,13 +121,15 @@ cut-out with Apple Vision (`scripts/subject_mask.swift`: foreground instance mas
 as the fallback), cached by content hash under `FILM_EDITOR_HOME/cache/subject_mask/`; the original is only read. The
 report gives the mask source (`vision-instance`, `vision-person`, or `supplied` for a cut-out made elsewhere and
 measured with `subject_mask.py check`), coverage, box, faces and the edge ratio (soft matte pixels per subject pixel;
-above 0.20 it warns of a fine-edge risk: hair, fur). No subject, or coverage under 1 % or over 90 %, is refused (exit 2).
+above 0.20 it warns of a fine-edge risk: hair, fur). No subject, or coverage under 1 % or over 90 %, is refused (exit 2);
+a cut-out without real transparency is refused. A refusal that followed a Vision error is not cached; `--refresh` reruns.
 
 `type_behind` content: `{"text": "Summer road", "image": "photos/a.jpg"}` (Vision runs) or with `"subject":
-report.json` or `"cutout": "a-cut.png"` (same pixel size). Layers: photograph, title (the kit lifecycle: tone, exit,
+report.json` (refused if `image` is given and is not the report's source) or `"cutout": "a-cut.png"` (RGBA, same
+pixel size). Layers: photograph, title (the kit lifecycle: tone, exit,
 index), cut-out on top, which scales `depth` (0.025) more than the photograph's `push` (0.04) about the largest face,
 so the subject lifts without uncovering itself. Placement searches positions and alignments for a block that passes
-about 30 % behind the subject, never crosses a face region (`faces`, a `detections` JSONL from `vision_dense.swift`, or
+about 30 % behind the subject, never crosses a face region (`faces`, a `detections` JSONL from `vision_dense.swift`, the frame nearest `detections_t`, or
 the faces Vision found; without any, the top quarter of the subject box is assumed and the manifest says so) and keeps
 at least 35 % readable; below that, or a `text_y` over a face, the render is refused. The ink is chosen against the
 measured photograph. `cutout_depth` is the same move without text (`depth` 0.04). The manifest's `honesty.subject`

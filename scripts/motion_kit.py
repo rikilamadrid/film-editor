@@ -2661,6 +2661,16 @@ def subject_source(k, ct):
                 raise KitError(f"cannot read subject report {p}: {e}")
             if rep.get("refused"):
                 raise KitError(f"refused: the subject report says {rep['refused']}")
+            if ct.get("image"):                    # a stale report must not put another photograph on screen
+                img = Path(ct["image"]).expanduser()
+                if not img.is_file():
+                    raise KitError(f"image not found: {img}")
+                sha, src = rep.get("source_sha256"), rep.get("source_image")
+                if sha:
+                    if hashlib.sha256(img.read_bytes()).hexdigest() != sha:
+                        raise KitError(f"refused: the subject report {p} was made from another image ({src}), not {img}")
+                elif not src or Path(src).expanduser().resolve() != img.resolve():
+                    raise KitError(f"refused: the subject report {p} does not name {img} as its source")
             photo, cut = rep.get("photo") or p.parent / "photo.jpg", rep.get("cutout") or p.parent / "cutout.png"
             if not (Path(photo).is_file() and Path(cut).is_file()):
                 raise KitError(f"subject report {p}: its photograph and cut-out are missing (expected beside it)")
@@ -2749,14 +2759,21 @@ def subject_faces(ct, rep):
     if ct.get("detections"):
         p = Path(ct["detections"]).expanduser()
         try:
-            n0 = len(faces)
-            for line in p.read_text().splitlines():
-                if line.strip():
-                    faces += [[float(v) for v in b[:4]] for b in json.loads(line).get("faces") or []]
-            if len(faces) > n0:
-                src.append("detections")
+            frames = [json.loads(line) for line in p.read_text().splitlines() if line.strip()]
         except (OSError, ValueError) as e:
             raise KitError(f"cannot read detections {p}: {e}")
+        if ct.get("detections_clip"):
+            frames = [f for f in frames if f.get("clip") == ct["detections_clip"]]
+        if len(frames) > 1 and ct.get("detections_t") is None:
+            raise KitError(f"detections {p} has {len(frames)} frames: give detections_t (the still's time in the clip, seconds) "
+                           "so only that frame's faces are used")
+        if frames:
+            t = float(ct.get("detections_t") or 0)
+            near = min(frames, key=lambda f: abs(float(f.get("t", 0)) - t))
+            fs = [[float(v) for v in b[:4]] for b in near.get("faces") or []]
+            if fs:
+                faces += fs
+                src.append("detections")
     rf = [[float(v) for v in b[:4]] for b in rep.get("faces") or []]
     if rf:
         faces += rf
@@ -3016,7 +3033,8 @@ COMPONENTS = {
     "type_behind": {"fn": c_type_behind, "opaque": True, "job": "set a title behind the subject of a photograph", "schema": {
         "text": "the title (short: two lines at most, three vertical)", "image": "the photograph (Apple Vision isolates its subject unless subject or cutout is given)",
         "subject?": "a subject_mask.py report (photo + cut-out + measurements)", "cutout?": "an RGBA cut-out of image, same pixel size (mask source: supplied)",
-        "faces?": "[[x, y, w, h], ...] image fractions the text must never cover", "detections?": "vision_dense.swift JSONL (the reframe input): its faces",
+        "faces?": "[[x, y, w, h], ...] image fractions the text must never cover", "detections?": "vision_dense.swift JSONL (the reframe input): the faces of the frame nearest detections_t",
+        "detections_t?": "seconds: required when the JSONL has more than one frame", "detections_clip?": "keep only this clip's lines",
         "position?": "auto | upper | middle | lower", "align?": "auto | center | left | right", "text_y?": "fixed block centre (fraction); refused if it covers a face or under 35 % stays readable",
         "depth?": "0.025: extra scale of the cut-out over its photograph (0-0.08)", "push?": "0.04: the photograph's slow push", "reveal?": "mask-up | type | tracking | stagger-words",
         "hold_s?": "4", "person?": "true: people only (person segmentation)"}},
