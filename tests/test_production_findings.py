@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Reusable validation and recovery for the failures a real production hit: Volume keys at clip boundaries, a
+half-configured audio clip blocking a resume, graphics shorter than their slot, split-screen entrances that do not
+match, and planned versus placed sound cues. Synthetic only.
+
+    python3 tests/test_production_findings.py
+"""
+import json
+import sys
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "scripts"))
+sys.path.insert(0, str(HERE))
+import test_build_resume as tb  # noqa: E402
+from test_build_resume import setUpModule, tearDownModule  # noqa: E402,F401
+
+
+class AudioKeys(tb.Base):
+    def song_keys(self, name="Test v01"):
+        seq = next(q for q in self.fake()["sequences"] if q["name"] == name)
+        return next(c for c in seq["clips"] if c["name"] == "song.wav" and c["trackType"] == "audio").get("volumeKeys", [])
+
+    def test_a_key_rejected_at_a_clip_boundary_stops_with_a_resumable_recipe(self):
+        rc, out, err = self.build(FAKE_KEY_BOUNDARY="yes")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("--resume --repair --key-guard-frames 1", err)
+        self.assertTrue([r for r in self.journal("Test v01") if r.get("ev") == "key-boundary-rejected"])
+        rc, out, err = self.build("--resume", FAKE_KEY_BOUNDARY="yes")
+        self.assertNotEqual(rc, 0, "without the guard the same key is rejected again")
+
+    def test_the_guard_keeps_keys_inside_and_the_half_configured_clip_is_repaired_on_resume(self):
+        rc, out, err = self.build(FAKE_KEY_BOUNDARY="yes")
+        self.assertEqual(rc, 2)
+        rc, out, err = self.build("--resume", "--repair", "--key-guard-frames", "1", FAKE_KEY_BOUNDARY="yes")
+        self.assertEqual(rc, 0, out + err)
+        seq = next(q for q in self.fake()["sequences"] if q["name"] == "Test v01")
+        song = next(c for c in seq["clips"] if c["name"] == "song.wav")
+        for k in song["volumeKeys"]:
+            self.assertGreater(k["time"] - song["start"], 0.03)
+            self.assertGreater(song["end"] - k["time"], 0.03)
+        self.assertEqual(len([c for c in seq["clips"] if c["name"] == "song.wav"]), 1, "the old half-keyed clip is gone")
+
+    def test_a_half_configured_audio_clip_with_foreign_keys_needs_repair_and_gets_it(self):
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        state = self.fake()
+        seq = next(q for q in state["sequences"] if q["name"] == "Test v01")
+        song = next(c for c in seq["clips"] if c["name"] == "song.wav")
+        song["volumeKeys"] = [{"time": round(song["start"] + 1.0, 4), "value": -3.0}]     # a stray key, not in the plan
+        self.state.write_text(json.dumps(state))
+        rc, out, err = self.build("--resume")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("differ from the planned curve", out + err)
+        rc, out, err = self.build("--resume", "--repair")
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn({"time": round(song["start"] + 1.0, 4), "value": -3.0}, self.song_keys())
+
+
+import media_presence as mp  # noqa: E402
+import story_review as sr  # noqa: E402
+
+
+class Graphics(unittest.TestCase):
+    def test_a_graphic_or_clip_shorter_than_its_slot_is_named_before_assembly(self):
+        short = mp.short_source(dict(kind="mov", src="lower.mov", path="/x", t0=0, t1=5), 3.0)
+        self.assertEqual(short["id"], "source-too-short")
+        self.assertIn("2.00s would be empty", short["problem"])
+        self.assertIsNone(mp.short_source(dict(kind="mov", src="l.mov", t0=0, t1=5), 5.0))
+        self.assertIsNone(mp.short_source(dict(kind="img", src="a.png", t0=0, t1=5), 0.04), "a still has no length")
+        clip = dict(kind="clip", src="c.mov", t0=0, t1=4, sourceIn=10, sourceOut=14)
+        self.assertIsNotNone(mp.short_source(clip, 12.0))
+        self.assertIsNone(mp.short_source(clip, 14.0))
+        self.assertIsNone(mp.short_source(clip, None), "an unknown duration is unchecked, not blamed")
+
+    def test_the_preflight_reads_real_durations(self):
+        import shutil
+        import subprocess
+        import tempfile
+        if not shutil.which("ffmpeg"):
+            self.skipTest("ffmpeg")
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "lower.mov"
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=64x64:d=1", str(f)], check=True)
+            found = mp.preflight_plan(dict(video=[dict(kind="mov", id="l", src="lower.mov", path=str(f), t0=0, t1=5)]))
+            self.assertEqual([x["id"] for x in found], ["source-too-short"])
+            ok = mp.preflight_plan(dict(video=[dict(kind="mov", id="l", src="lower.mov", path=str(f), t0=0, t1=1)]))
+            self.assertEqual(ok, [])
+
+
+class Panels(unittest.TestCase):
+    def codes(self, *panels, bg=()):
+        plan = dict(size=[1920, 1080], fps=30, video=list(panels) + list(bg))
+        return sorted(f["code"] for f in sr.qa(plan, list(panels) + [b for b in bg if b.get("kind") != "mov"], [])
+                      if f["code"].startswith("panel"))
+
+    def p(self, id_, t0, t1, **kw):
+        return dict(kind="img", id=id_, src=f"{id_}.jpg", t0=t0, t1=t1, role="tile", **kw)
+
+    def test_panels_that_arrive_or_leave_apart_leave_half_the_frame_empty(self):
+        self.assertEqual(self.codes(self.p("l", 0, 4), self.p("r", 1, 4)), ["panel-entrance-mismatch"])
+        self.assertEqual(self.codes(self.p("l", 0, 4), self.p("r", 0, 3)), ["panel-exit-mismatch"])
+        self.assertEqual(self.codes(self.p("l", 0, 4), self.p("r", 0, 4)), [])
+
+    def test_a_background_under_the_gap_makes_a_staggered_entrance_deliberate(self):
+        bg = dict(kind="img", id="bg", src="bg.jpg", t0=0, t1=4, role="background")
+        self.assertEqual(self.codes(self.p("l", 0, 4), self.p("r", 1, 4), bg=[bg]), [])
+
+    def test_explicit_groups_and_unrelated_panels(self):
+        a, b = self.p("a", 0, 2, group="g1"), self.p("b", 0.5, 2, group="g1")
+        self.assertEqual(self.codes(a, b), ["panel-entrance-mismatch"])
+        self.assertEqual(self.codes(self.p("a", 0, 2), self.p("b", 5, 7)), [], "separate moments are not one composition")
+
+
+class Cues(unittest.TestCase):
+    def test_planned_and_placed_cues_are_compared_row_by_row(self):
+        plan = [dict(id=1, src="a.wav", t0=1, t1=2), dict(id=2, src="b.wav", t0=3, t1=4), dict(id=3, src="c.wav", t0=5, t1=6),
+                dict(id=4, src="d.wav", t0=7, t1=8)]
+        clips = [dict(trackType="audio", name="a.wav", start=1, end=2), dict(trackType="audio", name="b.wav", start=3.5, end=4.5),
+                 dict(trackType="audio", name="c.wav", start=5, end=5.5)]
+        rows = {r["id"]: r["status"] for r in mp.audit_cues(plan, clips)}
+        self.assertEqual(rows, {1: "ok", 2: "moved", 3: "trimmed", 4: "missing"})
+
+
+class CueReport(tb.Base):
+    def test_the_build_report_lists_the_cue_differences_it_found(self):
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        report = tb.report(out) if hasattr(tb, "report") else json.loads(out[out.rindex("\n{") :])
+        self.assertEqual(report.get("cue_audit", {}).get("differences"), [])
+        self.assertEqual(report.get("cue_audit", {}).get("planned"), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

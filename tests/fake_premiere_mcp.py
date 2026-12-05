@@ -32,6 +32,7 @@ Behaviour from the environment:
                   process (a re-run after an interruption) sees what the first one did
   FAKE_PICTURE_LOST  an item name whose video overwrite reports success but leaves only the linked audio on the timeline
   FAKE_CLIP_OFFLINE  an item name whose video clips come back flagged offline (media failed to import or decode)
+  FAKE_KEY_BOUNDARY  'yes': a Volume key within 0.2 ms of a clip's start or end is rejected as "at the clip boundary"
   FAKE_OFFLINE    an item name that find_project_items reports offline
   FAKE_HANG_AT    N: the Nth mutating call is applied (and saved), then never answered (a timeout that may have applied)
   FAKE_IMPORT_HANG_AT  N: the Nth import_media imports its files, then answers only after FAKE_HANG_SECS (default 3)
@@ -399,6 +400,8 @@ def tool(name, args):
             time_s = args["time"]
             if not clip["start"] - 0.00005 <= time_s <= clip["end"] + 0.00005:
                 return text({"error": f"Time {time_s}s is outside the clip"}, error=True)
+            if os.environ.get("FAKE_KEY_BOUNDARY") and (abs(time_s - clip["start"]) < 0.0002 or abs(time_s - clip["end"]) < 0.0002):
+                return text({"error": f"Keyframe at {time_s}s is exactly at the clip boundary"}, error=True)
             clip.setdefault("volumeKeys", []).append({"time": round(time_s, 4), "value": round(volume, 4)})
             return text(dict(clip_volume(clip), keyframeAt=time_s, volumeDb=volume), {"changes": [clip["clipId"]]})
         if clip.get("volumeKeys"):

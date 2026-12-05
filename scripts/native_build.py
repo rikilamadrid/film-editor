@@ -182,11 +182,16 @@ def audio_automation_values(item):
             numeric(fout, "fout", minimum=0), envelope)
 
 
-def audio_volume_keys(gain, fin, fout, envelope, start, end, fps):
-    """One Level curve relative to the placed clip, with space for each ramp and an exclusive end."""
+BOUNDARY_WORDS = re.compile(r"boundar|at the (?:start|end) of the clip|clip edge|exactly at", re.I)
+
+
+def audio_volume_keys(gain, fin, fout, envelope, start, end, fps, guard_frames=0):
+    """One Level curve relative to the placed clip, with space for each ramp and an exclusive end. `guard_frames`
+    keeps the first and last key that many whole frames inside the clip (for connectors that reject a key at, or
+    rounding to, a clip boundary)."""
     duration = end - start
-    origin = max(0, start + AUDIO_TIME_ROUNDING + 1e-8)
-    last_frame = math.floor((duration + 2 * AUDIO_TIME_ROUNDING) * fps) - 1
+    origin = max(0, start + AUDIO_TIME_ROUNDING + 1e-8) + guard_frames / fps
+    last_frame = math.floor((duration + 2 * AUDIO_TIME_ROUNDING) * fps) - 1 - 2 * guard_frames
     last_frame = min(max(0, last_frame), math.ceil((end - AUDIO_TIME_ROUNDING - origin) * fps) - 1)
     if last_frame < 0:
         return []
@@ -1535,7 +1540,8 @@ class Builder:
             self.durable_save([])
         n = 1 + sum(1 for r in self.j.records if r.get("ev") == "repair" and r.get("key") == key)
         self.j.append(ev="repair", key=key, was=clip and clip["clipId"], n=n,
-                      problems=["missing"] if clip is None else clip_differences(want, clip))
+                      problems=["missing"] if clip is None else clip_differences(want, clip)
+                      or ["the audio levels differ from the planned curve"])
         if clip is not None:
             self.call("remove_clip", clipId=clip["clipId"], includeLinked=False)
         self._clips = None
@@ -1559,7 +1565,8 @@ class Builder:
         if done:
             cid = done["clipId"]
             clip = next((c for c in clips if c["clipId"] == cid), None)
-            if self.repair and (clip is None or clip_differences(want, clip)):
+            if self.repair and (clip is None or clip_differences(want, clip)
+                                or (kind == "audio" and self.audio_levels_inconsistent(item, clip))):
                 return self.repair_item(key, kind, item, track, node_id, want, clip, clips)
             self.verify_placement(want, clip)
             self.placement_evidence[cid] = want
@@ -1655,8 +1662,19 @@ class Builder:
 
     def audio_levels(self, item, clip):
         gain, fin, fout, envelope = audio_automation_values(item)
-        keys = audio_volume_keys(gain, fin, fout, envelope, clip["start"], clip["end"], self.fps)
+        keys = audio_volume_keys(gain, fin, fout, envelope, clip["start"], clip["end"], self.fps,
+                                 getattr(self.a, "key_guard_frames", 0) or 0)
         return gain, keys
+
+    def audio_levels_inconsistent(self, item, clip):
+        """True when the clip carries Volume keys that are not a subset of the planned curve (a half-configured clip
+        left by an interrupted or rejected run): such a clip cannot be resumed in place."""
+        gain, keys = self.audio_levels(item, clip)
+        try:
+            completed_volume_keys(self.call("get_clip_volume", clipId=clip["clipId"]), keys, clip["clipId"])
+        except BuildError as e:
+            return "differ from the planned curve" in str(e) or "animated" in str(e)
+        return False
 
     def verify_audio_levels(self, cid, gain, keys):
         current = self.call("get_clip_volume", clipId=cid)
@@ -1685,7 +1703,16 @@ class Builder:
                 # Untimed writes can create a key at the playhead once the clip is animated.
                 for index, (t, db) in enumerate(keys):
                     if index not in completed:
-                        self.call("set_clip_volume", clipId=cid, volumeDb=db, time=t)
+                        try:
+                            self.call("set_clip_volume", clipId=cid, volumeDb=db, time=t)
+                        except (BuildError, prc.ClientError) as e:
+                            if BOUNDARY_WORDS.search(str(e)) and not getattr(a, "key_guard_frames", 0):
+                                self.j.append(ev="key-boundary-rejected", clipId=cid, time=t, message=str(e)[:200])
+                                raise BuildError(f"the connector rejected a Volume key at {t:.4f}s next to a clip boundary "
+                                                 f"({str(e)[:120]}). The clip now holds a partial curve: run again with "
+                                                 "--resume --repair --key-guard-frames 1 (keys stay one frame inside the "
+                                                 "clip; the repair places that clip again)", 2)
+                            raise
             elif gain and not volume_db_matches(current.get("volumeDb"), gain):
                 self.call("set_clip_volume", clipId=cid, volumeDb=gain)
             self.verify_audio_levels(cid, gain, keys)
@@ -1818,6 +1845,8 @@ class Builder:
                     video_tracks=nv, audio_tracks=na, limiter_ceiling_db=a.limiter_ceiling, readback_problems=problems,
                     saved=bool(saved_final), last_verified_save=self.last_save, resumed=self.resume, reused_imports=self.reused,
                     journal=str(self.j.path) if self.j.path else None, facts=getattr(self, "facts", None),
+                    cue_audit=dict(planned=len(self.auds), differences=[r for r in media_presence.audit_cues(self.auds, clips)
+                                                                       if r["status"] != "ok"]),
                     native_cost=dict(self.stats.as_dict(), operations=self.ops, lean_reads=self.lean), **report_extra)
 
     def picture_problems(self, clips):
@@ -2178,6 +2207,9 @@ def main(argv=None):
                     help="continue an interrupted build or update: read Premiere's real state (items, sequence, "
                          "timeline), reconcile it with the journal and the plan, skip what is verifiably there, and "
                          "continue from the first missing step. Required after any exit 4/5/7 and whenever a journal exists")
+    ap.add_argument("--key-guard-frames", type=int, default=0,
+                    help="keep the first and last Volume key this many frames inside each audio clip (use 1 after a "
+                         "connector rejection of a key at a clip boundary)")
     ap.add_argument("--facts", help="source-evidence inventory JSON for fact_check.py (default: facts-inventory.json beside "
                     "the plan or in <project>/editing)")
     ap.add_argument("--repair", action="store_true",

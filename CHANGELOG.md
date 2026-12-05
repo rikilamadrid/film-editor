@@ -6,6 +6,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Added (production findings as checks and recoveries)
+
+- `--key-guard-frames` and a journaled stop with a resumable recipe for Volume keys rejected at clip boundaries; `--resume --repair` re-places an audio clip whose Volume keys differ from the plan; `source-too-short` preflight for moving sources shorter than their slot; panel entrance and exit mismatch in story QA; `cue_audit` in build reports and `media_presence.py cues`.
+
 ## 1.17.0 — 2026-12-05
 
 ### Added (factual integrity as a production gate)
