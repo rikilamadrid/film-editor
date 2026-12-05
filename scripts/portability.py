@@ -106,39 +106,74 @@ def _rel(path, base):
 def relink_plan(root, new_root, old_root=None, man=None):
     root, new_root = Path(root).resolve(), Path(new_root).resolve()
     man = man if man is not None else (json.loads((root / MANIFEST).read_text()) if (root / MANIFEST).is_file() else {"files": []})
-    by_name = {}
+    by_rel, by_name = {}, {}
     for f in man["files"]:
-        by_name.setdefault((Path(f["path"]).name, f["bytes"]), []).append(f)
+        by_rel[f["path"]] = f
+        by_name.setdefault(Path(f["path"]).name, []).append(f)
     index = {}
     for dp, dn, fn in os.walk(new_root, followlinks=False):
         for n in fn:
             p = Path(dp, n)
             try:
-                index.setdefault((n, p.stat().st_size), []).append(p)
+                index.setdefault(n, []).append((p, p.stat().st_size))
             except OSError:
                 pass
     missing = sorted({r for pj in main_projects(root) for r in S.prproj_refs(pj) if not os.path.exists(r)})
     old = Path(old_root) if old_root else common_root(missing)
-    matches, ambiguous, unresolved = [], [], []
+    cache = {}
+
+    def digest(p):                                          # streamed in chunks, once per candidate
+        if p not in cache:
+            cache[p] = sha256(p)
+        return cache[p]
+
+    def verify(cand, size, entries):
+        """(ok, how): the manifest's size, and its sha256 when it has one, must both agree with the candidate."""
+        entries = [e for e in entries if e["bytes"] == size]
+        if not entries:
+            return False, "size differs from the manifest"
+        hashes = {e.get("sha256") for e in entries if e.get("sha256")}
+        if not hashes:
+            return True, "size only (manifest has no sha256: unverified by hash)"
+        return (True, "sha256") if digest(cand) in hashes else (False, "sha256 differs from the manifest")
+
+    matches, ambiguous, unresolved, rejected = [], [], [], []
     for ref in missing:
-        found = None
+        found, why = [], None
+        entries = by_name.get(Path(ref).name, [])
+        rel = _rel(ref, root)
+        if rel is not None and rel.as_posix() in by_rel:
+            entries = [by_rel[rel.as_posix()]]
         if old:
             try:
                 cand = new_root / Path(ref).relative_to(old)
                 if cand.is_file():
-                    found = [cand]
-            except ValueError:
+                    if entries:
+                        ok, how = verify(cand, cand.stat().st_size, entries)
+                        if ok:
+                            found = [(cand, how)]
+                        else:
+                            why = f"{cand}: {how}"
+                    else:
+                        found = [(cand, "path only (not in the manifest: unverified by hash)")]
+            except (ValueError, OSError):
                 pass
-        if found is None:
-            name = Path(ref).name
-            sizes = {f["bytes"] for f in man["files"] if Path(f["path"]).name == name}
-            found = [c for s in sizes for c in index.get((name, s), [])] if sizes else []
+        if not found and why is None:
+            for c, size in index.get(Path(ref).name, []):
+                if entries:
+                    ok, how = verify(c, size, entries)
+                    if ok:
+                        found.append((c, how))
+                    elif how.startswith("sha256"):
+                        why = f"{c}: {how}"
         if len(found) == 1:
-            matches.append(dict(old=ref, new=str(found[0])))
+            matches.append(dict(old=ref, new=str(found[0][0]), verified=found[0][1]))
         elif found:
-            ambiguous.append(dict(old=ref, candidates=[str(c) for c in found]))
+            ambiguous.append(dict(old=ref, candidates=[str(c) for c, _ in found]))
         else:
             unresolved.append(ref)
+            if why:
+                rejected.append(dict(old=ref, reason=why))
     prefixes = set()
     if old and matches and all(_rel(m["old"], old) is not None and _rel(m["old"], old) == _rel(m["new"], new_root)
                                for m in matches):
@@ -151,7 +186,8 @@ def relink_plan(root, new_root, old_root=None, man=None):
         prefixes.add((str(Path(*o.parts[:len(o.parts) - k])), str(Path(*n.parts[:len(n.parts) - k]))))
     single = next(iter(prefixes)) if len(prefixes) == 1 and matches else None
     return dict(old_root=str(old) if old else None, new_root=str(new_root), missing=len(missing), matched=matches,
-                ambiguous=ambiguous, unresolved=unresolved,
+                ambiguous=ambiguous, unresolved=unresolved, rejected=rejected,
+                unverified_by_hash=sum(1 for m in matches if m["verified"] != "sha256"),
                 prefix=dict(zip(("from", "to"), single)) if single else None,
                 apply=("python3 scripts/vault.py relink PROJECT.prproj --from '%s' --to '%s' --output NEW.prproj" % single)
                 if single and not ambiguous and not unresolved else

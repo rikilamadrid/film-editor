@@ -1,0 +1,19 @@
+{
+  "id": "lab-subject-mask",
+  "section": "motion",
+  "app": "none",
+  "status": "working",
+  "title": "Subject cut-out, type behind the subject and 2.5D depth (Apple Vision, no Adobe)",
+  "summary": "**Achieves:** the subject of a photograph or video frame as a matte and a registered RGBA cut-out (Apple Vision foreground instances, people as fallback), measured (coverage, box, faces, edge softness) and refused when no plausible subject exists; then `type_behind`, a title set between the photograph and its cut-out, placed over the body but never over a face, with at least 35 % of it readable, and `cutout_depth`, the cut-out scaling apart from its photograph about the face. **Use when:** a strong single-subject photograph opens a part or carries a title. **Not when:** group photographs with overlapping people, fine hair against a busy ground (fine-edge risk), or the text would hide mostly behind the subject. **Customise:** text, position, align, depth, push, faces.",
+  "requires": [
+    "macOS 14+ (Vision foreground instance masks; person segmentation otherwise)",
+    "swiftc",
+    "ffmpeg"
+  ],
+  "command": "python3 scripts/subject_mask.py isolate photos/a.jpg && python3 scripts/motion_kit.py render type_behind --style editing/art-direction.json --content c.json --out graphics/title_behind_v01",
+  "evidence": "K: tests/test_subject_mask.py — the Python layer with a fake mask helper on generated RGBA fixtures (cache, refusals, coverage cross-check, readable-ratio refusal, face avoidance, both orientations, lifecycle audit), plus on macOS a real Vision run on a generated figure (coverage within 3 % of the drawn area), the renderer's strict safe-area check and a rendered frame proving the cut-out still covers its own subject at the end of the parallax. Not yet run on real photographs or in a production; fine-edge thresholds are provisional.",
+  "preview": {
+    "kind": "none"
+  },
+  "editable_source": "spec.json"
+}

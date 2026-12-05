@@ -73,6 +73,17 @@ def write_images(d):
                                                                       for i in range(18)]
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0xf1e9d2:s=560x760", "-vf", ",".join(chain),
                     "-frames:v", "1", str(d / "doc.png")], check=True, capture_output=True)
+    # a generated figure and its RGBA cut-out at the same size, for type_behind and cutout_depth (no Vision needed)
+    import subject_mask
+    w, h, photo, cut = 480, 320, bytearray(), bytearray()
+    for y in range(h):
+        for x in range(w):
+            fx, fy = (x + 0.5) / w, (y + 0.5) / h
+            on = math.hypot((fx - 0.5) * 1.5, fy - 0.26) <= 0.09 or (0.46 <= fx <= 0.54 and fy >= 0.36)
+            photo += bytes((200, 60, 40) if on else (70 + int(60 * fx), 120 + int(60 * fy), 170))
+            cut += bytes((200, 60, 40, 255) if on else (0, 0, 0, 0))
+    subject_mask.write_png(d / "fig.png", w, h, photo, 3)
+    subject_mask.write_png(d / "fig-cut.png", w, h, cut, 4)
 
 
 def setUpModule():
@@ -124,6 +135,10 @@ def content_for(component):
                        "window_rect": [0.2, 0.2, 0.6, 0.6]},
         "chapter": {"number": 2, "title": "Crossing the Altiplano", "sub": "Four days at four thousand metres"},
         "counter": {"from": 0, "to": 3200, "unit": "metres above the sea", "label": "The highest pass"},
+        "type_behind": {"text": "Summer road", "image": img("fig.png"), "cutout": img("fig-cut.png")},
+        "cutout_depth": {"image": img("fig.png"), "cutout": img("fig-cut.png")},
+        "kinetic_words": {"words": [{"w": "We", "t0": 0.4, "t1": 0.6}, {"w": "never", "t0": 0.7, "t1": 1.0},
+                                    {"w": "thought.", "t0": 1.1, "t1": 1.5}], "emphasis": ["never"]},
     }[component]
 
 
@@ -624,7 +639,7 @@ class RenderTests(unittest.TestCase):
             first = [L for L in spec["layers"] if L["type"] == "photo"][0]
             keys = (first["animate"].get("cardY") or first["animate"].get("cardX") or first["animate"].get("cardScale"))
             self.assertEqual(keys[0]["f"], 0, name)
-            self.assertLessEqual(keys[-1]["f"] / spec["fps"], 0.8, name)
+            self.assertLessEqual(keys[1]["f"] / spec["fps"], 0.8, name)        # keys[1]: landed (later keys are the exit)
 
     def test_pile_cards_are_big_and_overlap(self):
         for size, lo, hi in (((640, 360), 0.27, 0.37), ((360, 640), 0.54, 0.66)):
@@ -643,7 +658,7 @@ class RenderTests(unittest.TestCase):
         spec = json.loads((out / "spec.json").read_text())
         foc = [L for L in spec["layers"] if L.get("id", "").startswith("focus")][0]
         w0 = foc["rect"][2]
-        self.assertGreaterEqual(w0 * foc["animate"]["cardScale"][-1]["v"], 0.55)
+        self.assertGreaterEqual(w0 * max(k["v"] for k in foc["animate"]["cardScale"]), 0.55)
 
     def test_long_text_never_clips_in_vertical(self):
         out = fresh("long_v")

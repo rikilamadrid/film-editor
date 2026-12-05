@@ -1,0 +1,146 @@
+<!doctype html>
+<!-- SPLICE 87 demonstration page (original code, MIT): a retro CRT / scanline overlay, transparent so it sits over
+     footage (render with --alpha). Scanlines, phosphor glow, vignette, a slow roll band, grain and optional tracking
+     glitches; every frame is a pure function of t (grain from an integer hash of the frame number).
+     Query (all optional): dur=8 scan=0.35 pitch=3 glow=0.25 tint=ffe2b8 vignette=0.55 roll=0.15 rollspeed=0.12
+            noise=0.05 flicker=0.03 glitch=2.5,5.2 osd=PLAY (empty for none) poweron=1 bg=1 (test pattern behind,
+            previews only; never for the overlay itself) fps=30 (grain rate)
+     Page contract: window.READY, window.render(t), window.DUR, window.EV, window.TEXTS(t). -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>CRT overlay</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  canvas { position: absolute; inset: 0; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(() => {
+  const Q = new URLSearchParams(location.search);
+  const num = (k, d, lo = 0, hi = 1e9) => { const v = parseFloat(Q.get(k)); return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d; };
+  const P = {
+    dur: num('dur', 8, 0.5, 600), scan: num('scan', 0.35, 0, 1), pitch: num('pitch', 3, 2, 12), glow: num('glow', 0.25, 0, 1),
+    vignette: num('vignette', 0.55, 0, 1), roll: num('roll', 0.15, 0, 1), rollspeed: num('rollspeed', 0.12, 0, 2),
+    noise: num('noise', 0.05, 0, 0.5), flicker: num('flicker', 0.03, 0, 0.3), fps: num('fps', 30, 1, 120),
+    tint: (Q.get('tint') || 'ffe2b8').replace('#', ''), osd: Q.has('osd') ? Q.get('osd') : 'PLAY',
+    poweron: Q.get('poweron') === '1', bg: Q.get('bg') === '1',
+    glitch: (Q.get('glitch') || '').split(',').map(parseFloat).filter(Number.isFinite),
+  };
+  const hex = h => /^[0-9a-f]{6}$/i.test(h) ? [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)) : [255, 226, 184];
+  const [TR, TG, TB] = hex(P.tint), rgba = a => `rgba(${TR},${TG},${TB},${a.toFixed(4)})`;
+  const cv = document.getElementById('c'), W = cv.width = innerWidth, H = cv.height = innerHeight;
+  const g = cv.getContext('2d');
+  const k = H / 1080;                                       // pitch and type scale with the frame height
+  const pitch = Math.max(2, Math.round(P.pitch * k));
+  const DUR = P.dur, GL = 0.14;
+  const OSD = P.osd ? { text: P.osd + ' ▶', t0: 0.3, t1: Math.min(DUR - 0.2, 0.3 + 1.0 + 0.3 * P.osd.split(/\s+/).length + 1.0) } : null;
+
+  // integer hash -> 0..1 (deterministic grain)
+  const hash = (a, b, c) => { let h = (a * 374761393 + b * 668265263 + c * 2246822519) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177); h ^= h >>> 16; return (h >>> 0) / 4294967296; };
+
+  // scanline pattern: one dark line per pitch
+  const pat = document.createElement('canvas'); pat.width = 4; pat.height = pitch;
+  const pg = pat.getContext('2d'); pg.fillStyle = '#000'; pg.fillRect(0, 0, 4, Math.max(1, Math.round(pitch / 2)));
+  const scanPattern = g.createPattern(pat, 'repeat');
+  // grain buffer at a third of the resolution, scaled up without smoothing
+  const NW = Math.max(1, Math.ceil(W / 3)), NH = Math.max(1, Math.ceil(H / 3));
+  const nc = document.createElement('canvas'); nc.width = NW; nc.height = NH;
+  const ng = nc.getContext('2d'), nimg = ng.createImageData(NW, NH);
+
+  const EV = [{ t: 0, kind: 'graphic-in', id: 'crt-on', label: P.poweron ? 'power-on line' : 'overlay on' }];
+  P.glitch.filter(t => t >= 0 && t < DUR).forEach((t, i) => EV.push({ t, kind: 'visual-hit', id: `glitch-${i + 1}`, label: 'tracking glitch' }));
+  if (OSD) {
+    EV.push({ t: OSD.t0, kind: 'graphic-in', id: 'osd', label: OSD.text });
+    EV.push({ t: OSD.t1, kind: 'graphic-out', id: 'osd-out', label: OSD.text });
+  }
+  EV.sort((a, b) => a.t - b.t);
+
+  function testPattern() {                                  // previews only (bg=1): bars and a ramp, never in the overlay
+    const bars = ['#c0c0c0', '#c0c000', '#00c0c0', '#00c000', '#c000c0', '#c00000', '#0000c0'];
+    bars.forEach((c, i) => { g.fillStyle = c; g.fillRect(i * W / 7, 0, W / 7 + 1, H * 0.66); });
+    const r = g.createLinearGradient(0, 0, W, 0); r.addColorStop(0, '#000'); r.addColorStop(1, '#fff');
+    g.fillStyle = r; g.fillRect(0, H * 0.66, W, H * 0.34);
+  }
+
+  function osdBox() {
+    g.font = `600 ${Math.round(46 * k)}px Menlo, "Courier New", monospace`;
+    const m = g.measureText(OSD.text), x = Math.round(W * 0.09), y = Math.round(H * 0.12);
+    return { x, y, w: m.width, h: Math.round(46 * k) };
+  }
+
+  function render(t) {
+    t = Math.max(0, Math.min(DUR, +t));
+    const frame = Math.floor(t * P.fps + 1e-6);
+    g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1;
+    g.clearRect(0, 0, W, H);
+    if (P.bg) testPattern();
+    const on = P.poweron ? Math.min(1, t / 0.45) : 1;
+    const flick = 1 + P.flicker * (hash(frame, 7, 11) * 2 - 1);
+    // phosphor glow: a warm wash, brighter at the centre
+    const glow = P.glow * on * flick;
+    g.fillStyle = rgba(0.10 * glow); g.fillRect(0, 0, W, H);
+    const rg = g.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.hypot(W, H) * 0.45);
+    rg.addColorStop(0, rgba(0.16 * glow)); rg.addColorStop(1, rgba(0));
+    g.fillStyle = rg; g.fillRect(0, 0, W, H);
+    // scanlines
+    g.globalAlpha = P.scan * 0.75; g.fillStyle = scanPattern; g.fillRect(0, 0, W, H); g.globalAlpha = 1;
+    // roll band: a soft bright band drifting down, with a dark leading edge
+    if (P.roll > 0) {
+      const span = H * 1.3, y = ((t * P.rollspeed) % 1) * span - H * 0.15, bh = H * 0.14;
+      const lg = g.createLinearGradient(0, y - bh, 0, y + bh);
+      lg.addColorStop(0, rgba(0)); lg.addColorStop(0.45, rgba(0.22 * P.roll)); lg.addColorStop(0.55, rgba(0.22 * P.roll));
+      lg.addColorStop(0.62, `rgba(0,0,0,${(0.25 * P.roll).toFixed(4)})`); lg.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = lg; g.fillRect(0, y - bh, W, 2 * bh);
+    }
+    // grain
+    if (P.noise > 0) {
+      const d = nimg.data, a = Math.round(255 * P.noise);
+      for (let yy = 0, p = 0; yy < NH; yy++) for (let xx = 0; xx < NW; xx++, p += 4) {
+        const v = hash(xx, yy, frame) > 0.5 ? 255 : 0; d[p] = d[p + 1] = d[p + 2] = v; d[p + 3] = Math.round(a * hash(yy, xx, frame + 1));
+      }
+      ng.putImageData(nimg, 0, 0); g.imageSmoothingEnabled = false; g.drawImage(nc, 0, 0, W, H);
+    }
+    // tracking glitch: bright tear lines and a noisy band for GL seconds
+    for (const gt of P.glitch) {
+      if (t < gt || t >= gt + GL) continue;
+      const u = (t - gt) / GL, by = H * (0.7 - 0.5 * u), bh = H * 0.05;
+      for (let i = 0; i < 6; i++) {
+        const yy = by + hash(i, frame, 3) * bh, ww = W * (0.3 + 0.7 * hash(frame, i, 5));
+        g.fillStyle = rgba(0.55 - 0.3 * u); g.fillRect(W * hash(i, frame, 9) * 0.5, yy, ww, Math.max(1, 2 * k));
+      }
+      g.fillStyle = `rgba(0,0,0,${(0.35 * (1 - u)).toFixed(4)})`; g.fillRect(0, by - bh * 0.6, W, bh * 0.4);
+    }
+    // vignette
+    const vg = g.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.hypot(W, H) * 0.56);
+    vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, `rgba(0,0,0,${(0.85 * P.vignette).toFixed(4)})`);
+    g.fillStyle = vg; g.fillRect(0, 0, W, H);
+    // power-on: a bright line that opens into the picture
+    if (P.poweron && t < 0.45) {
+      const hh = Math.max(2 * k, H * Math.pow(t / 0.45, 2));
+      g.fillStyle = rgba(0.9 * (1 - t / 0.45)); g.fillRect(0, H / 2 - hh / 2, W, hh);
+    }
+    // on-screen display
+    if (OSD && t >= OSD.t0 && t < OSD.t1) {
+      const b = osdBox();
+      g.textBaseline = 'top'; g.shadowColor = rgba(0.9); g.shadowBlur = 12 * k;
+      g.fillStyle = rgba(0.95); g.fillText(OSD.text, b.x, b.y); g.shadowBlur = 0;
+    }
+  }
+
+  function TEXTS(t) {
+    if (!OSD || t < OSD.t0 || t >= OSD.t1) return [];
+    const b = osdBox();
+    return [{ id: 'osd', text: OSD.text, x0: b.x, y0: b.y, x1: b.x + b.w, y1: b.y + b.h }];
+  }
+
+  Object.assign(window, { render, TEXTS, DUR, EV });
+  render(0);
+  (document.fonts ? document.fonts.ready : Promise.resolve()).then(() => { window.READY = true; });
+})();
+</script>
+</body>
+</html>
