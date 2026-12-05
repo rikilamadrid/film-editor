@@ -108,6 +108,7 @@ a new version and preserve the original decision.
 
 `story_review.py check-approval RECORD --project ROOT --scope SCOPE` checks the same scope and all referenced
 bytes. A dependency change invalidates that decision for the changed material. The old record and its listed
-sources remain protected during cleanup. Portable manifests include approval records and their recorded
+sources remain protected during cleanup, reversible holds and purge, including dependencies shared with
+other scanned productions. Portable manifests include approval records and their recorded
 dependencies, with links outside the copied production flagged. The complete-film lifecycle and delivery
 checks remain separate from this artifact decision.

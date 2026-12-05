@@ -337,15 +337,6 @@ def approve_artifact(root, scope, concept, version, artifact, dependencies, appr
         raise ValueError("use a known approval scope, a stable lowercase concept ID and a positive version")
     if not isinstance(approved_by, str) or not approved_by.strip():
         raise ValueError("the director's approval needs an approver")
-    main = _approval_fingerprint(root, artifact)
-    sources = {}
-    for filename in dependencies:
-        asset = _approval_fingerprint(root, filename)
-        if asset["path"] != main["path"]:
-            sources[asset["path"]] = asset
-    doc = {"kind": APPROVAL_KIND, "scope": scope, "concept_id": concept, "version": version,
-           "approved_by": approved_by, "approved_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-           "decision": decision, "artifact": main, "dependencies": [sources[name] for name in sorted(sources)]}
     directory = root / APPROVAL_DIR
     target = directory / f"{scope}--{concept}--v{version:02d}.json"
     with versions_locked(root):
@@ -354,6 +345,15 @@ def approve_artifact(root, scope, concept, version, artifact, dependencies, appr
         directory.mkdir(parents=True, exist_ok=True)
         if os.path.lexists(target):
             raise ValueError("this approval version is already recorded")
+        main = _approval_fingerprint(root, artifact)
+        sources = {}
+        for filename in dependencies:
+            asset = _approval_fingerprint(root, filename)
+            if asset["path"] != main["path"]:
+                sources[asset["path"]] = asset
+        doc = {"kind": APPROVAL_KIND, "scope": scope, "concept_id": concept, "version": version,
+               "approved_by": approved_by, "approved_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+               "decision": decision, "artifact": main, "dependencies": [sources[name] for name in sorted(sources)]}
         fd, scratch = tempfile.mkstemp(prefix=".approval-", dir=directory)
         try:
             with os.fdopen(fd, "w") as stream:
@@ -411,7 +411,13 @@ def approval_inventory(root):
     if (directory.is_symlink() or not directory.resolve().is_relative_to(root)
             or directory.exists() and not directory.is_dir()):
         return records, ["the creative approval directory cannot be verified"]
-    for path in sorted(directory.glob("*.json")):
+    try:
+        paths = sorted(path for path in directory.iterdir() if path.suffix == ".json")
+    except FileNotFoundError:
+        return records, problems
+    except OSError as exc:
+        return records, [f"cannot enumerate creative approval records: {exc}"]
+    for path in paths:
         try:
             if path.is_symlink():
                 raise ValueError("an approval record cannot be a symlink")

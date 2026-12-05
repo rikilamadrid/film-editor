@@ -235,6 +235,15 @@ class ExactCreativeApproval(unittest.TestCase):
         self.assertEqual(portable["scope"], "opening-study")
         self.assertEqual(len(portable["assets"]), 2)
 
+    def test_unreadable_approval_directory_is_not_treated_as_empty(self):
+        from unittest.mock import patch
+
+        self.approve()
+        with patch.object(Path, "iterdir", side_effect=PermissionError("fixture")):
+            records, problems = sr.approval_inventory(self.root)
+        self.assertEqual(records, [])
+        self.assertTrue(any("cannot enumerate" in item for item in problems))
+
     def test_a_corrupt_approval_is_reported_as_a_cleanup_blocker(self):
         import cleanup
 
