@@ -1924,11 +1924,11 @@ class Builder:
             items.append(dict(id=item.get("id"), kind=evidence["trackType"], src=item["src"],
                               t0=item["t0"], t1=item["t1"], track=evidence["trackIndex"], hash=spec_hash(item),
                               clipId=cid, evidence=evidence))
-        self.j.append(ev="state", name=self.seqname, items=items, readback_problems=len(problems),
-                      markers=normalise_markers(self.plan.get("markers") or []))
         saved_final = None
         if (a.save or self.production) and not problems:
             saved_final = self.durable_save([cid for _, cid, _ in placed])
+        self.j.append(ev="state", name=self.seqname, sequenceId=self.seqid, items=items, saved=bool(saved_final),
+                      readback_problems=len(problems), markers=normalise_markers(self.plan.get("markers") or []))
         return dict(sequence=self.seqname, plan=str(a.plan), packages=[str(p) for p in a.pkg],
                     built_at=time.strftime("%Y-%m-%dT%H:%M:%S"), video_items=len(self.vids), audio_items=len(self.auds),
                     video_tracks=nv, audio_tracks=na, limiter_ceiling_db=a.limiter_ceiling, readback_problems=problems,
@@ -2362,8 +2362,7 @@ def main(argv=None):
     ap.add_argument("--retention", choices=("auto", "off", "report", "apply"), default="auto",
                     help="native sequence retention (native_retention.py) after a clean, verified-saved build: report = plan only "
                          "(never deletes), apply = remove the obsolete version sequences (verified save, project copy, "
-                         "journaled, read back). auto (default) = report, and apply only in Autopilot with "
-                         "\"retention\": {\"native\": \"apply\"} in versions.json")
+                         "journaled, read back). auto (default) applies in Autopilot and reports in other modes")
     ap.add_argument("--force-production", dest="production", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--assume-lease", nargs="?", const=True, default=False, help=argparse.SUPPRESS)   # tests against a fake server only
     storage.add_override(ap)
@@ -2436,7 +2435,7 @@ def main(argv=None):
                 import native_retention as NR
                 mode = NR.resolve_mode(a.project, a.retention)
                 report["retention"] = NR.at_checkpoint(client, a.project, a.expect_project, mode, lease=lease,
-                                                       protect=[target, a.name])
+                                                       protect=[target, a.name, str(b.seqid)])
                 retention_exit = report["retention"].get("exit", 0) if mode == "apply" else 0
         out = Path(a.report) if a.report else Path(a.plan).resolve().parent / f"build_{target.replace(' ', '_')}.json"
         if report.get("paused") and out.exists():

@@ -194,6 +194,23 @@ class Policy(Fake):
         for name in unrelated:
             self.assertIn(name, self.remaining())
 
+    def test_a_shared_film_word_does_not_establish_ownership(self):
+        names = [f"Alpha Interview v0{n}" for n in range(1, 5)]
+        self.seed([f"Alpha v0{n}" for n in range(1, 5)] + names)
+        self.versions({"Alpha": {"validated": [1, 2, 3, 4]}})
+        rc, rep, err = self.cli("apply")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.deleted(), ["Alpha v01", "Alpha v02"])
+        self.assertTrue(set(names).issubset(self.remaining()))
+
+    def test_unvalidated_edits_cannot_displace_a_verified_edition_rollback(self):
+        self.seed([f"Alpha 16x9 v0{n}" for n in range(1, 6)] + [f"Alpha 9x16 v0{n}" for n in (1, 2, 6, 7)])
+        self.versions({"Alpha": {"validated": [1, 2, 3, 4, 5]}})
+        rc, rep, err = self.cli("apply")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue({"Alpha 9x16 v01", "Alpha 9x16 v02"}.issubset(self.remaining()))
+        self.assertEqual(self.deleted(), [f"Alpha 16x9 v0{n}" for n in (1, 2, 3)])
+
     def test_catch_all_film_needs_ownership_evidence(self):
         # one "*" record: only the production's own sequences (named like the production) may go, never "Interview selects v01"
         self.seed(["Film v01", "Film v02", "Film v03", "Film v04"] + [f"Interview selects v0{n}" for n in range(1, 5)])
@@ -237,8 +254,9 @@ class Policy(Fake):
         self.versions({"Alpha": {"validated": [1, 2, 3, 4, 5]}})
         # after the 2nd mutation (the first deletion) the director clicks another sequence tab
         rc, rep, err = self.cli("apply", env={"FAKE_SWITCH_AT": "2"})
-        self.assertEqual(rc, 0, err)                                # the fake activates "Other (switched to)": not one of ours
-        self.assertEqual(len(self.deleted()), 3)
+        self.assertEqual(rc, 6, err)
+        self.assertEqual(self.deleted(), ["Alpha v01"])
+        self.assertFalse(rep["readback"]["ok"])
 
 
 class Dependencies(Fake):
@@ -255,6 +273,25 @@ class Dependencies(Fake):
         self.assertIn("nested in a kept sequence", self.kept(rep)["Alpha v02"])
         self.assertIn("nested in a kept sequence", self.kept(rep)["Alpha v01"])
         self.assertIn("offline media", self.kept(rep)["Alpha v03"])
+
+    def test_a_protected_checkpoint_keeps_the_sequence_it_depends_on(self):
+        checkpoint = "Alpha v03 · before apply_effect 10:00:00"
+        self.seed(["Alpha v01", "Alpha v02", "Alpha v03", "Alpha v04", "Alpha v05",
+                   (checkpoint, [self.clip], ["Alpha v01"])])
+        self.versions({"Alpha": {"validated": [1, 2, 3, 4, 5]}})
+        rc, rep, err = self.cli("apply", "--protect", checkpoint)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("nested in a kept sequence", self.kept(rep)["Alpha v01"])
+        self.assertIn(checkpoint, self.remaining())
+
+    def test_bounded_pass_removes_a_parent_before_its_nested_child(self):
+        self.seed(["Alpha v01", ("Alpha v02", [self.clip], ["Alpha v01"]), "Alpha v03", "Alpha v04"])
+        self.versions({"Alpha": {"validated": [1, 2, 3, 4]}})
+        rc, rep, err = self.cli("apply", "--max-ops", "1")
+        self.assertEqual(rc, 8, err)
+        self.assertEqual(self.deleted(), ["Alpha v02"])
+        self.assertTrue(rep["readback"]["ok"])
+        self.assertIn("Alpha v01", self.remaining())
 
     def test_a_sequence_missing_from_the_saved_project_has_unknown_dependencies(self):
         self.seed([f"Alpha v0{n}" for n in range(1, 6)])
@@ -290,6 +327,14 @@ class Identity2(Fake):
         self.assertIn("ambiguous", kept["Alpha v06 16x9"])
         self.assertIn("ambiguous", kept["Alpha 16x9 v06"])
         self.assertEqual(sorted(k["name"] for k in rep["keep"] if k["ambiguous"]).count("Alpha v02"), 2)
+
+    def test_connector_name_id_collision_refuses_before_mutation(self):
+        self.seed(["s1", "Alpha v01", "Alpha v02", "Alpha v03"])
+        self.versions({"Alpha": {"validated": [1, 2, 3]}})
+        rc, rep, err = self.cli("apply")
+        self.assertEqual(rc, 2, err)
+        self.assertIn("collides", rep["error"])
+        self.assertEqual(self.calls("delete_sequence"), [])
 
     def test_a_sequence_the_authority_does_not_know_is_kept(self):
         self.seed(["Alpha v01", "Alpha v02", "Alpha v03", "Alpha v10"])
@@ -404,11 +449,13 @@ class Stops(Fake):
         self.assertFalse(rep["readback"]["ok"])
         self.assertTrue(any("'Alpha v02'" in p and "still in the project" in p for p in rep["readback"]["problems"]))
         self.assertTrue(Path(rep["backup"]).is_file())
+        self.assertEqual(self.deleted(), ["Alpha v01", "Alpha v02"])
 
     def test_a_kept_sequence_lost_in_the_run_is_a_readback_failure(self):
         rc, rep, err = self.cli("apply", env={"FAKE_DELETE_COLLATERAL": "Alpha v01=Alpha v06"})
         self.assertEqual(rc, 6, err)
         self.assertTrue(any("kept sequence 'Alpha v06'" in p and "missing" in p for p in rep["readback"]["problems"]))
+        self.assertEqual(self.deleted(), ["Alpha v01"])
 
     def test_a_failing_deletion_stops_without_going_on(self):
         rc, rep, err = self.cli("apply", env={"FAKE_DELETE_FAIL": "Alpha v02"})
@@ -511,13 +558,11 @@ class AtTheReviewExport(Fake):
 
 
 class Mode(Fake):
-    def test_auto_is_report_only_unless_autopilot_and_opted_in(self):
+    def test_auto_applies_in_autopilot_and_reports_in_director(self):
         self.versions({"Alpha": {"validated": [1]}})
         self.assertEqual(NR.resolve_mode(self.project, "auto"), "report")
         (self.project / "editing").mkdir()
         (self.project / "editing" / "brief.json").write_text(json.dumps({"mode": "autopilot"}))
-        self.assertEqual(NR.resolve_mode(self.project, "auto"), "report")        # Autopilot alone never deletes
-        self.versions({"Alpha": {"validated": [1]}}, native="apply")
         self.assertEqual(NR.resolve_mode(self.project, "auto"), "apply")
         (self.project / "editing" / "brief.json").write_text(json.dumps({"mode": "director"}))
         self.assertEqual(NR.resolve_mode(self.project, "auto"), "report")

@@ -9,7 +9,7 @@ kind, a read included, checks it first). Drives Premiere through scripts/premier
   native_retention.py status --project ROOT                                 the last run, no Premiere
 
 `plan` is the default and changes nothing. `apply` (or `native_build.py --retention apply`, or the automatic checkpoint path
-in Autopilot with `"retention": {"native": "apply"}` in versions.json) removes sequences.
+in Autopilot) removes sequences.
 
 POLICY. ONE version authority: `storage_plan.retention_kept` (latest validated version plus one verified rollback per film,
 approved/final/keep/delivered versions, in-flight versions). A sequence is removed only when its version is in ITS film's
@@ -18,8 +18,7 @@ separate editions; a name with no ratio is the "unlabelled" edition) keep their 
 authority says (a format whose newest version is older than the film's current one is never emptied).
 
 IDENTITY. A sequence is the connector's id plus a name parsed as <film> [<ratio>] v<NN> (ratios 16x9, 9x16, 1080x1920,
-4:5 are reduced to lowest terms; the last vNN is the version). Its film is matched to a versions.json film key at a word
-boundary (the longest key wins; with only the catch-all key "*" a sequence also needs ownership evidence: a build journal,
+4:5 are reduced to lowest terms; the last vNN is the version). Its film is matched to a versions.json film key by exact parsed name (with only the catch-all key "*" a sequence also needs ownership evidence: a build journal,
 or the production's own name). Two sequences claiming the same (film, format, version), a repeated name, two different
 version or ratio tokens, a name with no version or no film are AMBIGUOUS: kept and reported, never guessed. Names such as
 `X v03 . before <tool> HH:MM:SS` are connector checkpoint copies: removed only with the one superseded sequence they copy.
@@ -35,7 +34,7 @@ saved project cannot be read.
 EXECUTION (apply, under the lease): verified save (native_build.save_and_verify) -> plan from the SAVED project -> a verified
 copy of the saved project (.film-editor/retention/backups/<run>/, the recovery path) -> `delete_sequence` per sequence, each
 journaled intent/done (.film-editor/retention/native.jsonl; a re-run reconciles an intent without done against Premiere and
-never deletes twice), the lease re-checked every --lease-every deletions, the host memory gate and --max-ops between them ->
+never deletes twice), the lease re-checked for each deletion, the host memory gate and --max-ops between them ->
 verified save -> readback: the removed are gone, every other sequence is present with the same id, and the kept sequences
 reference exactly the media they did before. Any failure stops with the backup in place and the reason in the report.
 Media files are NOT touched here; file retention stays with retention.py / storage_plan.py.
@@ -52,6 +51,7 @@ import re
 import sys
 import time
 import unicodedata
+import uuid
 from math import gcd
 from pathlib import Path
 
@@ -70,7 +70,7 @@ JOURNAL = "native.jsonl"
 LAST = "native-last.json"
 CHECKPOINT = re.compile(r"^(?P<base>.+?)\s*[·•]\s*(?P<what>(?:before|replaced)\b.*)$", re.I)
 RATIO = re.compile(r"(?<![0-9A-Za-z.])(\d{1,4})\s*[x×:]\s*(\d{1,4})(?![0-9A-Za-z])", re.I)
-APPROVAL_MARK = re.compile(r"\b(APPROVED|FINAL)\b")
+APPROVAL_MARK = re.compile(r"\b(APPROVED|FINAL)\b", re.I)
 MODES = ("off", "report", "apply")
 
 
@@ -121,14 +121,11 @@ def parse_identity(name):
 
 
 def match_film_key(name, fkeys):
-    """(key, why): the versions.json film key a sequence belongs to. A named key must appear in the name at a word
-    boundary (the longest wins; two equally long are ambiguous); the catch-all '*' answers only when it is the one key."""
-    padded = f" {words(name)} "
-    hits = [k for k in fkeys if k != "*" and words(k) and f" {words(k)} " in padded]
+    """Match the parsed film name to its ownership record. A shared word is insufficient."""
+    film = parse_identity(name)["film"]
+    hits = [k for k in fkeys if k != "*" and words(k) == film]
     if hits:
-        best = max(len(words(k)) for k in hits)
-        top = [k for k in hits if len(words(k)) == best]
-        return (top[0], None) if len(top) == 1 else (None, "two film records match the name equally: " + ", ".join(top))
+        return (hits[0], None) if len(hits) == 1 else (None, "ambiguous film records: " + ", ".join(hits))
     if list(fkeys) == ["*"]:
         return "*", None
     return None, "no versions.json film record names this sequence's film"
@@ -148,14 +145,18 @@ def build_evidence(root, sequences):
         if not path.is_file():
             old = list(path.parent.glob(glob.escape(path.stem) + ".*.old")) if path.parent.is_dir() else []
             if old:
-                out[s["id"]]["journal"] = "finished"
+                out[s["id"]].update(journal="in-flight", why="only a rotated journal survives; identity is unverified")
             continue
         try:
             j = nb.Journal(path)
             why = in_flight(j)
-        except OSError as e:
+        except (OSError, ValueError, AttributeError) as e:
             j, why = None, f"the build journal cannot be read ({e.__class__.__name__})"
-        out[s["id"]].update(journal="in-flight" if why else "finished", why=why)
+        identity = j.last("state") if j is not None else None
+        if identity and identity.get("sequenceId") and identity["sequenceId"] != s["id"]:
+            why = "the journal records a different native sequence ID"
+        if out[s["id"]]["journal"] != "in-flight":
+            out[s["id"]].update(journal="in-flight" if why else "finished", why=why)
         if why and j is not None:
             for rec in j.records:
                 for field in ("name", "source", "target"):
@@ -176,6 +177,11 @@ def in_flight(j):
     last_state = max((i for i, e in enumerate(evs) if e == "state"), default=None)
     if last_state is None:
         return "the build never recorded a finished state"
+    state = j.records[last_state]
+    if state.get("readback_problems"):
+        return "the build recorded readback problems"
+    if state.get("sequenceId") and not state.get("saved"):
+        return "the build did not record a verified saved state"
     if any(e in ("halt", "pause") for e in evs[last_state + 1:]):
         return "the build stopped (halt or pause) after its last finished state"
     return None
@@ -230,7 +236,6 @@ def decide(root, sequences, *, active=(), project_file=None, keep=2, film=None, 
     blockers, notes = [], []
     decisions = {s["id"]: dict(id=s["id"], name=s["name"], action="keep", reason=None, ident=parse_identity(s["name"]))
                  for s in sequences}
-    by_id = {s["id"]: s for s in sequences}
 
     def keep_(d, why):
         if d["action"] == "keep" and d["reason"] is None:
@@ -292,7 +297,21 @@ def decide(root, sequences, *, active=(), project_file=None, keep=2, film=None, 
         groups.setdefault((d["fkey"], i["film"], i["format"]), []).append(d)
     for (fkey, ffilm, fmt), members in groups.items():
         auth = authority[fkey]
-        top = sorted({m["ident"]["version"] for m in members}, reverse=True)[:max(1, keep)]
+        # Two unvalidated edits must not displace the last known recoverable versions of an edition.
+        records = {C.version_num(key): rec for key, rec in versions["films"][fkey]["versions"].items()
+                   if isinstance(rec, dict)}
+        top = set()
+        for n in sorted({m["ident"]["version"] for m in members}, reverse=True):
+            role = auth["roles"].get(n)
+            rec = records.get(n, {})
+            if role in ("current", "rollback") or role in ("superseded", "approved") and SP._verify_master(root, rec)[0]:
+                top.add(n)
+            if len(top) >= keep:
+                break
+        if len(top) < keep:
+            for d in members:
+                keep_(d, "edition has insufficient verified versions for rollback")
+            continue
         owned_by_film_key = fkey != "*"
         for d in members:
             n = d["ident"]["version"]
@@ -303,8 +322,7 @@ def decide(root, sequences, *, active=(), project_file=None, keep=2, film=None, 
             elif n in top:
                 keep_(d, "one of the newest %d %s versions of its edition (%s): latest plus rollback per format"
                       % (keep, fmt, ffilm))
-            elif not (owned_by_film_key or ev.get("journal") or (ffilm and (f" {ffilm} " in f" {prod_words} "
-                                                                           or f" {prod_words} " in f" {ffilm} "))):
+            elif not (owned_by_film_key or ev.get("journal") or ffilm == prod_words):
                 keep_(d, "no ownership evidence (no build journal, film not named by the production): not ours")
 
     # protections
@@ -313,7 +331,7 @@ def decide(root, sequences, *, active=(), project_file=None, keep=2, film=None, 
             continue
         ev = evidence.get(d["id"]) or {}
         f = fold(d["name"])
-        if f in pins:
+        if f in pins or fold(d["id"]) in pins:
             keep_(d, "the active or explicitly protected sequence")
         elif ev.get("journal") == "in-flight":
             keep_(d, "interrupted build, kept until recovered: " + (ev.get("why") or ""))
@@ -322,75 +340,70 @@ def decide(root, sequences, *, active=(), project_file=None, keep=2, film=None, 
         elif f in exact or any(f in b for b in blobs):
             keep_(d, "approved, delivered or pinned: named by a lifecycle, versions, delivery or creative review record")
 
-    # dependencies, from the SAVED project
-    graph = None
-    if project_file:
-        try:
-            graph = L.sequence_nesting(project_file)
-            media = L.sequence_media(project_file, {d["name"] for d in decisions.values()})
-        except Exception as e:  # noqa: BLE001 - an unreadable project means unknown dependencies
-            blockers.append(f"the saved project {project_file} cannot be read ({type(e).__name__}: {e}): dependencies "
-                            "unknown, nothing is removed")
-    else:
-        blockers.append("the saved project file is unknown: dependencies unknown, nothing is removed")
-    if graph is None:
-        for d in decisions.values():
-            keep_(d, "dependencies unknown: " + blockers[-1])
-    else:
-        nested, in_file = graph
-        present = set(in_file)
-        for d in decisions.values():
-            if not d["reason"] and d["name"] not in present:
-                keep_(d, "not in the saved project file: its dependencies are unknown")
-        candidates = {i for i, d in decisions.items() if not d["reason"]}
-        changed = True
-        while changed:                                           # kept sequences pull in what they nest, transitively
-            changed = False
-            kept_names = {decisions[i]["name"] for i in decisions if i not in candidates}
-            for i in sorted(candidates):
-                d = decisions[i]
-                users = sorted(k for k in kept_names if d["name"] in nested.get(k, []))
-                if users:
-                    keep_(d, "nested in a kept sequence (%s)" % ", ".join(repr(u) for u in users[:3]))
-                    candidates.discard(i)
-                    changed = True
-        kept_names = {decisions[i]["name"] for i in decisions if i not in candidates}
-
-        def paths(names_):
-            out, bad = set(), 0
-            for n_ in names_:
-                for m in media.get(n_, []):
-                    out.update(m["paths"])
-                    bad += len(m["undecodable"])
-            return out, bad
-        kept_paths, _ = paths(kept_names)
-        for i in sorted(candidates):
-            d = decisions[i]
-            own, undecodable = paths([d["name"]])
-            exclusive = own - kept_paths
-            if undecodable:
-                keep_(d, "references media whose path cannot be decoded (status unknown)")
-            elif any(not os.path.exists(p) for p in exclusive):
-                keep_(d, "the only sequence referencing offline media (status unknown)")
-            elif d["name"] in kept_names:
-                keep_(d, "another sequence with the same name is kept")
-
-    # connector checkpoint copies follow the one superseded sequence they copy, and nothing else
+    # Checkpoint copies are candidates only with an unambiguously superseded base.
     for d in decisions.values():
         i = d["ident"]
         if i["kind"] != "checkpoint-copy" or d["reason"]:
             continue
-        base = [x for x in decisions.values() if fold(x["name"]) == fold(i["base"])]
-        ev = evidence.get(d["id"]) or {}
-        if len(names.get(fold(d["name"]), [])) > 1:
-            keep_(d, "ambiguous: repeated checkpoint name")
-        elif i["problems"]:
+        base = names.get(fold(i["base"]), [])
+        if i["problems"]:
             keep_(d, "unparseable checkpoint copy, kept: " + "; ".join(i["problems"]))
         elif len(base) != 1 or base[0]["reason"]:
             keep_(d, "checkpoint copy of a sequence that is kept or not identified: kept with it")
-        elif ev.get("journal") == "in-flight" or fold(d["name"]) in pins:
-            keep_(d, "protected checkpoint copy")
-        d["checkpoint_of"] = base[0]["id"] if len(base) == 1 else None
+        else:
+            d["checkpoint_of"] = base[0]["id"]
+
+    # Every protection can introduce a new kept dependency root. Resolve the graph
+    # only after the media, active, approval and interrupted-build guards have run.
+    if not project_file:
+        blockers.append("the saved project file is unknown: dependencies unknown, nothing is removed")
+    else:
+        try:
+            nested, in_file = L.sequence_nesting(project_file)
+            media = L.sequence_media(project_file, {d["name"] for d in decisions.values()})
+        except (OSError, ValueError, SyntaxError) as e:
+            blockers.append(f"the saved project cannot be read ({type(e).__name__}: {e}): dependencies unknown")
+    if blockers:
+        for d in decisions.values():
+            keep_(d, blockers[-1])
+        return _result(decisions, blockers, notes)
+
+    for d in decisions.values():
+        name = d["name"]
+        if name not in in_file:
+            keep_(d, "not in the saved project file: its dependencies are unknown")
+        for item in media.get(name, []):
+            if item["undecodable"]:
+                keep_(d, "references media whose path cannot be decoded (status unknown)")
+            if any(not os.path.exists(path) for path in item["paths"]):
+                keep_(d, "references offline media (status unknown)")
+
+    while True:
+        candidates = [d for d in decisions.values() if not d["reason"]]
+        kept_names = set(in_file) - {d["name"] for d in candidates}
+        for d in candidates:
+            users = sorted(name for name in kept_names if d["name"] in nested.get(name, []))
+            if users:
+                keep_(d, "nested in a kept sequence (%s)" % ", ".join(repr(u) for u in users[:3]))
+            base_id = d.get("checkpoint_of")
+            if base_id and decisions[base_id]["reason"]:
+                keep_(d, "checkpoint copy of a sequence that is kept: kept with it")
+        if all(not d["reason"] for d in candidates):
+            break
+
+    # Delete a parent before any nested child. A bounded or interrupted pass
+    # therefore never leaves a surviving parent with a removed dependency.
+    ordered = []
+    remaining = {d["name"]: d for d in candidates}
+    while remaining:
+        used = {child for name in remaining for child in nested.get(name, [])}
+        ready = [name for name in remaining if name not in used]
+        if not ready:
+            for d in remaining.values():
+                keep_(d, "unresolved cycle in nested sequence dependencies")
+            break
+        ordered.extend(remaining.pop(name) for name in ready)
+    decisions = {d["id"]: d for d in [*ordered, *(d for d in decisions.values() if d["reason"])]}
     return _result(decisions, blockers, notes)
 
 
@@ -459,18 +472,26 @@ class Conn:
         return self.client.call_json(tool, **args)
 
 
-def snapshot(call):
+def sequence_inventory(call):
     seqs = call("get_sequences")
-    if not isinstance(seqs, list) or not all(isinstance(s, dict) and s.get("id") and s.get("name") for s in seqs):
+    if not isinstance(seqs, list) or not all(isinstance(s, dict) and all(isinstance(s.get(k), str) and s[k] for k in ("id", "name")) for s in seqs):
         raise BuildError("get_sequences did not return sequences with an id and a name: nothing is removed", 2)
-    active = call("get_active_sequence")
-    info = call("get_project_info")
-    names = []
-    if isinstance(active, dict) and active.get("name"):
-        names.append(active["name"])
+    ids = {s["id"] for s in seqs}
+    if len(ids) != len(seqs):
+        raise BuildError("duplicate sequence IDs: the native identity is ambiguous", 2)
+    if any(s["name"] in ids - {s["id"]} for s in seqs):
+        raise BuildError("a sequence name collides with another sequence ID: connector identity is ambiguous", 2)
+    return seqs
+
+
+def snapshot(call, expect_project, root):
+    seqs = sequence_inventory(call)
+    info = nb.check_open_project(call, expect_project, root)
+    names = [s["name"] for s in seqs if s.get("active")]
     act = info.get("activeSequence") if isinstance(info, dict) else None
     if isinstance(act, dict):
-        act = act.get("name")
+        names.extend(str(act[k]) for k in ("id", "name") if act.get(k))
+        act = None
     if isinstance(act, str) and act:
         names.append(act)
     return seqs, sorted(set(names)), info
@@ -493,7 +514,7 @@ def run(conn, a):
                 rep["saved"] = nb.save_and_verify(conn, a.expect_project, a.project, before=lease)
             except nb.SaveUnverified as e:
                 raise BuildError(f"refused: the project save could not be verified ({e.why}): nothing was removed", 2)
-        seqs, active, info = snapshot(conn)
+        seqs, active, info = snapshot(conn, a.expect_project, a.project)
         project_file = (info or {}).get("path")
         plan = decide(root, seqs, active=active, project_file=project_file, keep=a.keep, film=a.film, protect=a.protect)
         rep.update(plan_id=plan["plan_id"], remove=plan["remove"], keep=plan["keep"], blockers=plan["blockers"],
@@ -503,10 +524,14 @@ def run(conn, a):
         j = nb.Journal(jpath)
         open_ = sorted(k for k, v in j.state.items() if "intent" in v and "done" not in v)
         rep["interrupted_intents"] = open_
+        if a.apply and plan["blockers"]:
+            raise BuildError("; ".join(plan["blockers"]), 2)
         if a.apply and (plan["remove"] or open_):
+            if project_file != rep["saved"]["path"]:
+                raise BuildError("the open project path changed after the verified save", 7)
             _apply(conn, a, root, rep, j, plan, seqs, project_file, open_)
-    except (BuildError, prc.ClientError) as e:
-        rep["error"], rep["exit"] = str(e), e.code
+    except (BuildError, prc.ClientError, OSError, ValueError) as e:
+        rep["error"], rep["exit"] = str(e), getattr(e, "code", 2)
     rep["exit"] = rep["exit"] or (8 if rep["paused"] else 0)
     write_json(retention_dir(root) / LAST, summary(rep))
     return rep
@@ -514,61 +539,76 @@ def run(conn, a):
 
 def _apply(call, a, root, rep, j, plan, seqs, project_file, open_):
     lease = getattr(a, "lease", None)
-    run_id = time.strftime("%Y%m%dT%H%M%S") + "-" + plan["plan_id"]
+    run_id = time.strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex
     want = {r["id"]: r for r in plan["remove"]}
     # an intent without a done is an interrupted deletion: reconcile it against Premiere, never repeat it blindly
-    live = {s["id"] for s in seqs}
+    live = {s["id"]: s["name"] for s in seqs}
     for key in open_:
         sid = key.split(":", 1)[1] if key.startswith("rm:") else None
+        intent = j.state[key]["intent"]
+        if intent.get("project") and intent["project"] != project_file:
+            raise BuildError("an unfinished retention intent belongs to a different project path", 7)
+        if sid in live and intent.get("name") != live[sid]:
+            raise BuildError("an unfinished retention intent refers to an ID with a different name", 2)
         if sid not in live:
             j.done(key, result="reconciled: the sequence is already gone", id=sid)
         elif sid not in want:
             j.done(key, result="abandoned: the sequence is now protected or no longer planned", id=sid)
     if not plan["remove"]:
         return
-    pre = media_of(project_file, [s["name"] for s in seqs if s["id"] not in want])
+    pre = media_of(project_file, [s["name"] for s in seqs])
     rep["backup"] = backup_project(root, project_file, run_id, plan, a.storage_override)
     j.append(ev="run", run=run_id, plan=plan["plan_id"], remove=[dict(id=r["id"], name=r["name"]) for r in plan["remove"]],
              backup=rep["backup"])
-    ops = 0
-    if True:                                    # a failure inside this block propagates: nothing further is sent to Premiere
-        for r in plan["remove"]:
-            if a.max_ops and ops >= a.max_ops:
-                rep["paused"] = dict(reason="operation bound", detail=f"{ops} deletions sent (bound {a.max_ops}); run again to continue")
+    live = {seq["id"]: seq["name"] for seq in seqs}
+    for ops, r in enumerate(plan["remove"]):
+        if a.max_ops and ops >= a.max_ops:
+            rep["paused"] = dict(reason="operation bound", detail=f"{ops} deletions sent (bound {a.max_ops}); run again to continue")
+            break
+        if a.gate:
+            v = a.gate.observe(ops)
+            if not v.ok:
+                rep["paused"] = dict(reason="memory", detail="; ".join(v.reasons))
                 break
-            if a.gate:
-                v = a.gate.observe(ops)
-                if not v.ok:
-                    rep["paused"] = dict(reason="memory", detail="; ".join(v.reasons))
-                    break
-            if lease and (ops % max(1, a.lease_every) == 0):
-                lease()
-            key = f"rm:{r['id']}"
-            now_seqs, active, _ = snapshot(call)
-            now = [s for s in now_seqs if s["id"] == r["id"]]
-            if not now:
-                j.done(key, result="reconciled: the sequence is already gone", id=r["id"], name=r["name"])
-                rep["removed"].append(dict(id=r["id"], name=r["name"], how="already gone"))
-                continue
-            if now[0]["name"] != r["name"] or sum(1 for s in now_seqs if fold(s["name"]) == fold(r["name"])) != 1:
-                raise BuildError(f"the sequence {r['name']!r} ({r['id']}) changed or became ambiguous since the plan: stopping", 2)
-            if r["name"] in active or r["id"] in active:
-                raise BuildError(f"{r['name']!r} became the active sequence since the plan: stopping, nothing more removed", 2)
-            j.intent(key, name=r["name"], id=r["id"], run=run_id)
-            call("delete_sequence", sequence=r["id"])
-            j.done(key, name=r["name"], id=r["id"], run=run_id)
-            rep["removed"].append(dict(id=r["id"], name=r["name"], how="deleted"))
-            ops += 1
-    # save and read back whatever happened, so a stop leaves a verified, recoverable state
+        if lease:
+            lease()
+        now_seqs, active, info = snapshot(call, a.expect_project, root)
+        if info["path"] != project_file:
+            raise BuildError("the open project path changed during retention", 7)
+        if {seq["id"]: seq["name"] for seq in now_seqs} != live:
+            raise BuildError("the live sequence inventory changed since the plan", 6)
+        if r["name"] in active or r["id"] in active:
+            raise BuildError(f"{r['name']!r} became the active sequence since the plan: stopping", 2)
+        key = f"rm:{r['id']}"
+        j.intent(key, name=r["name"], id=r["id"], run=run_id, project=project_file)
+        call("delete_sequence", sequence=r["id"])
+        if lease:
+            lease()
+        after = {seq["id"]: seq["name"] for seq in sequence_inventory(call)}
+        del live[r["id"]]
+        if after != live:
+            problems = []
+            if r["id"] in after:
+                problems.append(f"{r['name']!r} is still in the project after its removal")
+            for sid, name in live.items():
+                if after.get(sid) != name:
+                    problems.append(f"kept sequence {name!r} ({sid}) is missing or renamed after the deletion")
+            rep["readback"] = dict(ok=False, problems=problems or ["unexpected sequence after deletion"])
+            raise BuildError("readback mismatch: " + "; ".join(rep["readback"]["problems"]), 6)
+        j.done(key, name=r["name"], id=r["id"], run=run_id)
+        rep["removed"].append(dict(id=r["id"], name=r["name"], how="deleted"))
+    # Verify the durable state after a completed or intentionally bounded pass.
     stopped = None
     try:
         if lease:
             lease()
+        if nb.check_open_project(call, a.expect_project, root)["path"] != project_file:
+            raise BuildError("the open project path changed before the final save", 7)
         rep["saved_after"] = nb.save_and_verify(call, a.expect_project, a.project, before=lease)
     except nb.SaveUnverified as e:
         stopped = BuildError(f"the save after the removals could not be verified ({e.why}); the pre-retention copy is "
                              f"{rep['backup']}", 2)
-    rep["readback"] = readback(call, seqs, want, rep["removed"], (rep.get("saved_after") or {}).get("path") or project_file,
+    rep["readback"] = readback(call, seqs, rep["removed"], (rep.get("saved_after") or {}).get("path") or project_file,
                                pre)
     j.append(ev="readback", run=run_id, ok=rep["readback"]["ok"], problems=rep["readback"]["problems"][:20])
     if stopped:
@@ -578,17 +618,17 @@ def _apply(call, a, root, rep, j, plan, seqs, project_file, open_):
                          + f". Nothing further was removed; the pre-retention copy is {rep['backup']}", 6)
 
 
-def readback(call, before, want, removed, project_file, pre_media):
+def readback(call, before, removed, project_file, pre_media):
     """Prove the result: removed sequences gone, every other sequence present with its id and name, the kept sequences
     still referencing exactly the media they referenced before."""
     problems = []
     gone_ids = {r["id"] for r in removed}
-    now = call("get_sequences")
+    now = sequence_inventory(call)
     ids = {s["id"]: s for s in now}
     for sid in gone_ids:
         if sid in ids:
             problems.append(f"{ids[sid]['name']!r} ({sid}) is still in the project after its removal")
-    kept = [s for s in before if s["id"] not in want]
+    kept = [s for s in before if s["id"] not in gone_ids]
     for s in kept:
         if s["id"] not in ids:
             problems.append(f"kept sequence {s['name']!r} ({s['id']}) is missing after the run")
@@ -623,8 +663,7 @@ def summary(rep):
 # ------------------------------------------------------------------ checkpoint integration
 
 def resolve_mode(root, flag="auto"):
-    """off | report | apply. `auto` (the default of native_build / native_finish) is report-only unless the production is
-    in Autopilot AND versions.json carries `"retention": {"native": "apply"}`: Autopilot alone never deletes."""
+    """Apply at a validated Autopilot checkpoint and report in the other modes."""
     if flag in MODES:
         return flag
     try:
@@ -632,14 +671,10 @@ def resolve_mode(root, flag="auto"):
         mode = brief.get("mode")
     except (OSError, ValueError, AttributeError):
         mode = None
-    try:
-        opted = ((C.load_versions(Path(root)) or {}).get("retention") or {}).get("native") == "apply"
-    except C.Refused:
-        opted = False
-    return "apply" if mode == "autopilot" and opted else "report"
+    return "apply" if mode == "autopilot" else "report"
 
 
-def at_checkpoint(client, project, expect_project, mode, lease=None, protect=(), keep=2, film=None, max_ops=0,
+def at_checkpoint(client, project, expect_project, mode, lease=None, protect=(), keep=2, film=None, max_ops=25,
                   lease_every=1, storage_override=False):
     """The automatic step at a validated checkpoint (an exact saved working version, or a verified review export), with
     a client the caller already holds. Never raises. Returns the run's summary plus its exit code."""
@@ -677,7 +712,7 @@ def main(argv=None):
     ap.add_argument("--protect", action="append", default=[], metavar="NAME", help="a sequence never to remove (repeatable)")
     ap.add_argument("--max-ops", type=int, default=0, metavar="N", help="remove at most N sequences this run, then verify, "
                     "save and stop with exit 8; run again for the next batch (0 = all)")
-    ap.add_argument("--lease-every", type=int, default=1, metavar="N", help="re-verify the Premiere lease every N deletions (default 1)")
+    ap.add_argument("--lease-every", type=int, default=1, metavar="N", help=argparse.SUPPRESS)
     ap.add_argument("--swap-stop-gb", type=float, default=4.0)
     ap.add_argument("--timeout", type=float, help="seconds per connector call")
     ap.add_argument("--generation", type=int, help="project-lease generation printed by `session.py claim`")
@@ -694,6 +729,8 @@ def main(argv=None):
             raise BuildError("--expect-project is required (the open project's name)", 1)
         if a.keep < 1:
             raise BuildError("--keep must be at least 1", 1)
+        if a.assume_lease and os.environ.get("SPLICE87_APP_BOUNDARY") != "fake":
+            raise BuildError("assumed retention leases require the isolated fake-connector test boundary", 7)
         generation = a.generation if a.generation is not None else nb.read_generation(a.project)
         lease = nb.assumed_lease(a.assume_lease) if a.assume_lease else (lambda: nb.check_lease(a.project, generation))
         a.apply = a.cmd == "apply"
