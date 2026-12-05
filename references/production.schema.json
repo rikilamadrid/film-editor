@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/rikilamadrid/splice87/references/production.schema.json",
+  "title": "SPLICE 87 production (application independent)",
+  "description": "The neutral edit list the benchmark generators consume, with an optional version. scripts/production_model.py is the validator and holds the cross-reference rules (tracks, media, clip ids, lifecycle fit) a schema cannot say. A document without `version` is a legacy edit list, read as version 1.",
+  "type": "object",
+  "required": ["width", "height", "fps", "tracks"],
+  "properties": {
+    "version": {"const": 1},
+    "schema": {"const": "splice87.production/1"},
+    "name": {"type": "string"},
+    "width": {"type": "integer", "minimum": 1},
+    "height": {"type": "integer", "minimum": 1},
+    "fps": {"type": "number", "exclusiveMinimum": 0},
+    "duration": {"type": "number", "exclusiveMinimum": 0},
+    "sections": {"type": "array", "items": {"type": "object", "required": ["id", "start", "end"]}},
+    "media": {"type": "array", "items": {"$ref": "#/$defs/media"}},
+    "tracks": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/track"}},
+    "clips": {"type": "array", "items": {"$ref": "#/$defs/clip"}},
+    "titles": {"type": "array", "items": {"$ref": "#/$defs/title"}},
+    "shapes": {"type": "array", "items": {"$ref": "#/$defs/element"}},
+    "maps": {"type": "array", "items": {"$ref": "#/$defs/element"}},
+    "transitions": {"type": "array", "items": {"$ref": "#/$defs/transition"}},
+    "music": {"oneOf": [{"$ref": "#/$defs/music"}, {"type": "array", "items": {"$ref": "#/$defs/music"}}]},
+    "sfx": {"type": "array", "items": {"$ref": "#/$defs/sfx"}},
+    "markers": {"type": "array", "items": {"type": "object", "required": ["id", "t"], "properties": {"id": {"type": "string"}, "t": {"type": "number", "minimum": 0}, "label": {"type": "string"}}}},
+    "variants": {"type": "object", "additionalProperties": {"$ref": "#/$defs/variant"}},
+    "deliveries": {"type": "array", "items": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}, "variant": {"type": ["string", "null"]}}}},
+    "provenance": {"$ref": "#/$defs/provenance"}
+  },
+  "$defs": {
+    "editability": {"enum": ["native", "native-parametric", "rendered-overlay", "baked"]},
+    "provenanceClass": {"enum": ["adapted", "original", "learned-idea"]},
+    "provenance": {"type": "object", "required": ["class"], "properties": {"class": {"$ref": "#/$defs/provenanceClass"}, "licence": {"type": "string"}, "source": {"type": "string"}}},
+    "editableSource": {"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}, "engine": {"type": "string"}, "sha256": {"type": "string"}}},
+    "realisation": {
+      "properties": {
+        "editability": {"$ref": "#/$defs/editability"},
+        "editable_source": {"$ref": "#/$defs/editableSource"},
+        "backend": {"type": "string"},
+        "provenance": {"$ref": "#/$defs/provenance"}
+      },
+      "if": {"properties": {"editability": {"const": "rendered-overlay"}}, "required": ["editability"]},
+      "then": {"required": ["editable_source"]}
+    },
+    "lifecycle": {"type": "object", "required": ["type"], "properties": {"type": {"type": "string"}, "duration": {"type": "number", "minimum": 0}}},
+    "keyframes": {"type": "object", "additionalProperties": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["t", "v"], "properties": {"t": {"type": "number"}, "v": {"type": "number"}, "ease": {"type": "string"}}}}},
+    "media": {"type": "object", "required": ["id", "kind", "file"], "properties": {"id": {"type": "string"}, "kind": {"enum": ["image", "video", "audio"]}, "file": {"type": "string"}, "provenance": {"$ref": "#/$defs/provenance"}}},
+    "track": {"type": "object", "required": ["id", "kind"], "properties": {"id": {"type": "string"}, "kind": {"enum": ["video", "audio"]}}},
+    "element": {"allOf": [{"$ref": "#/$defs/realisation"}], "type": "object", "required": ["id"], "properties": {"id": {"type": "string"}, "start": {"type": "number", "minimum": 0}, "duration": {"type": "number", "exclusiveMinimum": 0}, "track": {"type": "string"}, "anchor_event": {"type": "string"}, "entrance": {"$ref": "#/$defs/lifecycle"}, "exit": {"$ref": "#/$defs/lifecycle"}, "hold": {"type": "number", "minimum": 0}}},
+    "clip": {"allOf": [{"$ref": "#/$defs/element"}], "required": ["media", "track", "start", "duration"], "properties": {"media": {"type": "string"}, "in": {"type": "number", "minimum": 0}, "fit": {"type": "string"}, "keyframes": {"$ref": "#/$defs/keyframes"}, "subject_track": {"type": "string", "description": "a reframing track: the subject's box per frame, used for follow keyframes"}, "layout": {"type": "object"}, "frame": {"type": "object"}, "audio": {"type": "boolean"}}},
+    "title": {"allOf": [{"$ref": "#/$defs/element"}], "required": ["text", "track", "start", "duration", "entrance"], "properties": {"text": {"type": "string", "minLength": 1}, "plate": {"type": "object"}, "counter": {"type": "object"}}},
+    "transition": {"allOf": [{"$ref": "#/$defs/realisation"}], "type": "object", "required": ["id", "from", "to", "type", "duration"], "properties": {"from": {"type": "string"}, "to": {"type": "string"}, "type": {"type": "string"}, "duration": {"type": "number", "minimum": 0}, "overlay": {"type": "string"}, "mask": {"type": "string", "description": "a matte: a media id"}, "mask_keyframes": {"$ref": "#/$defs/keyframes"}, "fallback": {"type": "string"}}},
+    "music": {"allOf": [{"$ref": "#/$defs/realisation"}], "type": "object", "required": ["id", "media", "track"], "properties": {"gain_db": {"type": "number"}, "fade_in": {"type": "number", "minimum": 0}, "fade_out": {"type": "number", "minimum": 0}, "duck": {"type": "array", "items": {"type": "object", "required": ["db"], "properties": {"under": {"type": "string"}, "t": {"type": "number"}, "db": {"type": "number"}, "attack": {"type": "number"}, "release": {"type": "number"}}}}}},
+    "sfx": {"allOf": [{"$ref": "#/$defs/element"}], "required": ["media", "track", "start", "duration"], "properties": {"gain_db": {"type": "number"}, "cue": {"type": "string"}, "anchor_t": {"type": "number"}, "relation": {"enum": ["sync", "lead", "lag"]}, "offset_ms": {"type": "number"}}},
+    "variant": {"type": "object", "required": ["width", "height"], "properties": {"width": {"type": "integer"}, "height": {"type": "integer"}, "fps": {"type": "number"}, "clips": {"type": "array", "items": {"$ref": "#/$defs/clip"}}, "titles": {"type": "array", "items": {"$ref": "#/$defs/title"}}, "shapes": {"type": "array", "items": {"$ref": "#/$defs/element"}}, "maps": {"type": "array", "items": {"$ref": "#/$defs/element"}}, "transitions": {"type": "array", "items": {"$ref": "#/$defs/transition"}}, "sfx": {"type": "array", "items": {"$ref": "#/$defs/sfx"}}}}
+  }
+}

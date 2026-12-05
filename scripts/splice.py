@@ -423,6 +423,11 @@ def doctor(deep=False):
     except Exception as e:                                   # noqa: BLE001
         web = {"ok": False, "problems": [str(e)]}
     store = storage_report()
+    try:
+        import backend_plan
+        plan_backends = backend_plan.strategy(backend_plan.discover())     # read-only: PATH and app folders, no launch
+    except Exception as e:                                   # noqa: BLE001 - never breaks doctor
+        plan_backends = {"ready": [], "missing": [], "recommended": f"unavailable ({e})"}
     missing = [{"what": t, "meaning": MEANING[t]} for t in ("python", "ffmpeg", "ffprobe", "swiftc")
                if not tools[t]["ok"]]
     missing += [{"what": app, "meaning": MEANING[app]} for app, row in adobe.items() if not row["installed"]]
@@ -434,7 +439,7 @@ def doctor(deep=False):
                 for app, row in adobe.items() if row["lease"] == "held"]
     return {"first_run": first_run(), "host": {"name": host, "basis": basis, "commands": syntax(host)},
             "skill": install_report(), "tools": tools, "adobe": adobe, "backends": {"web_render": web},
-            "storage": store, "missing": missing, "blockers": blockers}
+            "editing_backends": plan_backends, "storage": store, "missing": missing, "blockers": blockers}
 
 
 def cmd_doctor(a):
@@ -456,6 +461,12 @@ def cmd_doctor(a):
             print(f"{app}: {state}{lease}")
         web = rep["backends"]["web_render"]
         print("web graphics backend: " + ("ready" if web.get("ok") else "off (" + "; ".join(web.get("problems") or []) + ")"))
+        eb = rep["editing_backends"]
+        print("where your film can be built:")
+        print("  ready: " + (", ".join(eb["ready"]) or "none"))
+        for m in eb["missing"]:
+            print(f"  not installed: {m['id']} ({m['why']}); needs {', '.join(m['needs'])}")
+        print("  recommended: " + eb["recommended"])
         st = rep["storage"]
         print(f"storage: internal disk {st['internal']['free_gb']:.0f} GB free ({st['internal']['tier']}: "
               f"{st['internal']['advice']}); a long render needs about {st['render_need_gib']:.0f} GiB free")
@@ -1024,6 +1035,12 @@ def dashboard(root):
                 "next": f"start a film here: splice.py start --project {root}  (or say \"start a new film\")"}
     res, blockers = resources_of(root), blockers_of(root)
     try:
+        import backend_plan
+        backend = backend_plan.read_choice(root)
+    except Exception as e:                                   # noqa: BLE001 - a bad file is a blocker, not a crash
+        backend = None
+        blockers.append(f"editing/backend.json: {e}")
+    try:
         doc = load_brief(root)
     except BriefUnreadable as e:
         doc = None
@@ -1059,7 +1076,7 @@ def dashboard(root):
             "to_confirm": [p[1] for p in gaps],
             "tasks_running": tasks_running, "exports": exports_of(root),
             "decisions": open_decisions(doc) if doc else [], "resources": res, "retention": retention_of(root),
-            "blockers": blockers, "next": nxt}
+            "blockers": blockers, "backend": backend, "next": nxt}
 
 
 def cmd_status(a):
@@ -1080,6 +1097,9 @@ def cmd_status(a):
     print("review exports: " + (", ".join(d["exports"]) or "none yet"))
     print("open decisions: " + ("; ".join(d["decisions"]) or "none"))
     r = d["resources"]
+    if d.get("backend"):
+        b = d["backend"]
+        print(f"backend: {b['backend']} (selected {b.get('selected_at', '?')}: {b.get('reason', '')})")
     print(f"resources: {r.get('free_gb', '?')} GB free ({r['tier']})")
     ret = d.get("retention") or {}
     if ret.get("available") and ret["candidates"]:

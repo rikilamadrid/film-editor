@@ -1,0 +1,366 @@
+{
+ "schema": "splice87.backend/1",
+ "id": "fablecut",
+ "name": "FableCut (browser editor, headless render)",
+ "kind": "editor",
+ "summary": "Generate one project.json, load it in the FableCut editor, render headless to MP4. Proven on the 45 s Benchmark 001 in 16:9 and 9:16.",
+ "evidence_basis": [
+  "docs/independence/wave02-fablecut.md (branch feat/project-independence)",
+  "docs/independence/wave03-fablecut.md (branch feat/project-independence)"
+ ],
+ "dependencies": [
+  {
+   "name": "FableCut checkout",
+   "required": true,
+   "detect": {
+    "type": "env",
+    "name": "SPLICE87_FABLECUT_DIR",
+    "contains": "server.js"
+   },
+   "licence": "MIT (FableCut 1.23.1)",
+   "note": "no standard install path: point SPLICE87_FABLECUT_DIR at your checkout (waves used a copy, no npm install; package.json has zero dependencies)"
+  },
+  {
+   "name": "node",
+   "required": true,
+   "detect": {
+    "type": "binary",
+    "names": [
+     "node"
+    ],
+    "version_args": [
+     "--version"
+    ]
+   },
+   "licence": "MIT",
+   "note": "Node v26.5.0 was used"
+  },
+  {
+   "name": "Google Chrome",
+   "required": true,
+   "detect": {
+    "type": "any",
+    "of": [
+     {
+      "type": "app",
+      "globs": [
+       "Google Chrome.app"
+      ]
+     },
+     {
+      "type": "env",
+      "name": "SPLICE_WEB_BROWSER"
+     },
+     {
+      "type": "binary",
+      "names": [
+       "google-chrome",
+       "chromium"
+      ]
+     }
+    ]
+   },
+   "licence": "proprietary freeware, user-installed",
+   "note": "headless render and editor load use the system Chrome (158 in the waves); no browser is downloaded"
+  },
+  {
+   "name": "ffmpeg",
+   "required": true,
+   "detect": {
+    "type": "binary",
+    "names": [
+     "ffmpeg"
+    ],
+    "version_args": [
+     "-version"
+    ]
+   },
+   "licence": "LGPL/GPL by build",
+   "note": "server-side export encoder"
+  }
+ ],
+ "ops": {
+  "supported": [
+   {
+    "op": "clip",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-fablecut report: 138 clips round-tripped, cuts landed on the expected frame (delta 0), verify_export PASS"
+    ],
+    "note": ""
+   },
+   {
+    "op": "clip.move",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave02-fablecut report: photo scale/pan keyframes read back and rendered; wave03-fablecut report: keyframed clips"
+    ],
+    "note": ""
+   },
+   {
+    "op": "clip.layout",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-fablecut report: 8 polaroid frames as shape + shadow with the photo parented"
+    ],
+    "note": "plates and frames do not auto-fit"
+   },
+   {
+    "op": "reframe.follow",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-fablecut report: 5 follow shots as keyframed x from supplied tracks, subject inside the crop in 100% of frames"
+    ],
+    "note": "FableCut does not read tracks itself; SPLICE 87 supplies them (its own Reframe was not used)"
+   },
+   {
+    "op": "title",
+    "editability": "native-parametric",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-fablecut report: 19 of 19 titles as native text clips, entrance and exit as keyframes/transitions; text edit changed exactly one prop"
+    ],
+    "note": ""
+   },
+   {
+    "op": "title.plate",
+    "editability": "native-parametric",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-fablecut report: 9 plates as shape layers with parented text"
+    ],
+    "note": "the plate does NOT resize when the words change"
+   },
+   {
+    "op": "title.counter",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-fablecut report: counter as 35 stepped text clips"
+    ],
+    "note": "native per clip but not one editable number"
+   },
+   {
+    "op": "shape.polyline",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-fablecut report: route as a path with trimEnd 0..100"
+    ],
+    "note": ""
+   },
+   {
+    "op": "shape.ellipse",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-fablecut report: map pins as ellipse items with pop keys"
+    ],
+    "note": ""
+   },
+   {
+    "op": "map",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-fablecut report: null parenting basemap, route, pins and labels"
+    ],
+    "note": "basemap art and burned-in attribution are baked PNG (3 baked assets in total)"
+   },
+   {
+    "op": "transition.crossfade",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave02-fablecut report: crossfade by overlap, visible mid-blend; wave03-fablecut report"
+    ],
+    "note": ""
+   },
+   {
+    "op": "transition.match_cut",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-fablecut report: fade on the overlap plus a swoosh clip"
+    ],
+    "note": ""
+   },
+   {
+    "op": "transition.whip_pan",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-fablecut report: native whip (offset + blur)"
+    ],
+    "note": "a harder look than the intended paper slide; fixed 0.2 s overlap"
+   },
+   {
+    "op": "transition.mask_reveal",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-fablecut report: luma track matte with scale keys and blur"
+    ],
+    "note": ""
+   },
+   {
+    "op": "matte",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-fablecut report: one native track matte"
+    ],
+    "note": "matte art (matte_sun.png) is baked"
+   },
+   {
+    "op": "audio.music",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-fablecut report: music gain and fade-out, master gain, -16.5 LUFS, -2.8 dBTP"
+    ],
+    "note": ""
+   },
+   {
+    "op": "audio.fade",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave02-fablecut report: fade-in and fade-out confirmed by per-second RMS"
+    ],
+    "note": ""
+   },
+   {
+    "op": "audio.duck",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave02-fablecut report: a -12 dB duck written as explicit keyframes was applied (per-second RMS)"
+    ],
+    "note": "keyframes from the production, not auto-detected from dialogue; auto-duck was not covered"
+   },
+   {
+    "op": "audio.sfx",
+    "editability": "native",
+    "validation": "synthetic-tested",
+    "evidence": [
+     "wave03-fablecut report: 23 SFX clips placed at anchor_t minus offset"
+    ],
+    "note": "sync is by construction; onsets were not measured with av_timeline verify"
+   },
+   {
+    "op": "marker",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-fablecut report: 24 ruler markers from the edit list"
+    ],
+    "note": ""
+   }
+  ],
+  "unsupported": [
+   {
+    "op": "title-behind-subject",
+    "reason": "not built or tested in the waves"
+   },
+   {
+    "op": "native.audio-fx",
+    "reason": "buses and audio fx were not covered (wave02 'Not covered')"
+   }
+  ]
+ },
+ "native_editing": [
+  {
+   "capability": "project opens in the editor",
+   "validation": "native-tested",
+   "note": "138/138 clips, no dialogs, fonts ok (headless Chrome over CDP)",
+   "evidence": [
+    "wave03-fablecut report"
+   ]
+  },
+  {
+   "capability": "UI save round trip",
+   "validation": "native-tested",
+   "note": "generated vs UI-saved: 0 diffs, byte-identical on reopen; the editor only reordered tracks and added defaults",
+   "evidence": [
+    "wave02-fablecut report",
+    "wave03-fablecut report"
+   ]
+  },
+  {
+   "capability": "hand editing in the UI",
+   "validation": "researched",
+   "note": "a person editing in the visible UI was not part of the runs; edits were made by rebuilding (one clip, one prop changed)",
+   "evidence": [
+    "wave03-fablecut report"
+   ]
+  },
+  {
+   "capability": "title text edit",
+   "validation": "synthetic-tested",
+   "note": "--set-text rebuild changed exactly one clip and one prop; plates do not resize",
+   "evidence": [
+    "wave03-fablecut report"
+   ]
+  }
+ ],
+ "rendering": [
+  {
+   "capability": "headless MP4 export (Fast export, browser compositor + ffmpeg)",
+   "validation": "render-validated",
+   "note": "16:9 17.2 s wall, 597 MB peak RSS; 9:16 19.1 s, 605 MB; H.264 CRF 18, bt709, 45.000 s, verify_export PASS",
+   "evidence": [
+    "wave03-fablecut report"
+   ]
+  },
+  {
+   "capability": "bit-reproducible render",
+   "validation": "researched",
+   "note": "NOT reproducible (Wave 02 finding); the second-run check was not done",
+   "evidence": [
+    "wave02-fablecut report",
+    "wave03-fablecut report"
+   ]
+  }
+ ],
+ "manual_interventions": [
+  {
+   "op": "title.plate",
+   "who": "editor",
+   "doc": "after editing a title's words, resize its plate by hand"
+  },
+  {
+   "op": "map",
+   "who": "builder",
+   "doc": "the basemap is regenerated externally; it is baked in the project"
+  }
+ ],
+ "resources": {
+  "cpu": "1 browser + 1 ffmpeg",
+  "ram_mb": 605,
+  "peak_footprint_mb": 147,
+  "disk_per_min_mb": 34,
+  "concurrency": 1,
+  "needs_network": false,
+  "needs_app_lease": null,
+  "note": "measured on one Apple-silicon Mac; server and CDP bound to 127.0.0.1 only. Optional features (Openverse, jsdelivr CDN, Google Fonts) reach the network and were not used."
+ },
+ "portability": {
+  "requires_app": false,
+  "os": [
+   "macos (tested)"
+  ],
+  "note": "no package install; the project.json is plain JSON. Fonts must be installed (system fonts were used)."
+ },
+ "licence_notes": [
+  "FableCut 1.23.1 is MIT. Chrome and ffmpeg are the user's own installs. Source read for telemetry: none found; outbound calls only from user-triggered features (read, not packet-captured)."
+ ],
+ "validation": {
+  "overall": "render-validated",
+  "not_production_proven_here": "Benchmark 001 is synthetic; an independent creative review of it had not been recorded in these reports."
+ }
+}

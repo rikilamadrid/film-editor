@@ -1,0 +1,190 @@
+{
+ "schema": "splice87.backend/1",
+ "id": "web-render",
+ "name": "Procedural web graphics (Chrome, frame by frame)",
+ "kind": "creative-engine",
+ "summary": "A page that draws any moment t is rendered frame by frame in the user's Chrome by scripts/web_render.py into an alpha movie plus events.",
+ "evidence_basis": [
+  "references/creative-lab/web-backend.md",
+  "scripts/web_render.py",
+  "tests/test_web_render.py",
+  "README table 'rendered on this Mac' (quoted in wave01-creative-architecture)"
+ ],
+ "dependencies": [
+  {
+   "name": "node",
+   "required": true,
+   "detect": {
+    "type": "binary",
+    "names": [
+     "node"
+    ],
+    "version_args": [
+     "--version"
+    ]
+   },
+   "licence": "MIT",
+   "note": "Node 20+"
+  },
+  {
+   "name": "playwright-core",
+   "required": true,
+   "detect": {
+    "type": "path",
+    "paths": [
+     "scripts/web/node_modules/playwright-core"
+    ],
+    "relative_to": "skill"
+   },
+   "licence": "Apache-2.0, installed on demand, not redistributed",
+   "note": "npm ci --prefix scripts/web"
+  },
+  {
+   "name": "Google Chrome",
+   "required": true,
+   "detect": {
+    "type": "any",
+    "of": [
+     {
+      "type": "app",
+      "globs": [
+       "Google Chrome.app"
+      ]
+     },
+     {
+      "type": "env",
+      "name": "SPLICE_WEB_BROWSER"
+     },
+     {
+      "type": "binary",
+      "names": [
+       "google-chrome",
+       "chromium"
+      ]
+     }
+    ]
+   },
+   "licence": "user's own install",
+   "note": "never downloaded by SPLICE 87"
+  },
+  {
+   "name": "ffmpeg",
+   "required": true,
+   "detect": {
+    "type": "binary",
+    "names": [
+     "ffmpeg"
+    ],
+    "version_args": [
+     "-version"
+    ]
+   },
+   "licence": "LGPL/GPL by build",
+   "note": ""
+  }
+ ],
+ "ops": {
+  "supported": [
+   {
+    "op": "title",
+    "editability": "rendered-overlay",
+    "validation": "render-validated",
+    "evidence": [
+     "assets/web/kinetic-swiss demonstration; web-backend.md readcheck uses motion_lifecycle.reading_time"
+    ],
+    "note": "editable through the retained page and query parameters"
+   },
+   {
+    "op": "title.plate",
+    "editability": "rendered-overlay",
+    "validation": "implemented",
+    "evidence": [
+     "pages can draw any plate; no plate-specific demonstration is recorded"
+    ],
+    "note": ""
+   },
+   {
+    "op": "title.counter",
+    "editability": "rendered-overlay",
+    "validation": "implemented",
+    "evidence": [
+     "pages can draw any counter; not demonstrated"
+    ],
+    "note": ""
+   }
+  ],
+  "unsupported": [
+   {
+    "op": "clip",
+    "reason": "an overlay cannot distort the footage beneath it (web-backend.md Limits)"
+   },
+   {
+    "op": "audio.music",
+    "reason": "graphics only"
+   },
+   {
+    "op": "audio.sfx",
+    "reason": "graphics only; events become av_timeline cues for sfx_cues.py"
+   },
+   {
+    "op": "map",
+    "reason": "a MapLibre page is a candidate only: needs local tiles under the network-blocked sandbox and a spike (wave01 research, unverified)"
+   },
+   {
+    "op": "transition.crossfade",
+    "reason": "an overlay cannot join two shots"
+   }
+  ]
+ },
+ "native_editing": [
+  {
+   "capability": "native editable in an editor",
+   "validation": "researched",
+   "note": "no: output is a ProRes 4444 alpha movie; the page and its parameters are the editable source",
+   "evidence": [
+    "web-backend.md"
+   ]
+  }
+ ],
+ "rendering": [
+  {
+   "capability": "frame-by-frame page render with alpha",
+   "validation": "render-validated",
+   "note": "about 6-20 fps at 640x360 with software raster, slower at 1080p; sandboxed loopback, seeded Math.random",
+   "evidence": [
+    "web-backend.md",
+    "tests/test_web_render.py (renders skip off macOS)"
+   ]
+  },
+  {
+   "capability": "import into Premiere",
+   "validation": "researched",
+   "note": "No web render has been imported into Premiere in a recorded validation yet",
+   "evidence": [
+    "web-backend.md Limits"
+   ]
+  }
+ ],
+ "manual_interventions": [],
+ "resources": {
+  "cpu": "1 Chrome + ffmpeg",
+  "concurrency": 1,
+  "needs_network": false,
+  "needs_app_lease": null,
+  "note": "passes the storage gate and claims space in the resource ledger"
+ },
+ "portability": {
+  "requires_app": false,
+  "os": [
+   "macos",
+   "linux (render tests skip)"
+  ],
+  "note": "pixels identical only with the default software raster; WebGL pages not covered"
+ },
+ "licence_notes": [
+  "All code original (MIT); playwright-core Apache-2.0 not redistributed; Chrome is the user's own."
+ ],
+ "validation": {
+  "overall": "render-validated"
+ }
+}

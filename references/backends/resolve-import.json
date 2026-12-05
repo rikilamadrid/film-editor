@@ -1,0 +1,128 @@
+{
+ "schema": "splice87.backend/1",
+ "id": "resolve-import",
+ "name": "DaVinci Resolve (manual import target only)",
+ "kind": "exporter",
+ "summary": "Resolve is a place to hand a finished timeline, not a backend SPLICE 87 drives. Free-edition scripting has been unavailable since Resolve 21.1, so there is no automated path; import by hand.",
+ "evidence_basis": [
+  "maintainer decision recorded for this PR: free-edition scripting unavailable since 21.1",
+  "wave01-creative-architecture.md (FCP7 XML is importable elsewhere: claimed, not read at source)"
+ ],
+ "dependencies": [
+  {
+   "name": "DaVinci Resolve",
+   "required": false,
+   "detect": {
+    "type": "app",
+    "globs": [
+     "DaVinci Resolve*/DaVinci Resolve*.app",
+     "DaVinci Resolve*.app"
+    ]
+   },
+   "licence": "Blackmagic Design freeware / paid Studio, not bundled",
+   "note": "discovery never launches it; no scripting is attempted"
+  }
+ ],
+ "ops": {
+  "supported": [
+   {
+    "op": "clip",
+    "editability": "native",
+    "validation": "researched",
+    "evidence": [
+     "claimed: FCP7 XML from edit_build.py imports as a timeline; never opened in Resolve by SPLICE 87"
+    ],
+    "note": "manual import by the editor"
+   },
+   {
+    "op": "audio.music",
+    "editability": "native",
+    "validation": "researched",
+    "evidence": [
+     "claimed via the same FCP7 XML; not tested"
+    ],
+    "note": ""
+   },
+   {
+    "op": "audio.fade",
+    "editability": "native",
+    "validation": "researched",
+    "evidence": [
+     "claimed via FCP7 XML audio levels; not tested"
+    ],
+    "note": ""
+   }
+  ],
+  "unsupported": [
+   {
+    "op": "title",
+    "reason": "no Resolve path established"
+   },
+   {
+    "op": "map",
+    "reason": "no Resolve path established"
+   },
+   {
+    "op": "transition.crossfade",
+    "reason": "not tested through Resolve import"
+   },
+   {
+    "op": "matte",
+    "reason": "not established"
+   },
+   {
+    "op": "reframe.follow",
+    "reason": "not established"
+   },
+   {
+    "op": "scripting",
+    "reason": "Free-edition scripting is unavailable since Resolve 21.1: manual import target only"
+   }
+  ]
+ },
+ "native_editing": [
+  {
+   "capability": "import FCP7 XML",
+   "validation": "researched",
+   "note": "a claim only; nothing was run",
+   "evidence": []
+  }
+ ],
+ "rendering": [
+  {
+   "capability": "render in Resolve",
+   "validation": "researched",
+   "note": "the editor renders by hand",
+   "evidence": []
+  }
+ ],
+ "manual_interventions": [
+  {
+   "op": "import and relink",
+   "who": "editor",
+   "doc": "File > Import > Timeline, relink media, check every move and level by eye"
+  }
+ ],
+ "resources": {
+  "needs_network": false,
+  "needs_app_lease": null,
+  "concurrency": 1,
+  "note": "not measured"
+ },
+ "portability": {
+  "requires_app": true,
+  "os": [
+   "macos",
+   "windows",
+   "linux (not checked)"
+  ],
+  "note": "manual only"
+ },
+ "licence_notes": [
+  "Resolve is Blackmagic Design software; SPLICE 87 bundles nothing and never drives it."
+ ],
+ "validation": {
+  "overall": "researched",
+  "import_only": true
+ }
+}

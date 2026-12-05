@@ -1,0 +1,333 @@
+{
+ "schema": "splice87.backend/1",
+ "id": "kdenlive-mlt",
+ "name": "Kdenlive project + MLT melt render",
+ "kind": "editor",
+ "summary": "Generate a .kdenlive, render headless with the bundled melt. The render path is proven; opening the project for hand editing is NOT reliable (GUI crashed in the audio path).",
+ "evidence_basis": [
+  "docs/independence/wave02-kdenlive.md (branch feat/project-independence)",
+  "docs/independence/wave03-kdenlive.md (branch feat/project-independence)"
+ ],
+ "dependencies": [
+  {
+   "name": "Kdenlive",
+   "required": true,
+   "detect": {
+    "type": "app",
+    "globs": [
+     "Kdenlive*.app"
+    ],
+    "binary": "Contents/MacOS/melt",
+    "version_args": [
+     "--version"
+    ]
+   },
+   "licence": "licence not recorded in the wave reports (Kdenlive/MLT are generally understood to be GPL: unverified here)",
+   "note": "26.08.3 arm64 dmg, notarised, installed by copy; bundled melt is MLT 7.43.0, so no brew is needed"
+  },
+  {
+   "name": "melt",
+   "required": false,
+   "detect": {
+    "type": "binary",
+    "names": [
+     "melt"
+    ],
+    "version_args": [
+     "--version"
+    ]
+   },
+   "licence": "as above",
+   "note": "a melt on PATH is an alternative to the bundled one"
+  },
+  {
+   "name": "ffmpeg",
+   "required": true,
+   "detect": {
+    "type": "binary",
+    "names": [
+     "ffmpeg"
+    ],
+    "version_args": [
+     "-version"
+    ]
+   },
+   "licence": "LGPL/GPL by build",
+   "note": "QA and probing"
+  }
+ ],
+ "ops": {
+  "supported": [
+   {
+    "op": "clip",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-kdenlive report: 45 s, 29 video tracks, black frames 0, probe h264 1920x1080 / 1080x1920"
+    ],
+    "note": ""
+   },
+   {
+    "op": "clip.move",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave02-kdenlive report: qtblend rect keyframes, frames differ (PSNR 29 dB first to last); wave03-kdenlive report: 67 qtblend filters"
+    ],
+    "note": ""
+   },
+   {
+    "op": "clip.layout",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-kdenlive report: 8 cards as cream colour clip + shadow with the photo on its own track"
+    ],
+    "note": "square plates, hard-offset shadow, no corner radius"
+   },
+   {
+    "op": "reframe.follow",
+    "editability": "native",
+    "validation": "synthetic-tested",
+    "evidence": [
+     "wave03-kdenlive report: subject inside crop 1.00 for 5 shots, computed against ground-truth tracks, not measured on the render"
+    ],
+    "note": ""
+   },
+   {
+    "op": "title",
+    "editability": "native-parametric",
+    "validation": "render-validated",
+    "evidence": [
+     "wave02-kdenlive report: kdenlivetitle producer with qtblend slide-up and fade exit; wave03-kdenlive report: 19 of 19 titles"
+    ],
+    "note": "fonts must be installed; a missing font only logs a warning in melt"
+   },
+   {
+    "op": "title.plate",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-kdenlive report: plates as colour clips sized from CoreText measurements"
+    ],
+    "note": "fixed size; square corners"
+   },
+   {
+    "op": "title.counter",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-kdenlive report: counter as 13 stepped titles"
+    ],
+    "note": ""
+   },
+   {
+    "op": "shape.polyline",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-kdenlive report: route as 2 keyframed colour clips; solid only, dashes need a non-native avfilter"
+    ],
+    "note": "substituted, not a true polyline"
+   },
+   {
+    "op": "shape.ellipse",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-kdenlive report: markers as title ellipse items"
+    ],
+    "note": ""
+   },
+   {
+    "op": "map",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-kdenlive report: basemap push, route legs, markers and labels"
+    ],
+    "note": "basemap art is baked"
+   },
+   {
+    "op": "transition.crossfade",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave02-kdenlive report: Kdenlive mix structure dissolve; wave03-kdenlive report: qtblend crossfade"
+    ],
+    "note": ""
+   },
+   {
+    "op": "transition.match_cut",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-kdenlive report: crossfade plus swoosh overlay on its own track"
+    ],
+    "note": ""
+   },
+   {
+    "op": "transition.whip_pan",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-kdenlive report: qtblend slide plus motion blur, direction left only"
+    ],
+    "note": ""
+   },
+   {
+    "op": "transition.mask_reveal",
+    "editability": "native",
+    "validation": "synthetic-tested",
+    "evidence": [
+     "wave03-kdenlive report: second playlist with matte_sun.png (colorkey) and track-level qtblend compositing=6; renders in melt"
+    ],
+    "note": "whether Kdenlive's loader keeps a non-standard track transition is unknown until a GUI test"
+   },
+   {
+    "op": "matte",
+    "editability": "native",
+    "validation": "synthetic-tested",
+    "evidence": [
+     "wave03-kdenlive report: native in file (matte track playlist), render only"
+    ],
+    "note": ""
+   },
+   {
+    "op": "audio.music",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave03-kdenlive report: static +4.2 dB gain, -16.4 LUFS, -2.6 dBTP measured"
+    ],
+    "note": ""
+   },
+   {
+    "op": "audio.fade",
+    "editability": "native",
+    "validation": "render-validated",
+    "evidence": [
+     "wave02-kdenlive report: music-only sections measured -39.6 dB at 9 s and -73.6 dB at 13 s (fade-out)"
+    ],
+    "note": ""
+   },
+   {
+    "op": "audio.duck",
+    "editability": "native",
+    "validation": "implemented",
+    "evidence": [
+     "wave02-kdenlive report: duck keyframes are in the XML; the duck audibly working was NOT verified"
+    ],
+    "note": ""
+   },
+   {
+    "op": "audio.sfx",
+    "editability": "native",
+    "validation": "synthetic-tested",
+    "evidence": [
+     "wave03-kdenlive report: 23 SFX clips on A2"
+    ],
+    "note": "onsets not measured"
+   }
+  ],
+  "unsupported": [
+   {
+    "op": "title-behind-subject",
+    "reason": "not built in the benchmark"
+   },
+   {
+    "op": "native.dash-pattern",
+    "reason": "route dashes need a non-native avfilter; solid line substituted"
+   }
+  ]
+ },
+ "native_editing": [
+  {
+   "capability": "project opens in the Kdenlive GUI",
+   "validation": "researched",
+   "note": "opens as an editable timeline, but Kdenlive segfaulted (null pointer in mlt_frame_get_audio) in 3 of 5 opens including the reopen of its own saved file; wave03 GUI test UNTESTED (screen locked)",
+   "evidence": [
+    "wave02-kdenlive report",
+    "wave03-kdenlive report"
+   ]
+  },
+  {
+   "capability": "save from the GUI",
+   "validation": "implemented",
+   "note": "cmd-S worked and nothing was dropped, but Kdenlive rewrote mix transitions (5 became 3) and the saved render differed (PSNR 31 dB)",
+   "evidence": [
+    "wave02-kdenlive report"
+   ]
+  },
+  {
+   "capability": "hand editing / reopen persistence",
+   "validation": "researched",
+   "note": "not achieved: crash bisect BLOCKED, root cause unconfirmed",
+   "evidence": [
+    "wave02-kdenlive report",
+    "wave03-kdenlive report"
+   ]
+  },
+  {
+   "capability": "rebuild round trip",
+   "validation": "synthetic-tested",
+   "note": "changing one title text and rebuilding changed exactly 1 of 169 lines",
+   "evidence": [
+    "wave03-kdenlive report"
+   ]
+  }
+ ],
+ "rendering": [
+  {
+   "capability": "melt headless render",
+   "validation": "render-validated",
+   "note": "h16x9 35.6 s wall, 2.86 GB peak RSS; v9x16 38.4 s, 2.84 GB; 13 MB each; needs real_time=-1 to avoid dropped frames",
+   "evidence": [
+    "wave03-kdenlive report"
+   ]
+  },
+  {
+   "capability": "parity with Kdenlive's own render",
+   "validation": "researched",
+   "note": "never run",
+   "evidence": [
+    "wave02-kdenlive report"
+   ]
+  }
+ ],
+ "manual_interventions": [
+  {
+   "op": "project opening",
+   "who": "editor",
+   "doc": "treat the .kdenlive as a render recipe; hand editing is not recommended until the GUI audio-path crash is bisected"
+  },
+  {
+   "op": "stale instance",
+   "who": "builder",
+   "doc": "pkill -9 a force-killed Kdenlive before relaunching (wave02 finding)"
+  }
+ ],
+ "resources": {
+  "cpu": "melt multi-thread",
+  "ram_mb": 2860,
+  "disk_per_min_mb": 17,
+  "concurrency": 1,
+  "needs_network": false,
+  "needs_app_lease": null,
+  "note": "app is 601 MB; a 14 s test peaked at 1.5 GB RSS"
+ },
+ "portability": {
+  "requires_app": false,
+  "os": [
+   "macos (tested)"
+  ],
+  "note": "melt runs headless; the .kdenlive file is XML. Generated ids must follow Kdenlive's loader rules (bin producer ids, kdenlive_id as property)."
+ },
+ "licence_notes": [
+  "Kdenlive's code licence was not read in the wave reports (generally understood as GPL; confirm before shipping anything). SPLICE 87 bundles nothing: the user installs Kdenlive; the dmg checksum and Developer ID signature were verified."
+ ],
+ "validation": {
+  "overall": "render-validated",
+  "gui_editing": "researched"
+ }
+}
