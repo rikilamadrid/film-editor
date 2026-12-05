@@ -15,7 +15,13 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
+# An isolated data home BEFORE session.py is imported: the register, the machine index and the Premiere lease
+# all live under it, so nothing here can touch a real production's leases.
+_ISO = tempfile.mkdtemp(prefix="fe-rec-home-")
+for _var in ("SPLICE87_HOME", "FILM_EDITOR_HOME"):
+    os.environ[_var] = _ISO
 import session as S  # noqa: E402
+assert str(S.DATA).startswith(_ISO) and str(S.PREMIERE_LEASE).startswith(_ISO), "data home is not isolated"
 
 PARENT = ("import os, sys, time\n"
           "pid = os.fork()\n"
@@ -170,6 +176,183 @@ class Recovery(unittest.TestCase):
         finally:
             p.kill()
             p.wait()
+
+
+def gone_pid():
+    pid = 99990
+    while S.exists(pid):
+        pid -= 1
+    return pid
+
+
+class Gate(unittest.TestCase):
+    """The in-flight gate in claim_one, recover --claim, the logged records and the Premiere journal source.
+    Identity is a real `sleep` process (never pid 1); the holder that vanished is a pid that does not exist."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="fe-gate-"))
+        self.proj = self.tmp / "A"
+        self.other = self.tmp / "B"
+        for d in (self.proj, self.other):
+            (d / ".film-editor" / "builds").mkdir(parents=True)
+            (d / "CLAUDE.md").write_text("x")
+        self.lease = self.proj / ".film-editor" / "lease.json"
+        self.me_proc = subprocess.Popen(["sleep", "120"])
+        time.sleep(0.2)
+        self.me = {"pid": self.me_proc.pid, "pid_started": started(self.me_proc.pid), "harness": "claude-code",
+                   "config_dir": "c", "account": "a", "thread_id": None, "server_pid": None}
+        self.premiere = self.tmp / "premiere-lease.json"
+        self._saved = (S.PREMIERE_LEASE, S.environment, S.require_authorised, S.other_sessions)
+        S.PREMIERE_LEASE = self.premiere
+        S.environment = lambda override=None: self.me
+        S.require_authorised = lambda env: True
+        S.other_sessions = lambda project, env: []
+
+    def tearDown(self):
+        S.PREMIERE_LEASE, S.environment, S.require_authorised, S.other_sessions = self._saved
+        self.me_proc.kill()
+        self.me_proc.wait()
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def stale(self, path, project, gen=3):
+        path.write_text(json.dumps(dict(holder={"pid": gone_pid(), "pid_started": "x", "harness": "codex"},
+                                        project=str(project), claimed_at="2026-12-01T10:00:00+01:00", generation=gen)))
+
+    def journal(self, project, key="p:b"):
+        (Path(project) / ".film-editor" / "builds" / "Film v01.jsonl").write_text(
+            json.dumps({"ev": "intent", "key": key, "t": "2026-12-01T10:02:00"}) + "\n")
+
+    def log(self, project):
+        f = Path(project) / ".film-editor" / "handoffs.jsonl"
+        return [json.loads(l) for l in f.read_text().splitlines()] if f.exists() else []
+
+    def run_recover(self, project, **kw):
+        import argparse, contextlib, io
+        ns = argparse.Namespace(harness=None, project=str(project), premiere=False, claim=True, acknowledge_inflight=False,
+                                note="", json=False, **kw)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = S.cmd_recover(ns)
+        return rc, buf.getvalue()
+
+    def test_plain_claim_one_over_a_stale_lease_with_inflight_is_refused(self):
+        self.stale(self.lease, self.proj)
+        self.journal(self.proj)
+        import contextlib, io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertIsNone(S.claim_one(self.lease, self.me, self.proj, "t"))
+        self.assertIn("HELD BACK", buf.getvalue())
+        self.assertEqual(json.loads(self.lease.read_text())["generation"], 3, "the lease was not touched")
+        self.assertFalse([e for e in self.log(self.proj) if e["event"] == "takeover-stale"])
+
+    def test_claim_one_with_acknowledgement_takes_over_and_logs_takeover_stale(self):
+        self.stale(self.lease, self.proj)
+        self.journal(self.proj)
+        import contextlib, io
+        with contextlib.redirect_stdout(io.StringIO()):
+            gen = S.claim_one(self.lease, self.me, self.proj, "t", acknowledge_inflight=True)
+        self.assertEqual(gen, 4)
+        ev = [e for e in self.log(self.proj) if e["event"] == "takeover-stale"]
+        self.assertEqual(len(ev), 1)
+        self.assertEqual([o["key"] for o in ev[0]["inflight"]], ["p:b"])
+        self.assertEqual(ev[0]["from_generation"], 3)
+
+    def test_a_stale_lease_without_inflight_is_taken_over_directly(self):
+        self.stale(self.lease, self.proj)
+        import contextlib, io
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(S.claim_one(self.lease, self.me, self.proj, "t"), 4)
+
+    def test_cmd_claim_is_gated_and_the_flag_lifts_it(self):
+        import argparse, contextlib, io
+        self.stale(self.lease, self.proj)
+        self.journal(self.proj)
+        ns = lambda **k: argparse.Namespace(harness=None, project=str(self.proj), premiere=False, note="", outstanding_cleared=False, **k)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(S.cmd_claim(ns()), 2)
+            self.assertEqual(S.cmd_claim(ns(acknowledge_inflight=True)), 0)
+
+    def test_recover_claim_is_held_back_then_proceeds_with_acknowledgement_and_logs_recovery(self):
+        self.stale(self.lease, self.proj)
+        self.journal(self.proj)
+        rc, out = self.run_recover(self.proj)
+        self.assertEqual(rc, 2)
+        self.assertIn("HELD BACK", out)
+        self.assertFalse(S.same_process(json.loads(self.lease.read_text())["holder"], self.me))
+        import argparse, contextlib, io
+        ns = argparse.Namespace(harness=None, project=str(self.proj), premiere=False, claim=True, acknowledge_inflight=True,
+                                note="", json=False)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(S.cmd_recover(ns), 0)
+        kinds = [e["event"] for e in self.log(self.proj)]
+        self.assertIn("recovery", kinds)
+        self.assertIn("takeover-stale", kinds)
+        self.assertIn("claim", kinds)
+        self.assertTrue(S.same_process(json.loads(self.lease.read_text())["holder"], self.me))
+
+    def test_recover_claim_without_inflight_needs_no_acknowledgement(self):
+        self.stale(self.lease, self.proj)
+        rc, out = self.run_recover(self.proj)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("recovery", [e["event"] for e in self.log(self.proj)])
+
+    def test_premiere_lease_reads_the_journals_of_the_project_recorded_in_it(self):
+        self.stale(self.premiere, self.other)              # Codex died mid-build in project B
+        self.journal(self.other)                           # nothing in flight in A, the cwd project
+        row = S.diagnose("premiere lease", self.premiere, self.me, self.proj)
+        self.assertEqual([o["key"] for o in row["inflight"]], ["p:b"])
+        self.assertEqual(row["inflight"][0]["project"], str(self.other.resolve()))
+        import contextlib, io
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            self.assertIsNone(S.claim_one(self.premiere, self.me, self.proj, "t"))
+        import argparse
+        ns = argparse.Namespace(harness=None, project=str(self.proj), premiere=True, claim=True, acknowledge_inflight=False,
+                                note="", json=False)
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            self.assertEqual(S.cmd_recover(ns), 2)
+        self.assertIn("HELD BACK", buf.getvalue())
+        self.assertFalse(self.lease.exists(), "nothing was half-claimed")
+
+    def test_with_premiere_the_same_project_is_not_counted_twice(self):
+        self.stale(self.lease, self.proj)
+        self.stale(self.premiere, self.proj)
+        self.journal(self.proj)
+        import argparse, contextlib, io
+        ns = argparse.Namespace(harness=None, project=str(self.proj), premiere=True, claim=True, acknowledge_inflight=False,
+                                note="", json=False)
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            S.cmd_recover(ns)
+        self.assertIn("HELD BACK: 1 native", buf.getvalue())
+
+    def test_mine_is_a_real_process_identity_not_pid_1(self):
+        self.lease.write_text(json.dumps(dict(holder=self.me, project=str(self.proj), claimed_at="2026-12-01T10:00:00+01:00",
+                                              generation=5)))
+        self.assertNotEqual(self.me["pid"], 1)
+        self.assertEqual(S.lease_state(self.lease, self.me)[0], "mine")
+        self.assertEqual(S.diagnose("project lease", self.lease, self.me, self.proj)["verdict"], "mine")
+        other = dict(self.me, pid=os.getpid(), pid_started=started(os.getpid()))
+        self.assertEqual(S.lease_state(self.lease, other)[0], "held", "another live process is never mine")
+        import contextlib, io
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(S.claim_one(self.lease, self.me, self.proj, "t"), 5, "renewal keeps the generation")
+
+    def test_a_beat_skips_when_the_lock_is_busy_and_never_raises(self):
+        self.lease.write_text(json.dumps(dict(holder=self.me, project=str(self.proj), claimed_at="x", generation=5)))
+        with S.locked(self.lease):
+            t = time.monotonic()
+            S.beat(self.lease, self.me)                    # would sit 10 s then SystemExit before
+            self.assertLess(time.monotonic() - t, 2)
+        self.assertNotIn("heartbeat_at", json.loads(self.lease.read_text()))
+        S.beat(self.lease, self.me)
+        self.assertIn("heartbeat_at", json.loads(self.lease.read_text()))
+
+    def test_zl_is_alive_and_plain_z_is_gone(self):
+        self.assertTrue(S.is_zombie("Z"))
+        self.assertTrue(S.is_zombie("Z+"))
+        self.assertFalse(S.is_zombie("Zl"))
+        self.assertFalse(S.is_zombie("S"))
 
 
 if __name__ == "__main__":

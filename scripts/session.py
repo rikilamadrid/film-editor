@@ -20,7 +20,7 @@ account. It never switches accounts or credentials and never kills a process.
   session.py connector [--node PATH --server PATH] [--check]   where this machine's premiere-connector lives
   session.py preflight --project ROOT [--wait S] [--timeout S]  live get_status probe and denied-tool refusal check
   session.py startup   --project ROOT [--expect-project NAME] [--wait S] [--timeout S] [--note TEXT]
-                       [--accept-outdated "REASON"]
+                       [--accept-outdated "REASON"] [--acknowledge-inflight]
                        the mandatory production start of the Premiere operator: install currency (an install older
                        than the latest approved release needs --accept-outdated, logged), connector live with the
                        panel connected and an active project named, a denied tool refused, then the exclusive
@@ -114,6 +114,12 @@ def proc(pid):
     return int(parts[0]), " ".join(parts[1:6]), parts[6]
 
 
+def is_zombie(stat):
+    """ps state of an exited, unreaped process. On Linux a `Zl` is a live multi-threaded process, so a Z counts
+    as gone only without the `l` flag."""
+    return stat.startswith("Z") and "l" not in stat
+
+
 def proc_status(pid, started=None):
     """What a recorded pid is now, from the process table, never from its existence alone:
     absent (no such process), zombie (exited, not yet reaped by its parent: it owns nothing and can do nothing),
@@ -126,7 +132,7 @@ def proc_status(pid, started=None):
     if len(parts) < 7:
         return {"state": "unknown", "why": f"pid {pid} exists but ps does not describe it"}
     stat, ppid, began = parts[0], parts[1], " ".join(parts[2:7])
-    if stat.startswith("Z"):
+    if is_zombie(stat):
         return {"state": "zombie", "ppid": int(ppid) if ppid.isdigit() else None, "started": began,
                 "why": f"pid {pid} has exited and is a zombie (state {stat}), waiting for its parent {ppid} to reap it; "
                        "it holds nothing and the parent need not be stopped"}
@@ -257,8 +263,12 @@ def save(path, data):
     os.replace(tmp, path)
 
 
+class LockBusy(Exception):
+    """The lock is held and the caller asked not to wait."""
+
+
 @contextlib.contextmanager
-def locked(path, wait=10.0):
+def locked(path, wait=10.0, nowait=False):
     """Serialise read-modify-write of a shared file between processes (sessions and their
     sub-agents each run this script as their own process). The lock is a file created
     exclusively next to the target; one left by a killed process is broken after 30 s."""
@@ -278,6 +288,8 @@ def locked(path, wait=10.0):
                     continue
             except OSError:
                 continue
+            if nowait:
+                raise LockBusy(str(lock))
             if time.monotonic() > deadline:
                 sys.exit(f"busy: {lock} is held by another process; try again")
             time.sleep(0.05)
@@ -622,7 +634,7 @@ def other_sessions(project, env):
     for line in listing.splitlines():
         pid, _, rest = line.strip().partition(" ")
         stat, _, command = rest.strip().partition(" ")
-        if stat.startswith("Z"):
+        if is_zombie(stat):
             continue                               # an exited zombie is not a session
         h = harness_of(command.strip())
         if not h or not pid.isdigit() or int(pid) in (env["pid"], env.get("server_pid")):
@@ -887,10 +899,17 @@ def require_authorised(env):
     return True
 
 
-def claim_one(path, env, project, note):
+def lease_flight_project(path, lease, project):
+    """The project whose journals show what a lease holder left in flight: the machine-wide Premiere lease belongs
+    to the project recorded in it, which may not be the one this command runs from."""
+    return (lease or {}).get("project") or project if path == PREMIERE_LEASE else project
+
+
+def claim_one(path, env, project, note, acknowledge_inflight=False):
     """Take a lease and return its generation, or None if blocked. The check and the write happen
     under one lock, so two simultaneous claims cannot both win. A renewal by the holder keeps
-    the generation; a fresh claim or a takeover gets the next one."""
+    the generation; a fresh claim or a takeover gets the next one. A stale lease whose vanished holder left native
+    operations unconfirmed is refused unless acknowledge_inflight is set (the one gate: claim, startup and recover)."""
     with locked(path):
         state, lease = lease_state(path, env)
         if state == "held":
@@ -898,6 +917,15 @@ def claim_one(path, env, project, note):
             print(f"BLOCKED: {path.name} is held by {h.get('harness')} · {h.get('config_dir')} (pid {h.get('pid')}), "
                   "a live process with the recorded start time. `session.py recover` shows its state; nothing is killed.")
             return None
+        flight = []
+        if state == "stale":
+            flight = inflight_operations(lease_flight_project(path, lease, project))
+            if flight and not acknowledge_inflight:
+                print(f"HELD BACK: {path.name} is stale and its holder left {len(flight)} native operation(s) started and "
+                      "never confirmed; it may have left Premiere mid-operation. Nothing was taken. Claim again with "
+                      "--acknowledge-inflight once you will run the build with --resume (it reads Premiere's real "
+                      "state before sending anything). `session.py recover` lists them.")
+                return None
         if state == "mine" and lease.get("generation"):
             gen = lease["generation"]
         else:
@@ -906,7 +934,6 @@ def claim_one(path, env, project, note):
                 "generation": gen}
         if state == "stale":
             why = gone(lease.get("holder")) or "holder not alive"
-            flight = inflight_operations(project)
             log_event(project, {"event": "takeover-stale", "lease": path.name, "from": lease.get("holder"), "to": env,
                                 "reason": why, "from_generation": lease.get("generation"), "generation": gen,
                                 "heartbeat_age_s": heartbeat_age(lease), "inflight": flight})
@@ -953,7 +980,16 @@ def cmd_claim(a):
         if state == "held" or port_owner(env)["state"] in ("other", "unknown"):
             print("BLOCKED: Premiere is in use by another session (lease or port 8095), or the port cannot be checked. Only one session may edit.")
             return 2
-    gen = claim_one(lease_path(project), env, project, a.note)
+    ack = bool(getattr(a, "acknowledge_inflight", False))
+    if a.premiere and not ack:
+        pstate, please = lease_state(PREMIERE_LEASE, env)
+        pflight = inflight_operations(lease_flight_project(PREMIERE_LEASE, please, project)) if pstate == "stale" else []
+        if pflight:       # refuse before the project lease is taken, so nothing is half-claimed
+            print(f"HELD BACK: the premiere lease is stale and its holder left {len(pflight)} native operation(s) "
+                  "unconfirmed (journals of " + str(lease_flight_project(PREMIERE_LEASE, please, project)) + "). Nothing was taken. "
+                  "Claim again with --acknowledge-inflight once you will run the build with --resume.")
+            return 2
+    gen = claim_one(lease_path(project), env, project, a.note, ack)
     if gen is None:
         return 2
     if blocking:
@@ -968,7 +1004,7 @@ def cmd_claim(a):
     index_outstanding(project, clear=bool(blocking))       # known to the machine index; its continuations cleared
     pgen = None
     if a.premiere:
-        pgen = claim_one(PREMIERE_LEASE, env, project, a.note)
+        pgen = claim_one(PREMIERE_LEASE, env, project, a.note, ack)
         if pgen is None:
             return 2
     print(f"claimed: project (generation {gen})" + (f" + premiere (generation {pgen})" if pgen else "")
@@ -1083,12 +1119,12 @@ def beat(path, env):
     """The holder's proof of life: `check` (run before every write and by the build's lease checks) stamps the lease.
     Evidence for recovery, never a reason on its own to take a lease from a process that is still the same process."""
     try:
-        with locked(path):
+        with locked(path, nowait=True):        # never wait: a busy lock just skips this beat
             lease = load(path)
             if lease and same_process(lease.get("holder"), env):
                 lease["heartbeat_at"] = now()
                 save(path, lease)
-    except Exception:
+    except (LockBusy, Exception):
         pass
 
 
@@ -1161,8 +1197,9 @@ def diagnose(name, path, env, project):
         return dict(lease=name, verdict="free", detail="no lease is held")
     h = lease.get("holder") or {}
     st = proc_status(h.get("pid"), h.get("pid_started"))
+    fp = lease_flight_project(path, lease, project)
     row = dict(lease=name, holder=describe(h), generation=lease.get("generation"), process=st["state"], why=st["why"],
-               heartbeat_age_s=heartbeat_age(lease), inflight=inflight_operations(project) if st["state"] != "alive" else [])
+               heartbeat_age_s=heartbeat_age(lease), inflight=[dict(o, project=str(Path(fp).resolve())) for o in inflight_operations(fp)] if st["state"] != "alive" else [])
     if state == "mine":
         row.update(verdict="mine", detail="this session holds it")
     elif state == "held":
@@ -1189,7 +1226,13 @@ def cmd_recover(a):
                 print(f"  last heartbeat {r['heartbeat_age_s']} s ago; holder {r.get('holder')}")
             for o in r.get("inflight", []):
                 print(f"  in flight: {o['key']} ({o['journal']}, {o['at']})")
-    flight = [o for r in rows for o in r.get("inflight", []) if r["verdict"] == "recoverable"]
+    flight, seen = [], set()
+    for r in rows:
+        for o in r.get("inflight", []):
+            k = (o.get("project"), o["journal"], o["key"])
+            if r["verdict"] == "recoverable" and k not in seen:
+                seen.add(k)
+                flight.append(o)
     blocked = [r for r in rows if r["verdict"] == "blocked"]
     if blocked:
         return 2
@@ -1204,7 +1247,8 @@ def cmd_recover(a):
         log_event(project, {"event": "recovery", "by": env, "inflight": flight,
                             "next": "native_build.py --resume reads the real state first"})
     ns = argparse.Namespace(harness=a.harness, project=a.project, note=a.note or "recovered stale lease",
-                            outstanding_cleared=False, premiere=a.premiere)
+                            outstanding_cleared=False, premiere=a.premiere,
+                            acknowledge_inflight=a.acknowledge_inflight)
     rc = cmd_claim(ns)
     if rc == 0 and flight:
         print("next: native_build.py --resume (add --redo-unverified only after reading what Premiere holds).")
@@ -1802,7 +1846,8 @@ def cmd_startup(a):
         print(f"lease       : already held (generation {lease.get('generation', 'unrecorded')})")
     else:
         rc = cmd_claim(argparse.Namespace(project=str(project), premiere=True, note=a.note or "startup",
-                                          outstanding_cleared=False, harness=a.harness))
+                                          outstanding_cleared=False, harness=a.harness,
+                                          acknowledge_inflight=getattr(a, "acknowledge_inflight", False)))
         if rc:
             print("startup     : NOT READY — the Premiere lease was not taken; work read-only")
             return 2
@@ -1853,6 +1898,8 @@ def main():
         if name in ("status", "check"):
             s.add_argument("--generation", type=int, help="the project-lease generation this session last held (printed by claim)")
         if name == "claim":
+            s.add_argument("--acknowledge-inflight", action="store_true",
+                           help="take over a stale lease although its vanished holder left native operations unconfirmed")
             s.add_argument("--note", default="")
             s.add_argument("--outstanding-cleared", action="store_true",
                            help="The director has confirmed that what earlier handoffs left running has stopped")
@@ -1906,6 +1953,8 @@ def main():
     s.add_argument("--timeout", type=float, help="seconds per connector call (default 90)")
     s.add_argument("--note", default="", help="recorded with the lease claim")
     s.add_argument("--no-lifecycle", action="store_true", help="skip the automatic launch/connect/open-or-create step")
+    s.add_argument("--acknowledge-inflight", action="store_true",
+                   help="take over a stale Premiere lease although its vanished holder left native operations unconfirmed")
     s.add_argument("--accept-outdated", metavar="REASON",
                    help="report READY although the install is older than the latest approved release (the "
                         "director's word; the reason is logged)")

@@ -10,8 +10,9 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ### Fixed (zombie owners and stale-lease recovery)
 
-- A lease whose holder is an exited zombie process (or a reused pid) is stale, not held: ownership is decided from process state, parent, start time, heartbeat and unconfirmed native operations, not from the pid existing. Zombies are no longer counted as other open sessions.
-- `session.py recover [--claim] [--acknowledge-inflight]` diagnoses a blocked claim and recovers a stale lease without signalling any process; `check` stamps a lease heartbeat; takeovers log the reason, heartbeat age and unconfirmed native operations.
+- A lease whose holder is an exited zombie process (or a reused pid) is stale, not held. Only process identity (state, parent, start time) decides ownership; the heartbeat never does. Zombies are no longer counted as other open sessions (on Linux a `Zl` state is a live multi-threaded process).
+- Taking over a stale lease has one gate, inside the claim: `claim`, `startup` and `recover --claim` refuse it (`HELD BACK`) when the vanished holder left native operations unconfirmed, unless `--acknowledge-inflight` is passed (new flag on `claim`, `startup` and `recover`). For the Premiere lease the journals read are those of the project recorded in the lease. This also closes most of the window in which an orphaned `native_build` could keep sending mutations after its holder died.
+- `session.py recover [--claim] [--acknowledge-inflight]` diagnoses a blocked claim and recovers a stale lease without signalling any process; `check` stamps a lease heartbeat (and skips the stamp when the lock is busy instead of failing); takeovers log the reason, heartbeat age and unconfirmed native operations.
 
 ## 1.18.0 — 2026-12-05
 
