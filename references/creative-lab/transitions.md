@@ -18,6 +18,11 @@ an editor who wants an editable version.
    `python3 scripts/transition_select.py plan editing/joins.json --cues editing/transition.cues.json`, then
    `sound_plan.py check` and `render` as usual.
 
+The join's times must lie inside the sources (`out.t_out` <= duration, `in.t_in` < duration) and at least half of
+each side's frames must be real source frames, or the render is refused. Cue plans (`cues`, `plan --cues`) run the
+same join checks, so they never carry cues for a refused join, and a freeze-intro shifts every later cue by its
+inserted frames.
+
 Evidence the join does not state (motion, luma, hue) is measured from the sources with `transition_select.features`
 and recorded under `conditions.measured`; absent evidence is never assumed.
 
