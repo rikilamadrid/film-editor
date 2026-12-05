@@ -22,3 +22,6 @@ exports/
 /catalogue/
 /Takeout/
 /00 - Source/
+
+# optional procedural web backend: npm ci --prefix scripts/web (never committed)
+scripts/web/node_modules/

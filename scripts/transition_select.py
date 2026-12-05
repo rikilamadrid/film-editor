@@ -436,7 +436,7 @@ def choose(join, history=None):
         best = cut
         cut["why"].append(f"nothing beats a cut by {MARGIN}: elaborate joins that are merely possible lose")
     audio = _audio_hint(join, best["transition"])
-    return {"id": join.get("id"), "choice": best["transition"], "why": best["why"], "native": best["native"],
+    return {"id": join.get("id"), "t": join.get("t"), "choice": best["transition"], "why": best["why"], "native": best["native"],
             "audio": audio, "candidates": cands[:5], "rejected": rejected}
 
 
