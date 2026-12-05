@@ -240,12 +240,14 @@
    "routes": {
     "kit": "lower_third over a held frame",
     "native": "Premiere Frame Hold segment (manual) + graphic",
-    "independent": "render frame hold"
+    "independent": "transition_render.py render freeze-intro (held frame with a 5 % push) + motion_kit lower_third laid over separately"
    },
    "implements": [
     "card:MO3",
     "motion.lower_third",
-    "script:scripts/transition_select.py"
+    "script:scripts/transition_select.py",
+    "lab-transition-render",
+    "script:scripts/transition_render.py"
    ],
    "formats": [
     "horizontal",
@@ -255,8 +257,8 @@
    "limits": "Native Frame Hold is not automated through the connector.",
    "licensing": "original implementation; no third-party assets",
    "references": [],
-   "validation": "Selection is tested (transition_select); the native held-frame route is unproved (capability matrix: freeze frames D rendered / M native).",
-   "status": "experimental"
+   "validation": "K: tests/test_transition_render.py renders it from synthetic sources (frame count, cut frame, cues). Independent ffmpeg render, not a native Premiere transition; not yet used in a production. The lower third is the kit's, laid over separately.",
+   "status": "working"
   },
   {
    "id": "chapter.card",
@@ -762,11 +764,13 @@
    "routes": {
     "kit": "photo_card + xfade",
     "native": "Premiere frame hold + Cross Dissolve",
-    "independent": "ffmpeg xfade"
+    "independent": "transition_render.py render photo-video (photo held registered on the subject, then xfade into footage)"
    },
    "implements": [
     "card:PH5",
-    "script:scripts/transition_select.py"
+    "script:scripts/transition_select.py",
+    "lab-transition-render",
+    "script:scripts/transition_render.py"
    ],
    "formats": [
     "horizontal",
@@ -776,8 +780,8 @@
    "limits": "",
    "licensing": "original implementation; no third-party assets",
    "references": [],
-   "validation": "Selection tested (transition_select); registration is manual.",
-   "status": "experimental"
+   "validation": "K: tests/test_transition_render.py renders it from synthetic sources (frame count, cut frame, registration error recorded). Independent ffmpeg render, not a native Premiere transition; not yet used in a production.",
+   "status": "working"
   },
   {
    "id": "annotate.evidence",
@@ -1475,22 +1479,208 @@
    "routes": {
     "kit": "none",
     "native": "adjustment layer Transform + Directional Blur (manual)",
-    "independent": "planned"
+    "independent": "transition_render.py render (shifted-copy motion blur along the measured pan, ProRes 422 HQ clip + anchored whoosh cue)"
    },
    "implements": [
+    "lab-transition-render",
     "card:ED4",
-    "script:scripts/transition_select.py"
+    "script:scripts/transition_select.py",
+    "script:scripts/transition_render.py"
    ],
    "formats": [
     "horizontal",
     "vertical"
    ],
    "resources": "light",
-   "limits": "",
+   "limits": "Renders only when both pans are real, fast, in the same direction and similar in brightness (measured when not stated); synthetic blur cannot rescue a static shot.",
    "licensing": "original implementation; no third-party assets",
    "references": [],
-   "validation": "Selection conditions tested; the effect itself is not automated.",
-   "status": "experimental"
+   "validation": "K: tests/test_transition_render.py renders it from synthetic sources (blur measured peaking at the cut and recovering; whoosh onset 4-8 frames before the cut, peaking on it). Independent ffmpeg render, not a native Premiere transition; not yet used in a production.",
+   "status": "working"
+  },
+  {
+   "category": "editorial",
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "status": "working",
+   "id": "edit.zoom-through",
+   "title": "Zoom-through transition",
+   "purpose": "Push into a detail and arrive somewhere new.",
+   "fit": {
+    "intents": [
+     "reveal",
+     "place-change"
+    ],
+    "tones": [
+     "energetic",
+     "neutral"
+    ]
+   },
+   "needs": [
+    "video"
+   ],
+   "avoid": "Calm or reflective passages; an outgoing shot that is not already pushing in.",
+   "source_conditions": "Outgoing shot pushing in (motion.dir in), similar brightness (luma gap <= 0.3).",
+   "parameters": {
+    "frames": "10-16, cut at the middle",
+    "scale": "A 1.0-2.6 ease-in, B 1.5-1.0 ease-out, 3-frame overlap",
+    "sound": "air swell peaking on the cut"
+   },
+   "routes": {
+    "kit": "none",
+    "native": "AE/Premiere: scale keyframes with eases (manual)",
+    "independent": "transition_render.py render zoom-through"
+   },
+   "implements": [
+    "lab-transition-render",
+    "card:ED9",
+    "script:scripts/transition_render.py"
+   ],
+   "limits": "Zoom blur is an accumulation of zoomed copies, not optical; zooming past 2.6x softens the source.",
+   "validation": "K: tests/test_transition_render.py renders it from synthetic sources (frame count, cut frame, cues). Independent ffmpeg render, not a native Premiere transition; not yet used in a production."
+  },
+  {
+   "category": "editorial",
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "status": "working",
+   "id": "edit.directional-wipe",
+   "title": "Directional wipe",
+   "purpose": "A soft wipe whose direction means something: eastward, forward in time.",
+   "fit": {
+    "intents": [
+     "place-change",
+     "time-jump"
+    ],
+    "tones": [
+     "neutral",
+     "energetic",
+     "comedic"
+    ]
+   },
+   "needs": [],
+   "avoid": "Any join where the direction would be arbitrary.",
+   "source_conditions": "A graphic context or a place change, and a direction from the join (stated, coordinates, or dates).",
+   "parameters": {
+    "frames": "10-20 (14)",
+    "edge": "8 % soft edge, eased"
+   },
+   "routes": {
+    "kit": "motion_kit rect revealFrom",
+    "native": "AE: shape-layer wipe (manual)",
+    "independent": "transition_render.py render directional-wipe"
+   },
+   "implements": [
+    "lab-transition-render",
+    "card:MO6",
+    "script:scripts/transition_render.py"
+   ],
+   "limits": "Refused without a direction to express; never guesses one.",
+   "validation": "K: tests/test_transition_render.py renders it from synthetic sources (eastward place change wipes left to right; refusal without a direction). Independent ffmpeg render, not a native Premiere transition; not yet used in a production."
+  },
+  {
+   "category": "editorial",
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "status": "working",
+   "id": "edit.dissolve",
+   "title": "Motivated dissolve",
+   "purpose": "Let time pass, or memory overlap the present.",
+   "fit": {
+    "intents": [
+     "time-jump",
+     "memory",
+     "emotion"
+    ],
+    "tones": [
+     "calm",
+     "nostalgic",
+     "neutral"
+    ]
+   },
+   "needs": [
+    "video"
+   ],
+   "avoid": "Continuity joins; energetic passages; dissolves as decoration.",
+   "source_conditions": "A motivation: time-jump, memory or emotion. Uses source handles past the cut on both sides.",
+   "parameters": {
+    "frames": "12 fast, 20 medium, 30 slow",
+    "sound": "no designed cue; l-cut the outgoing sound"
+   },
+   "routes": {
+    "kit": "none",
+    "native": "Premiere: Cross Dissolve (native_build)",
+    "independent": "transition_render.py render dissolve"
+   },
+   "implements": [
+    "lab-transition-render",
+    "card:ED10",
+    "script:scripts/transition_render.py"
+   ],
+   "limits": "Missing source handles are held from the nearest frame and reported.",
+   "validation": "K: tests/test_transition_render.py renders it from synthetic sources (frame count, cut frame, empty cue plan with an l-cut note). Independent ffmpeg render, not a native Premiere transition; not yet used in a production."
+  },
+  {
+   "category": "editorial",
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "status": "working",
+   "id": "edit.dip",
+   "title": "Dip to black or white",
+   "purpose": "A chapter break or a pause of real time, with a beat of silence.",
+   "fit": {
+    "intents": [
+     "time-jump",
+     "emotion",
+     "memory",
+     "introduce"
+    ],
+    "tones": [
+     "calm",
+     "nostalgic",
+     "neutral",
+     "tense"
+    ]
+   },
+   "needs": [],
+   "avoid": "Fast passages; more than a few per film.",
+   "source_conditions": "A real break in time or a chapter (intent time-jump, emotion, memory or introduce).",
+   "parameters": {
+    "frames": "13-22: fade 5-8, held colour 3-6, fade 5-8",
+    "sound": "silence cue over the held colour"
+   },
+   "routes": {
+    "kit": "none",
+    "native": "Premiere: Dip to Black / Dip to White",
+    "independent": "transition_render.py render dip"
+   },
+   "implements": [
+    "lab-transition-render",
+    "card:ED10",
+    "script:scripts/transition_render.py"
+   ],
+   "limits": "",
+   "validation": "K: tests/test_transition_render.py renders it from synthetic sources (the held frames measured black; silence cue passes sound_plan check). Independent ffmpeg render, not a native Premiere transition; not yet used in a production."
   },
   {
    "id": "sound.cue-plan",

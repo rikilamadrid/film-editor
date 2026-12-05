@@ -17,7 +17,9 @@ when choosing techniques for a film; do not load the recipe index whole.
    `editing/joins.json`; measure motion, brightness and colour with
    `python3 scripts/transition_select.py features CLIP --side out|in --at S`; then
    `python3 scripts/transition_select.py plan editing/joins.json`. A cut wins unless something is clearly better;
-   each result carries its native route and how the sound should behave.
+   each result carries its native route and how the sound should behave. Render the chosen joins with
+   `python3 scripts/transition_render.py render JOIN.json --out DIR` (refused when the conditions do not hold) and
+   collect their cues with `transition_select.py plan editing/joins.json --cues editing/transition.cues.json`.
 4. **Plan sound with anchors.** `python3 scripts/sound_plan.py from-events editing/events.json --tone <t>` proposes a
    small, motivated plan; edit it, then `sound_plan.py check` (unplaced cues are dropped with a reason) and
    `sound_plan.py render` (designed stem plus an editable native audio fragment that keeps location audio separate).
@@ -35,6 +37,7 @@ when choosing techniques for a film; do not load the recipe index whole.
 | Title lifecycle | `scripts/motion_lifecycle.py`, renderer exit properties | working (K) |
 | Photo compositions and photo lifecycle | `photo_stack` layouts, `motion_lifecycle.py` photo exits and `variety --photos` | working (K) |
 | Transition selection | `scripts/transition_select.py` | working (K) |
+| Transition rendering (source-gated) and their sound cues | `scripts/transition_render.py`, [transitions.md](transitions.md) | working (K; independent ffmpeg render, not native) |
 | Sound cue planning | `scripts/sound_plan.py` | experimental (synthetic tests) |
 | Subject cut-out, type behind the subject, 2.5D depth | `scripts/subject_mask.py`, kit `type_behind` / `cutout_depth` | working (K; Vision on generated figures only) |
 | Map treatments (chosen per film, Natural Earth only) | `scripts/map_treatments.py`, `motion_kit.py treatments` | working (K); topographic experimental |
