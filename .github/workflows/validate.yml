@@ -53,6 +53,10 @@ jobs:
         if: github.event_name == 'pull_request'
         run: python3 tools/identity_guard.py "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
         working-directory: splice87
+      - name: Commit identities on main (catches a web-button merge the moment it lands)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before != '0000000000000000000000000000000000000000'
+        run: python3 tools/identity_guard.py "${{ github.event.before }}..${{ github.sha }}"
+        working-directory: splice87
       - name: Lifecycle (fake app boundary; no Adobe app)
         run: python3 splice87/tests/test_app_lifecycle.py
       - name: Structure, installer, adapters, dependencies, publication scan
