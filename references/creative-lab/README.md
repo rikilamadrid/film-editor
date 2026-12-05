@@ -49,8 +49,16 @@ every photograph, the same map look or title treatment.
 - A deliberate reuse is written in `editing/creative-direction.md`: `Reuse <facet> from <film>: <reason>` (facets:
   ground, palette, typography, motion, photos, maps, titles, transitions, style, sound), or
   `Same look as <film>: approved by director` for everything.
-- Limits: it reads what the art direction and the render manifests record, not the pixels of the finished film; a
-  look built by hand in Premiere or After Effects is invisible to it.
+- Pixels, for any tool (`scripts/identity_pixels.py`): looks built in After Effects, Photoshop or HTML leave no
+  manifest, and archived films may have only their exports. Up to 60 frames per film (the newest export per
+  orientation and rendered graphics stills and movies under `graphics/`, 64 px wide, cached per file in
+  `FILM_EDITOR_HOME/identity-pixels/`) give `pixel_ground` (dominant grounds and grain), `pixel_palette` (k-means in
+  Lab) and `pixel_cards` (the most repeated photo card on a ground), compared with the same ΔE00 thresholds, and an
+  in-film `pixel-repetition` finding. `backfill` catalogues a film from its exports when it has no art direction.
+- In-film checks (lifecycle variety, photo treatments, one push on every card, pixel repetition) run even with an
+  empty catalogue; `--strict` fails on them.
+- Limits: pixels see grounds, palettes and inset cards, not typography or motion; near-black grounds (letterbox,
+  fades) are ignored; grain is measured on a top-left corner crop, so a graphic whose corner is not ground has none.
 
 ## What is here
 
@@ -67,7 +75,7 @@ every photograph, the same map look or title treatment.
 | Subject cut-out, type behind the subject, 2.5D depth | `scripts/subject_mask.py`, kit `type_behind` / `cutout_depth` | working (K; Vision on generated figures only) |
 | Map treatments (chosen per film, Natural Earth only) | `scripts/map_treatments.py`, `motion_kit.py treatments` | working (K); topographic experimental |
 | Style library (compose, borrow facets, style frames) | `references/creative-lab/styles/`, `scripts/creative_styles.py` | working (K); riso and light table experimental |
-| Creative identity across films (fingerprint, catalogue, near-repeat check, suggestions) | `scripts/creative_identity.py` | working (K; synthetic productions) |
+| Creative identity across films (fingerprint, catalogue, near-repeat check, suggestions; declared and pixel facets) | `scripts/creative_identity.py`, `scripts/identity_pixels.py` | working (K; synthetic productions and videos) |
 | Shared audiovisual timeline (merge, to-cues, verify placement) | `scripts/av_timeline.py`, `references/creative-lab/timeline.md` | experimental (synthetic tests) |
 | Procedural web backend (optional: node + playwright-core + local Chrome) | `scripts/web_render.py`, `scripts/web/render.mjs`, `references/creative-lab/web-backend.md` | working (rendered on this Mac; skipped without the backend) |
 | Swiss-grid kinetic type, CRT / scanline overlay (web demonstrations) | `assets/web/kinetic-swiss/`, `assets/web/crt-overlay/` | working (rendered on this Mac) |

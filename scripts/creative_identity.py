@@ -15,7 +15,10 @@ too, with the evidence and distinct alternatives.
   creative_identity.py suggest  --project ROOT [--window 5] [--json] distinct alternatives for repeated facets
 
 SOURCES (read, never written): ROOT/editing/art-direction.json, ROOT/graphics/*/manifest.json (photo treatments and
-pushes, map treatments, graphic lifecycles), ROOT/editing/joins.json and graphics/*/transition.json (transitions).
+pushes, map treatments, graphic lifecycles), ROOT/editing/joins.json and graphics/*/transition.json (transitions), and
+PIXELS for any tool (identity_pixels.py): frames sampled from the newest export per orientation and from rendered
+graphics stills and movies (After Effects, Photoshop, HTML, the kit), at most 60 per film at 64 px wide, cached per
+file in FILM_EDITOR_HOME/identity-pixels/. A film with only its exports is still fingerprinted.
 CATALOGUE: FILM_EDITOR_HOME/identity-catalogue.jsonl, one fingerprint per film (private user data, never in the
 repo). `record` replaces the film's earlier entry; `backfill` adds only films not yet catalogued (idempotent) from
 the given roots, else the configured production roots (production_roots.py) and FILM_EDITOR_HOME/productions.json;
@@ -24,7 +27,9 @@ an unreadable production is skipped with a note.
 FACETS: ground (colour, texture kind, paper), palette (roles, CIEDE2000), typography (display/label/editorial fonts,
 case, tracking), motion (eases, tone, tempo, camera push), photos (frame, border, tilt, layouts, entrances, exits,
 push per card), maps (treatment, base, labels, marker, route), titles (title reveal/ornament/alignment, lower third,
-location stamp), transitions (non-cut joins), style (library id + borrowings), sound (palette, character).
+location stamp), transitions (non-cut joins), style (library id + borrowings), sound (palette, character); measured
+(source "pixels"): pixel_ground (dominant grounds + grain), pixel_palette (k-means in Lab), pixel_cards (the most
+repeated photo card on a ground). `Reuse ground|palette|photos from <film>` also covers the pixel facet.
 
 VERDICTS per facet against the most similar catalogued film: repeat, close or distinct. Colour: a ground within
 ΔE00 3 (indistinguishable on screen) with the same texture kind is a repeat, within 8 close; a palette whose roles
@@ -34,7 +39,8 @@ Transitions and sound have a small vocabulary and are reported as close at most.
 GATE: exit 2 when a facet repeats one of the last N films (--window, default 5) and editing/creative-direction.md
 does not record it: `Reuse <facet> from <film>: <reason>` (per facet) or `Same look as <film>: approved by director`
 (every facet). Close facets and in-film monotony (motion_lifecycle variety, photo treatment variety, one push on
-every card) are reported; --strict makes monotony fail too.
+every card, one ground + layout across the sampled graphic frames) are reported, with or without a catalogue;
+--strict makes monotony fail too.
 """
 import argparse
 import datetime
@@ -50,7 +56,9 @@ from splice_home import data_home  # noqa: E402
 
 CATALOGUE = "identity-catalogue.jsonl"
 WINDOW = 5
-FACETS = ("ground", "palette", "typography", "motion", "photos", "maps", "titles", "transitions", "style", "sound")
+FACETS = ("ground", "palette", "typography", "motion", "photos", "maps", "titles", "transitions", "style", "sound",
+          "pixel_ground", "pixel_palette", "pixel_cards")
+PIXEL_BASE = {"pixel_ground": "ground", "pixel_palette": "palette", "pixel_cards": "photos"}   # a reuse of the base covers it
 ALIASES = {"background": "ground", "paper": "ground", "colour": "palette", "color": "palette", "type": "typography",
            "fonts": "typography", "photo": "photos", "photographs": "photos", "map": "maps", "title": "titles",
            "lower-third": "titles", "transition": "transitions", "look": "style", "music": "sound"}
@@ -180,12 +188,13 @@ def _transitions(project):
     return _counts(c for c in choices if isinstance(c, str))
 
 
-def fingerprint(project, film=None):
-    """The film's identity facets from its art direction, render manifests and joins. None without an art direction."""
+def fingerprint(project, film=None, pixels=True):
+    """The film's identity facets: declared (art direction, render manifests, joins) and, with pixels, measured from
+    its exports and rendered graphics (identity_pixels). None when there is nothing at all to read."""
     project = Path(project)
     art = _read_json(project / "editing" / "art-direction.json")
-    if not isinstance(art, dict):
-        return None
+    has_art = isinstance(art, dict)
+    art = art if has_art else {}
     d = lambda k: art.get(k) if isinstance(art.get(k), dict) else {}      # noqa: E731
     pal, tex, mo, ph, mp, kit, ty, snd, sty = (d("palette"), d("texture"), d("motion"), d("photo"), d("map"), d("kit"),
                                                d("type"), d("sound"), d("style"))
@@ -234,10 +243,17 @@ def fingerprint(project, film=None):
                   "palette_set": sty.get("palette_set")},
         "sound": {"palette": snd.get("palette"), "character": sty.get("sound_character")},
     }
+    px = None
+    if pixels:
+        import identity_pixels
+        px = identity_pixels.film_pixels(project)
+    if not has_art and not mans and not px and not fp["transitions"]:
+        return None
+    fp["pixels"] = px
     import creative_direction as cd
     return {"version": 1, "film": film or art.get("film") or project.name, "project": str(project.resolve()),
-            "date": datetime.date.today().isoformat(), "style_hash": cd.style_hash(art), "facets": fp,
-            "graphics": graphics, "photo_treatments": treat}
+            "date": datetime.date.today().isoformat(), "style_hash": cd.style_hash(art) if has_art else None, "facets": fp,
+            "declared": has_art, "graphics": graphics, "photo_treatments": treat}
 
 
 # ---------------------------------------------------------------- catalogue
@@ -297,6 +313,23 @@ def _candidate_roots(roots=None):
     return out, notes
 
 
+def _is_production(p):
+    """A folder with an art direction, or exports to sample (archived films may have nothing else)."""
+    import identity_pixels
+    return (p / "editing" / "art-direction.json").is_file() or bool(identity_pixels._videos(p / "exports"))
+
+
+def _film_date(prod):
+    """The art direction's date, else the newest export's (an archived film's only trace)."""
+    import identity_pixels
+    try:
+        art = prod / "editing" / "art-direction.json"
+        t = art.stat().st_mtime if art.is_file() else max(f.stat().st_mtime for f in identity_pixels._videos(prod / "exports"))
+        return datetime.date.fromtimestamp(t).isoformat()
+    except (OSError, ValueError):
+        return None
+
+
 def backfill(roots=None):
     """Catalogue previous productions without writing anything in them. Returns {added, skipped, notes}."""
     cands, notes = _candidate_roots(roots)
@@ -304,8 +337,7 @@ def backfill(roots=None):
     added, skipped, seen = [], [], set()
     for root in cands:
         try:
-            prods = [root] if (root / "editing" / "art-direction.json").is_file() else \
-                sorted(p for p in root.iterdir() if p.is_dir() and (p / "editing" / "art-direction.json").is_file())
+            prods = [root] if _is_production(root) else sorted(p for p in root.iterdir() if p.is_dir() and _is_production(p))
         except OSError as e:
             notes.append(f"{root}: unreadable ({e.strerror or e})")
             continue
@@ -322,14 +354,11 @@ def backfill(roots=None):
             except Exception as e:                       # noqa: BLE001  one bad production never stops the scan
                 fp, why = None, str(e)
             else:
-                why = "art-direction.json unreadable"
+                why = "nothing readable: art direction, manifests, exports"
             if fp is None:
                 notes.append(f"{prod}: skipped ({why})")
                 continue
-            try:
-                fp["date"] = datetime.date.fromtimestamp((prod / "editing" / "art-direction.json").stat().st_mtime).isoformat()
-            except OSError:
-                pass
+            fp["date"] = _film_date(prod) or fp["date"]
             fp["source"] = "backfill"
             entries.append(fp)
             added.append(prod.name)
@@ -365,8 +394,63 @@ def constant_push(pushes):
     return pushes[0] if len(pushes) >= 2 and len(set(pushes)) == 1 else None
 
 
+def _dominant(px, min_share=0.15):
+    gs = (px or {}).get("grounds") or []
+    return [g for g in gs if g["share"] >= min_share] or gs[:1]
+
+
+def compare_pixels(facet, a, b):
+    """Pixel facets (identity_pixels) of this film against a catalogued film's; None when not comparable."""
+    if not a or not b:
+        return None
+    if facet == "pixel_ground":
+        best = None
+        for ga in _dominant(a):
+            for gb in _dominant(b):
+                dE = delta(ga["color"], gb["color"])
+                if dE is not None and (best is None or dE < best[0]):
+                    best = (dE, ga, gb)
+        if best is None:
+            return None
+        dE, ga, gb = best
+        gra, grb = a.get("grain"), b.get("grain")
+        same_grain = gra is None or grb is None or abs(gra - grb) <= max(1.5, 0.5 * max(gra, grb))
+        verdict = "repeat" if dE < GROUND_REPEAT and same_grain else "close" if dE < GROUND_CLOSE else "distinct"
+        grain = f", grain {gra} vs {grb}" if gra is not None and grb is not None else ""
+        return (round(max(0.0, 1 - dE / (2 * GROUND_CLOSE)), 3), verdict,
+                f"pixels: ground {ga['color']} in {ga['share']:.0%} of sampled frames vs {gb['color']} in {gb['share']:.0%} "
+                f"(ΔE00 {dE:.1f}{grain})")
+    if facet == "pixel_palette":
+        pa, pb = a.get("palette") or [], b.get("palette") or []
+        if len(pa) < 2 or len(pb) < 2:
+            return None
+        tot = sum(c["share"] for c in pa) or 1
+        mean = sum(c["share"] * min(delta(c["color"], d["color"]) or 99 for d in pb) for c in pa) / tot
+        verdict = "repeat" if mean < PALETTE_REPEAT else "close" if mean < PALETTE_CLOSE else "distinct"
+        return (round(max(0.0, 1 - mean / (2 * PALETTE_CLOSE)), 3), verdict,
+                f"pixels: palette {' '.join(c['color'] for c in pa[:4])} vs {' '.join(c['color'] for c in pb[:4])} "
+                f"(weighted ΔE00 {mean:.1f})")
+    ra, rb = a.get("repetition") or {}, b.get("repetition") or {}
+    if not ra.get("card") or not rb.get("card") or ra.get("frames", 0) < 2 or rb.get("frames", 0) < 2:
+        return None
+    dE = delta(ra["ground"], rb["ground"])
+    same_layout = all(abs(x - y) <= 0.1 for x, y in zip(ra["card"], rb["card"]))
+    if dE is None:
+        return None
+    verdict = "repeat" if same_layout and dE < GROUND_REPEAT else "close" if same_layout and dE < GROUND_CLOSE or dE < GROUND_REPEAT else "distinct"
+    return ((1.0 if verdict == "repeat" else 0.7 if verdict == "close" else 0.2), verdict,
+            f"pixels: photo card at {_box(ra['card'])} on {ra['ground']} in {ra['frames']} of {ra['of']} frames vs "
+            f"{_box(rb['card'])} on {rb['ground']} (ΔE00 {dE:.1f})")
+
+
+def _box(c):
+    return f"x{c[0]:.2f} y{c[1]:.2f} {c[2]:.2f}x{c[3]:.2f}"
+
+
 def compare_facet(facet, a, b):
     """(score 0..1, verdict, evidence) of facet a (this film) against b (a catalogued film); None when not comparable."""
+    if facet in PIXEL_BASE:
+        return compare_pixels(facet, a, b)
     if facet == "ground":
         dE = delta(a.get("color"), b.get("color"))
         if dE is None:
@@ -452,20 +536,26 @@ def monotony(fp):
     import motion_lifecycle as life
     out = [dict(x, source="graphics") for x in life.variety(fp.get("graphics") or [])]
     out += [dict(x, source="photos") for x in life.photo_variety(fp.get("photo_treatments") or [])]
-    pushes = fp["facets"]["photos"].get("push") or []
+    pushes = (fp["facets"].get("photos") or {}).get("push") or []
     c = constant_push(pushes)
     if c is not None and len(pushes) >= 3:
         out.append({"kind": "same-push", "source": "photos", "detail": f"photo push {c:.0%} on every card ({len(pushes)} cards)"})
+    r = (fp["facets"].get("pixels") or {}).get("repetition") or {}
+    if r.get("frames", 0) >= 3 and r["frames"] >= 0.4 * r.get("of", 1):
+        what = f"one inset photo card at {_box(r['card'])}" if r.get("card") else "one layout"
+        out.append({"kind": "pixel-repetition", "source": "pixels",
+                    "detail": f"{r['frames']} of {r['of']} sampled {r.get('scope', '')} frames share ground {r['ground']} and {what}"})
     return out
 
 
-def check(project, window=WINDOW, history=None, film=None):
+def check(project, window=WINDOW, history=None, film=None, pixels=True):
     """The identity report of a film against the catalogue (the same film excluded)."""
     project = Path(project)
-    fp = fingerprint(project, film)
+    fp = fingerprint(project, film, pixels=pixels)
     if fp is None:
         return {"ok": True, "film": film or project.name, "facets": {}, "repeats": [], "monotony": [], "suggestions": {},
-                "compared": [], "note": "no editing/art-direction.json: nothing to compare"}
+                "compared": [], "recent": [], "window": window,
+                "note": "no art direction, render manifests, exports or rendered graphics: nothing to read"}
     hist = [e for e in (load() if history is None else history) if not _same(e, fp["film"], fp["project"])]
     recent = hist[-window:] if window > 0 else []
     recent_ids = {id(e) for e in recent}
@@ -474,7 +564,8 @@ def check(project, window=WINDOW, history=None, film=None):
     for facet in FACETS:
         best = None
         for e in hist:
-            r = compare_facet(facet, fp["facets"].get(facet) or {}, (e.get("facets") or {}).get(facet) or {})
+            key = "pixels" if facet in PIXEL_BASE else facet
+            r = compare_facet(facet, fp["facets"].get(key) or {}, (e.get("facets") or {}).get(key) or {})
             if r is None:
                 continue
             rank = ({"repeat": 2, "close": 1, "distinct": 0}[r[1]], id(e) in recent_ids, r[0])
@@ -484,12 +575,12 @@ def check(project, window=WINDOW, history=None, film=None):
             continue
         (_, _, _), (score, verdict, ev), e = best
         name = str(e.get("film", "?"))
-        approved = (facet, name.casefold()) in ok_reuse or ("*", name.casefold()) in ok_reuse
+        approved = any((f, name.casefold()) in ok_reuse for f in (facet, PIXEL_BASE.get(facet), "*"))
         facets[facet] = {"verdict": verdict, "score": score, "film": name, "recent": id(e) in recent_ids,
                          "evidence": f"{ev}, like {name}" if verdict != "distinct" else f"{ev} (closest: {name})",
                          "approved": approved}
     # a habit shared by several recent films: the same push on every photo card
-    mine = constant_push(fp["facets"]["photos"].get("push") or [])
+    mine = constant_push((fp["facets"].get("photos") or {}).get("push") or [])
     if mine is not None:
         same = [str(e.get("film")) for e in recent
                 if (c := constant_push(((e.get("facets") or {}).get("photos") or {}).get("push") or [])) is not None and abs(c - mine) <= 0.005]
@@ -504,7 +595,8 @@ def check(project, window=WINDOW, history=None, film=None):
     rep = {"film": fp["film"], "compared": [str(e.get("film")) for e in hist], "recent": [str(e.get("film")) for e in recent],
            "window": window, "facets": facets, "repeats": repeats, "monotony": mono,
            "ok": not repeats}
-    rep["suggestions"] = suggest(fp, recent or hist, [k for k, v in facets.items() if v["verdict"] in ("repeat", "close")])
+    rep["suggestions"] = suggest(fp, recent or hist, list(dict.fromkeys(
+        PIXEL_BASE.get(k, k) for k, v in facets.items() if v["verdict"] in ("repeat", "close"))))
     return rep
 
 
@@ -521,6 +613,13 @@ def _recent_values(hist, facet, key):
     return out
 
 
+def entry_grounds(e):
+    """Declared ground and dominant pixel grounds of a catalogue entry."""
+    f = e.get("facets") or {}
+    out = [((f.get("ground") or {}).get("color"))] + [g["color"] for g in _dominant(f.get("pixels"))]
+    return [g for g in out if g]
+
+
 def palette_candidates(hist, styles=None):
     """Palette sets (style library and kit families) whose ground and roles are far from every film in hist."""
     import creative_styles as cs
@@ -535,7 +634,7 @@ def palette_candidates(hist, styles=None):
     out = []
     for cmd, label, st in pool:
         g = st.get("ground")
-        dg = [delta(g, ((e.get("facets") or {}).get("ground") or {}).get("color")) for e in hist]
+        dg = [delta(g, hg) for e in hist for hg in entry_grounds(e)]
         dg = [x for x in dg if x is not None]
         dp = []
         for e in hist:
@@ -566,7 +665,7 @@ def suggest(fp, hist, facets):
                              f"palette ≥ {c['min_palette_de']}): {c['command']}")
             if facet == "ground":
                 kinds = _recent_values(hist, "ground", "texture")
-                alt = _pick(["flat", "grain", "paper"], kinds | {fp["facets"]["ground"].get("texture")}, 1)
+                alt = _pick(["flat", "grain", "paper"], kinds | {(fp["facets"].get("ground") or {}).get("texture")}, 1)
                 if alt:
                     lines.append(f"texture: try a {alt[0]} ground (recent films used {', '.join(sorted(map(str, kinds)))})")
         elif facet == "typography":
@@ -580,7 +679,7 @@ def suggest(fp, hist, facets):
         elif facet == "motion":
             tones = ("calm", "nostalgic", "neutral", "energetic", "comedic", "tense")
             alt = _pick(tones, _recent_values(hist, "motion", "tone"), 2)
-            tempo = fp["facets"]["motion"].get("tempo")
+            tempo = (fp["facets"].get("motion") or {}).get("tempo")
             lines.append("motion: " + (f"a tone recent films did not use ({', '.join(alt)}); " if alt else "")
                          + (f"tempo {tempo} -> {round(tempo * 0.8, 2)} or {round(tempo * 1.25, 2)}; " if isinstance(tempo, (int, float)) else "")
                          + "or creative_styles.py compose --borrow motion=<style>")
@@ -595,7 +694,7 @@ def suggest(fp, hist, facets):
             ents = _pick(["develop", "tape", "slide", "fade-up", "drop"], _recent_values(hist, "photos", "entrances"), 2)
             if ents:
                 lines.append(f"photo entrances not used recently: {', '.join(ents)} (content \"from\")")
-            if constant_push(fp["facets"]["photos"].get("push") or []) is not None:
+            if constant_push((fp["facets"].get("photos") or {}).get("push") or []) is not None:
                 lines.append("vary the push per card (content \"push\" 0.05-0.10), and let some photographs sit in a stack instead of a push")
         elif facet == "maps":
             try:
@@ -649,9 +748,7 @@ def recent_styles(window=WINDOW, history=None):
         if st.get("id"):
             ids.add(st["id"])
         borrowed |= set((st.get("borrowed") or {}).values())
-        g = ((e.get("facets") or {}).get("ground") or {}).get("color")
-        if g:
-            grounds.append(g)
+        grounds += entry_grounds(e)
     return ids, borrowed, grounds
 
 
@@ -662,7 +759,7 @@ def _print_report(rep, strict=False):
         print(f"creative identity: {rep['note']}")
         return
     if not rep["compared"]:
-        print("creative identity: no previous film in the catalogue (creative_identity.py backfill)")
+        print("creative identity: no previous film in the catalogue (creative_identity.py backfill); in-film checks only")
     for facet, f in rep["facets"].items():
         flag = " (approved reuse)" if f["approved"] and f["verdict"] == "repeat" else "" if f["recent"] else " (older film)"
         print(f"  {facet:<12} {f['verdict']:<9} {f['score']:.2f}  {f['evidence']}{flag}")
@@ -696,6 +793,7 @@ def main(argv=None):
         p.add_argument("--film")
         p.add_argument("--window", type=int, default=WINDOW)
         p.add_argument("--strict", action="store_true", help="in-film monotony fails too")
+        p.add_argument("--no-pixels", action="store_true", help="declared facets only (no frame sampling)")
         p.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     if a.cmd == "fingerprint":
@@ -731,7 +829,7 @@ def main(argv=None):
             print(f"{e.get('date', '?')}  {e.get('film', '?'):<32} style {st.get('id') or st.get('family') or '-'}  "
                   f"ground {g.get('color') or '-'} {g.get('texture') or ''}")
         return 0
-    rep = check(a.project, a.window, film=a.film)
+    rep = check(a.project, a.window, film=a.film, pixels=not a.no_pixels)
     if a.cmd == "suggest":
         print(json.dumps(rep["suggestions"], indent=2, ensure_ascii=False) if a.json else
               "\n".join(f"{k}: {ln}" for k, v in rep["suggestions"].items() for ln in v) or "nothing repeats: no suggestion needed")

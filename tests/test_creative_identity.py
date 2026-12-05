@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import creative_identity as ci  # noqa: E402
 import creative_direction as cd  # noqa: E402
 import creative_styles as cs  # noqa: E402
+import identity_pixels as ip  # noqa: E402
 import motion_kit as mk  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("cd_tests", ROOT / "tests" / "test_creative_direction.py")
@@ -64,12 +65,15 @@ class Base(unittest.TestCase):
 
     def prod(self, name, art, mans=(), direction=None, root=None):
         p = (root or self.tmp) / name
-        (p / "editing").mkdir(parents=True, exist_ok=True)
-        (p / "editing" / "art-direction.json").write_text(json.dumps(art))
+        p.mkdir(parents=True, exist_ok=True)
+        if art is not None:
+            (p / "editing").mkdir(parents=True, exist_ok=True)
+            (p / "editing" / "art-direction.json").write_text(json.dumps(art))
         for m in mans:
             (p / "graphics" / m["name"]).mkdir(parents=True, exist_ok=True)
             (p / "graphics" / m["name"] / "manifest.json").write_text(json.dumps(m))
         if direction is not None:
+            (p / "editing").mkdir(parents=True, exist_ok=True)
             (p / "editing" / "creative-direction.md").write_text(direction)
         return p
 
@@ -328,6 +332,112 @@ class Integration(Base):
         self.assertEqual(cs.suggest(styles, "family", "nostalgic", limit=20), ranked)   # None reads the catalogue
         used = cs.suggest(styles, "family", "nostalgic", limit=20, used=(top,), history=[])
         self.assertIn("a previous film already used it", next(r for r in used if r["id"] == top)["why"])
+
+
+def media(path, ground, card="0x3a5a7a", box=(200, 70, 240, 220), noise=0, seconds=2.0, size="640x360"):
+    """A synthetic ground with an inset card: a PNG still, or a short mpeg4 movie (.mp4 / .mov)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    x, y, w, h = box
+    vf = f"color=c={ground}:s={size}" + (f":d={seconds}" if path.suffix != ".png" else "")
+    vf += (f",noise=alls={noise}:allf=t" if noise else "") + f",drawbox=x={x}:y={y}:w={w}:h={h}:c={card}:t=fill"
+    out = ["-frames:v", "1"] if path.suffix == ".png" else ["-c:v", "mpeg4", "-q:v", "3"]
+    import subprocess
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", vf, *out, str(path)], check=True)
+    return path
+
+
+@unittest.skipUnless(ip.available(), "ffmpeg and ffprobe needed")
+class Pixels(Base):
+    def test_repeated_ground_across_films_via_pixels(self):
+        a = self.prod("Earlier Film", None)
+        media(a / "exports" / "Earlier Film_final.mp4", "0xe6d8ba", noise=8)
+        ci.record(a, "Earlier Film")
+        e = ci.load()[0]
+        self.assertEqual(e["facets"]["pixels"]["source"], "pixels")
+        self.assertFalse(e["declared"])
+        b = self.prod("Now", None)                                   # built in AE / Photoshop: no manifest, no art direction
+        media(b / "exports" / "Now_review_v03.mp4", "0xe4d7b8", box=(60, 40, 300, 260), noise=8)
+        media(b / "graphics" / "ae" / "opening.png", "0xe4d7b8", card="0x8a5a3a")
+        rep = ci.check(b)
+        g = rep["facets"]["pixel_ground"]
+        self.assertEqual(g["verdict"], "repeat", g)
+        self.assertIn("pixels: ground", g["evidence"])
+        self.assertIn("Earlier Film", g["evidence"])
+        self.assertIn("pixel_ground", {r["facet"] for r in rep["repeats"]})
+        self.assertIn("ground", rep["suggestions"])                  # pixel facets borrow the declared suggestions
+        (b / "editing").mkdir()
+        (b / "editing" / "creative-direction.md").write_text(
+            "Reuse ground from Earlier Film: the same house, on purpose\nReuse palette from Earlier Film: same house\n")
+        self.assertNotIn("pixel_ground", {r["facet"] for r in ci.check(b)["repeats"]})
+        c = self.prod("Night", None)
+        media(c / "exports" / "Night.mp4", "0x16324a", card="0xd08a3a")
+        self.assertTrue(ci.check(c)["ok"])
+        self.assertEqual(ci.check(c)["facets"]["pixel_ground"]["verdict"], "distinct")
+
+    def test_in_film_repetition_from_pixels(self):
+        p = self.prod("Now", None)
+        for i in range(4):
+            media(p / "graphics" / "ps" / f"card_{i}.png", "0xe6d8ba", card=["0x8a5a3a", "0x3a5a7a", "0x5a7a3a", "0x7a3a5a"][i])
+        media(p / "graphics" / "studies" / "other.png", "0x1d3b2a", card="0xf0e0c0", box=(40, 40, 560, 120))
+        mono = ci.check(p)["monotony"]
+        hit = [m for m in mono if m["kind"] == "pixel-repetition"]
+        self.assertTrue(hit, mono)
+        self.assertIn("4 of 5 sampled graphics frames share ground", hit[0]["detail"])
+        self.assertIn("inset photo card", hit[0]["detail"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = ci.main(["check", "--project", str(p), "--strict"])   # empty catalogue: in-film checks still run
+        self.assertEqual(code, 2)
+        self.assertIn("in-film checks only", out.getvalue())
+        self.assertIn("pixel-repetition", out.getvalue())
+        self.assertIn("MONOTONOUS", out.getvalue())
+
+    def test_backfill_from_exports_only_and_cache(self):
+        roots = self.tmp / "roots"
+        old = roots / "Old Film"
+        media(old / "exports" / "Old Film_final.mov", "0xe6d8ba")
+        media(old / "exports" / "Old Film_vertical.mp4", "0xe6d8ba", box=(60, 200, 240, 300), size="360x640")
+        media(old / "exports" / "Old Film_v01_superseded.mp4", "0x000000")
+        os.utime(old / "exports" / "Old Film_v01_superseded.mp4", (1600000000, 1600000000))
+        (roots / "empty").mkdir()
+        before = Backfill.snapshot(roots)
+        res = ci.backfill([str(roots)])
+        self.assertEqual(res["added"], ["Old Film"])
+        self.assertEqual(Backfill.snapshot(roots), before)            # read-only
+        e = ci.load()[0]
+        px = e["facets"]["pixels"]
+        self.assertEqual(sorted(px["exports"]), ["Old Film_final.mov", "Old Film_vertical.mp4"])  # newest per orientation
+        self.assertLessEqual(px["frames"], ip.MAX_FRAMES)
+        self.assertLess(ci.delta(px["grounds"][0]["color"], "#e6d8ba"), 2.0)
+        self.assertTrue(list(ip.cache_dir().glob("*.json")))
+        self.assertEqual(ci.backfill([str(roots)])["added"], [])
+        real = ip.grab
+        ip.grab = lambda *a, **k: (_ for _ in ()).throw(AssertionError("decoded again despite the cache"))
+        try:
+            self.assertEqual(ip.film_pixels(old)["grounds"], px["grounds"])
+        finally:
+            ip.grab = real
+
+    def test_black_letterbox_is_not_a_ground(self):
+        p = self.prod("Footage", None)
+        media(p / "exports" / "Footage.mp4", "0x000000", card="0x808060", box=(0, 45, 640, 270))
+        px = ip.film_pixels(p)
+        self.assertEqual(px["grounds"], [])
+        self.assertIsNone(px["repetition"])
+
+
+class EmptyCatalogue(Base):
+    def test_strict_check_runs_in_film_checks_without_history_or_art_direction(self):
+        p = self.prod("Now", None, [card(f"p{i}") for i in range(4)])
+        self.assertFalse(ci.catalogue_path().exists())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = ci.main(["check", "--project", str(p), "--strict", "--no-pixels"])
+        self.assertEqual(code, 2, out.getvalue())
+        self.assertIn("repeated-treatment", out.getvalue())
+        self.assertIn("same-push", out.getvalue())
+        self.assertEqual(quiet("check", "--project", str(p), "--no-pixels"), 0)
 
 
 if __name__ == "__main__":
