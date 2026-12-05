@@ -1,0 +1,256 @@
+{
+ "id": "map-explainer",
+ "name": "Layered map explainer",
+ "category": "maps & place",
+ "summary": "the journey explained on a layered map: globe arrival, relief tilted in depth, routes, regions and labels in order",
+ "suits": {
+  "film_types": [
+   "travel",
+   "documentary"
+  ],
+  "tones": [
+   "neutral",
+   "calm",
+   "tense"
+  ],
+  "intents": [
+   "place-change",
+   "introduce",
+   "contrast"
+  ]
+ },
+ "needs": [
+  "maps"
+ ],
+ "avoid": "Films where geography does not matter (a day at home, a concert): maps then slow the story. Never draw a route the trip did not take as if it were actual; symbolic routes stay dashed. Not for places whose coordinates cannot be verified.",
+ "visual": {
+  "principles": [
+   "geography is the explainer's stage: one idea per map beat (where, then how, then why)",
+   "layers in depth: land, relief, water, borders, route, labels, each arriving in its own beat",
+   "a gentle tilt and parallax between layers gives depth without fake 3D terrain",
+   "everything shown is verified: places from coordinates or Natural Earth, routes marked symbolic or actual"
+  ],
+  "composition": [
+   "arrive from the globe, settle on the region, then draw the route",
+   "labels on plates outside the route's path; the subject place carries the accent",
+   "photographs or footage open in a window on the map at the place they were taken"
+  ],
+  "texture": [
+   "clean: no paper, almost no grain; relief carries the texture"
+  ]
+ },
+ "typography": {
+  "rules": [
+   "a clean sans for place labels on plates, tracked caps for regions",
+   "numbers (distance, days) only from the record",
+   "titles short, left-aligned, out of the map's subject area"
+  ],
+  "roles": {
+   "display": "clean sans",
+   "label": "condensed caps"
+  }
+ },
+ "palette": {
+  "logic": "land and water carry the map, the accent is the route and the subject place, the counter colour marks the other side of a comparison",
+  "sets": [
+   {
+    "ground": "#F3EFE6",
+    "ink": "#14202B",
+    "subject": "#C2452D",
+    "accent": "#C2452D",
+    "muted": "#66737F",
+    "counter": "#1F6F8B",
+    "land": "#E7DFCB",
+    "water": "#A9CFDC"
+   },
+   {
+    "ground": "#0E1A24",
+    "ink": "#EAF0F4",
+    "subject": "#F4C542",
+    "accent": "#F4C542",
+    "muted": "#8FA3B2",
+    "counter": "#5FD0E6",
+    "land": "#1F3548",
+    "water": "#08121B"
+   },
+   {
+    "ground": "#F1E6CF",
+    "ink": "#2A2016",
+    "subject": "#2C6E91",
+    "accent": "#B4461C",
+    "muted": "#7D6A4C",
+    "counter": "#2C6E91",
+    "land": "#E1C48A",
+    "water": "#5E9DB3"
+   }
+  ]
+ },
+ "motion": {
+  "grammar": [
+   "the camera arrives from space, eases in and stops; no constant drift",
+   "layers arrive in order, each on its own beat, never all at once",
+   "the route draws at a readable speed; markers land with a small settle"
+  ],
+  "tone": "neutral",
+  "exits": "the map holds while the next shot's sound arrives, then the window opens into footage"
+ },
+ "transitions": {
+  "prefer": [
+   "map",
+   "zoom-through",
+   "j-cut",
+   "match-graphic"
+  ],
+  "avoid": [
+   "whip",
+   "smash",
+   "speed-ramp"
+  ]
+ },
+ "maps": {
+  "treatment": "topographic",
+  "rules": [
+   "globe_zoom to arrive, route_map for the journey, region_highlight for the who-and-where, map_window to open footage",
+   "relief may be tilted (pitch) with tilt-shift for depth; extruded layered terrain is planned, not rendered",
+   "symbolic routes stay dashed; an actual route needs the real track"
+  ]
+ },
+ "photos": {
+  "layouts": [
+   "editorial",
+   "strip"
+  ],
+  "rules": [
+   "a photograph appears at the place it was taken, never at an inferred place",
+   "captions name places only when verified"
+  ]
+ },
+ "footage": {
+  "rules": [
+   "footage opens through a map_window at its real location",
+   "authentic location sound arrives before the window opens"
+  ]
+ },
+ "sound": {
+  "palette": "digital-minimal",
+  "character": "soft whooshes on camera moves, ticks on markers, a low drone on the globe arrival, location ambience fading in",
+  "events": [
+   "globe arrival as a low swell",
+   "marker as a soft tick",
+   "route draw as a thin rising tone"
+  ]
+ },
+ "formats": {
+  "horizontal": "wide map, labels on plates at the sides",
+  "vertical": "north-up portrait crop; the route runs top to bottom; labels inside the safe band"
+ },
+ "backends": {
+  "kit": "globe_zoom, route_map, region_highlight, map_window and location with the topographic, minimal-editorial or documentary treatments; relief pitch and tilt-shift",
+  "web": "layered extruded terrain with parallax: planned",
+  "adobe": "After Effects 3D camera over layered map plates: planned"
+ },
+ "params": {
+  "palette": {
+   "choices": [
+    0,
+    1,
+    2
+   ],
+   "maps_to": "palette set"
+  },
+  "pitch_deg": {
+   "default": 28,
+   "range": [
+    0,
+    40
+   ]
+  },
+  "layer_parallax": {
+   "default": 0.04,
+   "range": [
+    0,
+    0.1
+   ]
+  },
+  "terrain": {
+   "choices": [
+    "relief",
+    "flat",
+    "paper"
+   ],
+   "maps_to": "map.base"
+  }
+ },
+ "art": {
+  "base_family": "sand-relief",
+  "type": {
+   "display": {
+    "font": "DINAlternate-Bold",
+    "case": "none",
+    "tracking": 0
+   },
+   "label": {
+    "font": "AvenirNextCondensed-DemiBold",
+    "case": "upper",
+    "tracking": 6
+   },
+   "editorial": {
+    "font": "AvenirNext-Medium",
+    "tracking": 0
+   }
+  },
+  "motion": {
+   "enter": "bezier(0.16,1,0.3,1)",
+   "exit": "bezier(0.7,0,0.84,0)",
+   "settle": "outCubic",
+   "tempo": 1.0,
+   "step": 0,
+   "handheld": 0
+  },
+  "texture": {
+   "paper": 0.0,
+   "grain": 0.04,
+   "vignette": 0.12
+  },
+  "photo": {
+   "frame": "none",
+   "border": 0,
+   "shadow": 0.35,
+   "tilt": 0
+  },
+  "map": {
+   "base": "relief",
+   "pitch": 28,
+   "tiltShift": true,
+   "labels": "plate",
+   "graticule": false
+  },
+  "kit": {
+   "title_align": "left",
+   "title_reveal": "mask-up",
+   "title_ornament": "rule",
+   "title_sub_case": "upper",
+   "lower_third": "rule",
+   "location_style": "plate",
+   "photo_from": [
+    "fade-up"
+   ],
+   "stack_layout": "editorial",
+   "marker": "dot-ring",
+   "route_style": "solid-glow"
+  },
+  "sound": {
+   "palette": "digital-minimal"
+  }
+ },
+ "provenance": {
+  "kind": "original",
+  "source": "SPLICE 87",
+  "licence": "MIT",
+  "notice": "Written for SPLICE 87 from general craft knowledge of the genre; no upstream text, image or asset used",
+  "changed": "written originally for SPLICE 87 (the upstream style of this kind exists only under CC BY-NC 4.0 and was not read); built on the kit's own map components and treatments"
+ },
+ "resources": "moderate (kit renderer with Natural Earth relief); extruded terrain would need the optional web backend (GPU)",
+ "validation": "compose and kit specs tested; style frames reviewed; map components and treatments tested in the kit suite; extruded layered terrain is not rendered",
+ "status": "working"
+}

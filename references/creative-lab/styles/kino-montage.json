@@ -1,0 +1,244 @@
+{
+ "id": "kino-montage",
+ "name": "Constructivist montage",
+ "category": "documentary & archive",
+ "summary": "real photographs and footage printed ink-on-paper with one red, diagonal bands of type, cut on a machine beat",
+ "suits": {
+  "film_types": [
+   "documentary",
+   "music",
+   "reel"
+  ],
+  "tones": [
+   "energetic",
+   "tense"
+  ],
+  "intents": [
+   "rhythm",
+   "contrast",
+   "reveal"
+  ]
+ },
+ "needs": [
+  "photos",
+  "footage"
+ ],
+ "avoid": "Tender, single-person stories: the style speaks for the collective and turns faces into material. Never use it to make an argument the material does not support (A + B must not imply a false cause), and never colour real archive red for emphasis: red is printed on top as a mark.",
+ "visual": {
+  "principles": [
+   "evidence, recut: every picture is real material about the subject",
+   "one printed sheet: ink, paper and a single red laid on top",
+   "the beat is the editor: sections accelerate by halving shot length",
+   "type is structure: words and numbers are beams on a steep diagonal, never floating captions"
+  ],
+  "composition": [
+   "four elements only: bands, windows holding pictures, cut-outs with a paper border, type blocks",
+   "a steep axis (around -18 degrees) carries bands and windows",
+   "grounds alternate paper / ink / paper so cuts land; red is never laid on red"
+  ],
+  "texture": [
+   "one paper-fibre texture over everything",
+   "film grain only on moving footage windows"
+  ]
+ },
+ "typography": {
+  "rules": [
+   "condensed heavy display in capitals for words and numbers",
+   "small mono source tags on an ink or red tab for every archive item",
+   "type sits on a band or as a solid block, never centred on a picture"
+  ],
+  "roles": {
+   "display": "condensed heavy caps",
+   "label": "condensed caps",
+   "mono": "source tags"
+  }
+ },
+ "palette": {
+  "logic": "ink, paper and one red; everything photographic is converted to ink-on-paper only in illustrative windows, red marks the key number, the marked sentence and the one winner",
+  "sets": [
+   {
+    "ground": "#EDE4D0",
+    "ink": "#141210",
+    "subject": "#C4261A",
+    "accent": "#C4261A",
+    "muted": "#6E655A",
+    "counter": "#141210"
+   },
+   {
+    "ground": "#141210",
+    "ink": "#EDE4D0",
+    "subject": "#E2402F",
+    "accent": "#E2402F",
+    "muted": "#9A9184",
+    "counter": "#EDE4D0"
+   },
+   {
+    "ground": "#A8221A",
+    "ink": "#F3EBDA",
+    "subject": "#141210",
+    "accent": "#F3EBDA",
+    "muted": "#E2B9A8",
+    "counter": "#141210"
+   }
+  ]
+ },
+ "motion": {
+  "grammar": [
+   "cuts, slams and counts sit on a 120 BPM grid (or the score's tempo)",
+   "bands slam in along the axis and stop dead; numbers count up and lock",
+   "two images collide in a split to make a third idea"
+  ],
+  "tone": "energetic",
+  "exits": "a band sweeps across along the axis and becomes the next scene's ground"
+ },
+ "transitions": {
+  "prefer": [
+   "smash",
+   "split-screen",
+   "match-graphic",
+   "sound-led",
+   "jump"
+  ],
+  "avoid": [
+   "dissolve",
+   "dip",
+   "l-cut"
+  ]
+ },
+ "maps": {
+  "treatment": "documentary",
+  "rules": [
+   "the map as evidence: dark or paper ground, one red route",
+   "places come from the record, never inferred"
+  ]
+ },
+ "photos": {
+  "layouts": [
+   "strip",
+   "split"
+  ],
+  "rules": [
+   "photographs in hard windows along the axis, no tilt, no shadow",
+   "people may be cut out with a paper border (cutout_depth) only from a real photograph, and never recombined into a scene that did not happen",
+   "every archive item keeps a source tag"
+  ]
+ },
+ "footage": {
+  "rules": [
+   "footage plays in windows along the axis at no more than about 2.5x its source pixels; frame it rather than stretch it",
+   "family footage keeps its colour unless the whole film commits to the print grade; authentic sound stays"
+  ]
+ },
+ "sound": {
+  "palette": "paper",
+  "character": "a machine beat (original percussion, licensed or composed), slams and stamps on cuts, the material's own sound in bursts",
+  "events": [
+   "band slam as a heavy stamp",
+   "count as ticks locking",
+   "collision as a hard silence before the cut"
+  ]
+ },
+ "formats": {
+  "horizontal": "wide diagonal bands with windows riding them",
+  "vertical": "a steeper axis; windows stacked, type stacked vertically as a column"
+ },
+ "backends": {
+  "kit": "title, chapter, counter, photo_stack strip/split and cutout_depth in ink, paper and red",
+  "web": "diagonal band layout and two-tone print grade page: planned",
+  "adobe": "Premiere tint-to-two-tone with After Effects bands: planned"
+ },
+ "params": {
+  "ground": {
+   "choices": [
+    0,
+    1,
+    2
+   ],
+   "maps_to": "palette set"
+  },
+  "axis_deg": {
+   "default": -18,
+   "range": [
+    -30,
+    -8
+   ]
+  },
+  "bpm": {
+   "default": 120,
+   "range": [
+    90,
+    150
+   ]
+  }
+ },
+ "art": {
+  "base_family": "archive-desk",
+  "type": {
+   "display": {
+    "font": "Impact",
+    "case": "upper",
+    "tracking": 2
+   },
+   "label": {
+    "font": "DINCondensed-Bold",
+    "case": "upper",
+    "tracking": 6
+   },
+   "editorial": {
+    "font": "DINCondensed-Bold",
+    "tracking": 2
+   },
+   "mono": {
+    "font": "Courier-Bold"
+   }
+  },
+  "motion": {
+   "enter": "bezier(0.05,0.95,0.1,1)",
+   "exit": "bezier(0.9,0,1,0.6)",
+   "settle": "outExpo",
+   "tempo": 0.7,
+   "step": 0,
+   "handheld": 0,
+   "push": 0.0
+  },
+  "texture": {
+   "paper": 0.2,
+   "grain": 0.1,
+   "vignette": 0.0
+  },
+  "photo": {
+   "frame": "none",
+   "border": 0,
+   "shadow": 0.0,
+   "tilt": 0
+  },
+  "kit": {
+   "title_align": "left",
+   "title_reveal": "mask-up",
+   "title_ornament": "bar",
+   "title_sub_case": "upper",
+   "lower_third": "plate",
+   "location_style": "block",
+   "photo_from": [
+    "slide"
+   ],
+   "stack_layout": "strip",
+   "marker": "crosshair",
+   "route_style": "solid"
+  },
+  "sound": {
+   "palette": "paper"
+  }
+ },
+ "provenance": {
+  "kind": "adapted-mit",
+  "source": "https://github.com/lemomo-ai/lemo-opuscar/blob/8814b84/styles/kino-montage/STYLE.md",
+  "commit": "8814b84",
+  "licence": "MIT",
+  "notice": "Adapted from Lemo-Opuscar by Lemomo (LemoLab), MIT (commit 8814b84, before v2.0.0); see LICENSES/THIRD-PARTY.md",
+  "changed": "condensed; argument-by-collision bound to SPLICE 87 factual integrity; family material keeps its colour by default; kit approximation without diagonal bands or the two-tone print grade"
+ },
+ "resources": "light (kit renderer); two-tone grade via ffmpeg is possible today, diagonal band layout planned",
+ "validation": "compose and kit specs tested; style frames reviewed; diagonal bands and the print grade are not rendered by the kit yet",
+ "status": "experimental"
+}

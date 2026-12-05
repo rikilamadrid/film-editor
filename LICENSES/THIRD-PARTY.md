@@ -10,6 +10,15 @@ SPLICE 87 is MIT-licensed (see `LICENSE`). Material adapted from other projects 
   - `references/creative-lab/styles/swiss-motion.json`, from `styles/swiss-motion/STYLE.md`
   - `references/creative-lab/styles/risograph.json`, from `styles/risograph/STYLE.md`
   - `references/creative-lab/styles/archive-light-table.json`, from `styles/archive-lighttable/STYLE.md`
+  - `references/creative-lab/styles/spy-titles.json`, from `styles/spy-titles/STYLE.md`
+  - `references/creative-lab/styles/silkscreen-poster.json`, from `styles/silkscreen-poster/STYLE.md`
+  - `references/creative-lab/styles/kino-montage.json`, from `styles/kino-montage/STYLE.md`
+  - `references/creative-lab/styles/ascii-crt.json`, from `styles/ascii-crt/STYLE.md`
+  - `references/creative-lab/styles/pixel-rpg.json`, from `styles/pixel-rpg/STYLE.md`
+  - `references/creative-lab/styles/paper-popup.json`, from `styles/paper-popup/STYLE.md`
+  - `references/creative-lab/styles/art-deco.json`, from `styles/art-deco/STYLE.md`
+  - `references/creative-lab/styles/newsreel.json`, from `styles/newsreel/STYLE.md`
+- `map-explainer.json`, `double-exposure.json` and `vintage-collage.json` in the same folder are original SPLICE 87 writing (those upstream styles exist only under CC BY-NC 4.0 and were not used).
 - No CC BY-NC 4.0 material (documentation of v2.0.0 and later) is included. Third-party fonts, music, samples, data, footage, voice tracks, the Clawd character and third-party marks are not included either.
 
 Licence of the adapted material, with its copyright line:
