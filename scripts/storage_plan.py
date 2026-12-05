@@ -327,7 +327,7 @@ def retention_report(production, keep=2, film=None, now=None, also_scan=()):
     for row in releasable:
         row['source'] = 'edition-qa'
     report = {'dry_run': True, 'candidates': releasable, 'retained': retained, 'dependency_blockers': list(ctx.blockers)}
-    _add_version_evidence(root, report, versions, lifecycle, pol, film, now or time.time(), also_scan, state, kept)
+    _add_version_evidence(root, report, versions, lifecycle, ctx, film, now or time.time(), also_scan, state, kept)
     return report
 
 
@@ -495,20 +495,29 @@ def kept_keys(production, state=None, versions=None, lifecycle=None):
 
 
 def _artifact_films(root, versions):
-    """{path key: {film}} for every artifact any version of any film names (cleanup.keys_of, realpaths included)."""
+    """{path key: {film}} for every artifact any version of any film names (cleanup.keys_of, realpaths included).
+    A folder artifact owns the files inside it; each distinct folder is walked once (memoised by folded key) and a
+    folder outside the production is never walked (an external reference: only its own key is recorded)."""
     import cleanup
-    out = {}
+    out, walked = {}, {}
+    real_root = os.path.realpath(root)
     for fkey, fdoc in (versions.get('films') or {}).items():
         if not isinstance(fdoc, dict) or not isinstance(fdoc.get('versions'), dict):
             continue
         for rec in fdoc['versions'].values():
             for a in _artifact_strings(rec if isinstance(rec, dict) else {}):
                 for q in cleanup._resolve_ref(a, root, root):
-                    paths = [q]
-                    if q.is_dir() and not q.is_symlink():          # a folder artifact owns the files inside it
-                        paths += [Path(d) / n for d, _dn, names in os.walk(q) for n in names]
-                    for path in paths:
-                        for k in cleanup.keys_of(path):
+                    keysets = [cleanup.keys_of(q)]
+                    if q.is_dir() and not q.is_symlink():
+                        real = os.path.realpath(q)
+                        if real == real_root or real.startswith(real_root + os.sep):
+                            memo = cleanup.fold(q)
+                            if memo not in walked:
+                                walked[memo] = [cleanup.keys_of(Path(d) / n)
+                                                for d, _dn, names in os.walk(q) for n in names]
+                            keysets += walked[memo]
+                    for keys in keysets:
+                        for k in keys:
                             out.setdefault(k, set()).add(fkey)
     return out
 
@@ -592,7 +601,7 @@ def _shown(table, film):
     return {f: v for f, v in table.items() if not film or f == film}
 
 
-def _add_version_evidence(root, report, versions, lifecycle, pol, film, now, also_scan, state, kept):
+def _add_version_evidence(root, report, versions, lifecycle, ctx, film, now, also_scan, state, kept):
     """Add the versions.json evidence. `kept` (everything any kept version of ANY film, the delivery package or a
     validated master names) vetoes every candidate of every source; --film only picks which film's superseded
     versions may be released. Each film is judged by its own kept numbers, so v01 of one film never protects or
@@ -608,9 +617,17 @@ def _add_version_evidence(root, report, versions, lifecycle, pol, film, now, als
     deliverables = {n for n in (_number(x) for x in lifecycle.get('deliverables', []) or []) if n is not None}
     candidates, retained = [], []
     seen = set(row['path'] for row in report['candidates'])
+    key_cache = {}
+
+    def keys_of(path):
+        k = str(path)
+        if k not in key_cache:
+            key_cache[k] = cleanup.keys_of(path)
+        return key_cache[k]
     for fkey in wanted:
-        vctx = cleanup.Context(root, pol, 'approve-version', None, set(state['kept'][fkey]) | deliverables, (), None,
-                               lifecycle, versions, also_scan)
+        numbers = set(state['kept'][fkey]) | deliverables
+        # ONE scan (files, projects, other productions, records) serves the edition-QA pass and every film
+        vctx = ctx.for_approved(numbers, operation='approve-version')
         classes = vctx.classify_all()
         blockers = report['dependency_blockers']
         blockers += [b for b in vctx.blockers if b not in blockers]
@@ -639,7 +656,7 @@ def _add_version_evidence(root, report, versions, lifecycle, pol, film, now, als
                 why = None
                 info, c = vctx.files[rel], classes[rel]
                 p = root / rel
-                keys = cleanup.keys_of(p)
+                keys = keys_of(p)
                 if kept.hit(keys):
                     why = 'also an artifact of a kept version, the delivery package or a validated master'
                 elif c['class'] != cleanup.REDUNDANT or c['category'] not in cleanup.VERSION_CATS:

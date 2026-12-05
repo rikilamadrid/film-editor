@@ -898,6 +898,62 @@ class KeptFolders(Raw):
         self.assertEqual(set().union(*(owners.get(k, set()) for k in keys)), {"A", "B"})
 
 
+class SharedScan(KeptFolders):
+    """The report is computed from ONE scan shared by every film; decisions must equal fresh per-film Contexts."""
+
+    def report_json(self, **kw):
+        rep = SP.retention_report(self.p, **kw)
+        for key in ("candidates", "retained"):
+            for row in rep[key]:
+                row.pop("mtime_ns", None)
+        return json.dumps(rep, sort_keys=True, default=str)
+
+    def test_the_shared_scan_decides_exactly_like_a_fresh_context_per_film(self):
+        import cleanup
+        shared = {f: self.report_json(film=f) for f in (None, "A", "B", "C")}
+        original = cleanup.Context.for_approved
+
+        def fresh(ctx, approved, keep=(), operation=None):
+            return cleanup.Context(ctx.root, ctx.pol, operation or ctx.operation, ctx.profile, approved, keep, ctx.film,
+                                   ctx.lifecycle, ctx.versions)
+        cleanup.Context.for_approved = fresh
+        try:
+            reference = {f: self.report_json(film=f) for f in (None, "A", "B", "C")}
+        finally:
+            cleanup.Context.for_approved = original
+        self.assertEqual(shared, reference)
+
+    def test_each_distinct_folder_is_walked_once_however_many_versions_name_it(self):
+        walks = []
+        real = os.walk
+        SP.os.walk = lambda top, *a, **k: (walks.append(str(top)), real(top, *a, **k))[1]
+        try:
+            SP._artifact_films(self.p, json.loads((self.p / ".film-editor/versions.json").read_text()))
+        finally:
+            SP.os.walk = real
+        self.assertEqual(len(walks), len(set(walks)), walks)
+
+    def test_a_folder_outside_the_production_is_recorded_not_walked_and_never_a_candidate(self):
+        import cleanup
+        outside = self.tmp / "shared-library"
+        outside.mkdir()
+        (outside / "clip.mov").write_bytes(b"x")
+        doc = json.loads((self.p / ".film-editor/versions.json").read_text())
+        doc["films"]["A"]["versions"]["v01"]["artifacts"].append(str(outside))
+        (self.p / ".film-editor/versions.json").write_text(json.dumps(doc))
+        walks = []
+        real = os.walk
+        SP.os.walk = lambda top, *a, **k: (walks.append(str(top)), real(top, *a, **k))[1]
+        try:
+            owners = SP._artifact_films(self.p, doc)
+        finally:
+            SP.os.walk = real
+        self.assertNotIn(str(outside), walks)
+        self.assertTrue(set().union(*(owners.get(k, set()) for k in cleanup.keys_of(outside))))
+        self.assertEqual(set().union(*(owners.get(k, set()) for k in cleanup.keys_of(outside / "clip.mov"))), set())
+        self.assertTrue(all(not c["path"].startswith(str(outside)) for c in SP.retention_report(self.p)["candidates"]))
+
+
 class RecordPathSafety(Raw):
     def graphics_production(self, with_project):
         for d in ("graphics/v01", "editing"):
