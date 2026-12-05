@@ -123,6 +123,41 @@ class AudioKeys(tb.Base):
         self.assertEqual(nb.resolve_guard(proj, "Seq v02", "early"), 0, "completed before the event")
         self.assertEqual(nb.resolve_guard(proj, "Seq v02", "late"), 0, "unknown item resolves through v01: unguarded")
 
+    def test_the_guard_chain_fails_closed_instead_of_assuming_no_guard(self):
+        import native_build as nb
+        proj = self.project
+        upd = nb.journal_path(proj, "Seq v02")
+        upd.parent.mkdir(parents=True, exist_ok=True)
+        upd.write_text(json.dumps({"ev": "update", "source": "Seq v01"}) + "\n")       # no recorded guards, v01 journal missing
+        with self.assertRaisesRegex(nb.BuildError, "cannot establish the key guard of clip 'song'.*--key-guard-frames"):
+            nb.resolve_guard(proj, "Seq v02", "song")
+        self.assertEqual(nb.resolve_guard(proj, "Seq v02", "song", explicit=2), 2)
+        upd.write_text(json.dumps({"ev": "update", "source": "Seq v02"}) + "\n")       # a loop is a chain that is too deep
+        with self.assertRaisesRegex(nb.BuildError, "longer than 50"):
+            nb.resolve_guard(proj, "Seq v02", "song")
+        upd.write_text(json.dumps({"ev": "update"}) + "\n")
+        with self.assertRaisesRegex(nb.BuildError, "names no source"):
+            nb.resolve_guard(proj, "Seq v02", "song")
+
+    def test_an_update_whose_source_journal_was_rotated_away_refuses_before_cloning(self):
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        rc, out, err = self.build("--update", plan=self.plan)
+        self.assertEqual(rc, 0, out + err)
+        builds = self.project / ".film-editor" / "builds"
+        j2 = builds / "Test v02.jsonl"
+        recs = [json.loads(l) for l in j2.read_text().splitlines()]
+        for r in recs:
+            if r.get("ev") == "update":
+                r.pop("guards", None)                       # an update journal from before guards were recorded
+        j2.write_text("\n".join(json.dumps(r) for r in recs) + "\n")
+        (builds / "Test v01.jsonl").rename(builds / "Test v01.20240101T000000.old")
+        before = len(self.fake()["sequences"])
+        rc, out, err = self.build("--update", plan=self.plan, name="Test v02")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("cannot establish the key guard", out + err)
+        self.assertEqual(len(self.fake()["sequences"]), before, "nothing was cloned")
+
     def test_a_half_configured_audio_clip_with_foreign_keys_needs_repair_and_gets_it(self):
         rc, out, err = self.build()
         self.assertEqual(rc, 0, out + err)

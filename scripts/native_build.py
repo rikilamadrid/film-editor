@@ -687,10 +687,18 @@ def resolve_guard(project, name, item_id, explicit=0, depth=0):
     """The effective guard of audio item ITEM_ID as it sits in the sequence NAME, following the update chain back to the
     build that keyed it: a build journal answers for its own `a:<id>` keys; an update journal answers for the clips it
     placed itself (`u:a:<id>`), and for a clip it carried over uses the guard recorded when the update began, else
-    asks the sequence it was updated from."""
+    asks the sequence it was updated from. Fails closed: a chain that is too deep or a missing, empty or rotated
+    journal is a refusal, never "no guard"."""
     if explicit:
         return int(explicit)
-    j = Journal(journal_path(project, name))
+
+    def cannot(why):
+        raise BuildError(f"cannot establish the key guard of clip {item_id!r}: {why}; rebuild the sequence or pass "
+                         "--key-guard-frames N (0 for none)", 2)
+    path = journal_path(project, name)
+    j = Journal(path)
+    if not j.records:
+        cannot(f"the journal of {name!r} ({path}) is missing or empty")
     upd = j.last("update")
     if upd is None:
         return guard_of(j, f"a:{item_id}")
@@ -699,8 +707,10 @@ def resolve_guard(project, name, item_id, explicit=0, depth=0):
     recorded = (upd.get("guards") or {}).get(str(item_id))
     if recorded is not None:
         return int(recorded)
-    if depth > 50 or not upd.get("source"):
-        return 0
+    if depth > 50:
+        cannot("the update chain is longer than 50 sequences")
+    if not upd.get("source"):
+        cannot(f"the update of {name!r} names no source sequence")
     return resolve_guard(project, upd["source"], item_id, 0, depth + 1)
 
 
