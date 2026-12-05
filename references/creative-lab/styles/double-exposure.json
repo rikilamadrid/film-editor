@@ -1,0 +1,238 @@
+{
+ "id": "double-exposure",
+ "name": "Double exposure",
+ "category": "photographic",
+ "summary": "a person's silhouette filled with the place or footage they remember: two real images fused into one",
+ "suits": {
+  "film_types": [
+   "family",
+   "music",
+   "documentary",
+   "travel"
+  ],
+  "tones": [
+   "calm",
+   "nostalgic",
+   "tense"
+  ],
+  "intents": [
+   "memory",
+   "reveal",
+   "contrast"
+  ]
+ },
+ "needs": [
+  "photos",
+  "footage"
+ ],
+ "avoid": "Fast or comedic films, and anyone who has not agreed to be the silhouette: it is an intimate, interpretive image. Never fuse a person with a place they were not part of, and use it once or twice per film, not as wallpaper.",
+ "visual": {
+  "principles": [
+   "two real images, one meaning: a person (the vessel) and the place or moment (the content)",
+   "the silhouette is clean and readable: profile or three-quarter, against a plain bright or dark ground",
+   "the content image fills the silhouette, aligned so its horizon or detail sits where the eye or mind is",
+   "negative space around the silhouette stays quiet: one tone, at most a soft gradient"
+  ],
+  "composition": [
+   "profile on one side, title in the open space on the other",
+   "the content's strongest shape (a tree line, a skyline, a coast) crosses the head",
+   "a slow push or a slow drift of the content inside the silhouette"
+  ],
+  "texture": [
+   "fine grain, soft vignette; no paper"
+  ]
+ },
+ "typography": {
+  "rules": [
+   "a light, very widely tracked sans in capitals, small, in the negative space (regular weight so it survives compression)",
+   "never over the face; type_behind may set a word behind the subject"
+  ],
+  "roles": {
+   "display": "thin tracked sans",
+   "label": "light sans caps"
+  }
+ },
+ "palette": {
+  "logic": "a near-monochrome ground (pale fog or deep night) so the fused image carries all the colour; one quiet accent for type rules",
+  "sets": [
+   {
+    "ground": "#0D1013",
+    "ink": "#E8ECEF",
+    "subject": "#C9B48A",
+    "accent": "#C9B48A",
+    "muted": "#9AA2A8",
+    "counter": "#E8ECEF"
+   },
+   {
+    "ground": "#ECEDEB",
+    "ink": "#1C2226",
+    "subject": "#3F6B7A",
+    "accent": "#3F6B7A",
+    "muted": "#7D8589",
+    "counter": "#1C2226"
+   },
+   {
+    "ground": "#F2ECE4",
+    "ink": "#2A1F1A",
+    "subject": "#9A4E3A",
+    "accent": "#9A4E3A",
+    "muted": "#857A72",
+    "counter": "#2A1F1A"
+   }
+  ]
+ },
+ "motion": {
+  "grammar": [
+   "slow: a push on the silhouette, a contrary drift of the content",
+   "the content arrives by revealing inside the silhouette, never by sliding in from the edge",
+   "hold long enough for the double reading to land"
+  ],
+  "tone": "calm",
+  "exits": "the content fades out of the silhouette, leaving the person, or the silhouette dissolves into the full place"
+ },
+ "transitions": {
+  "prefer": [
+   "dissolve",
+   "match-graphic",
+   "l-cut",
+   "photo-video"
+  ],
+  "avoid": [
+   "whip",
+   "smash",
+   "speed-ramp",
+   "jump"
+  ]
+ },
+ "maps": {
+  "treatment": "minimal-editorial",
+  "rules": [
+   "maps stay quiet and separate; a silhouette is never filled with a map of a place the person did not live or visit"
+  ]
+ },
+ "photos": {
+  "layouts": [
+   "stack",
+   "editorial"
+  ],
+  "rules": [
+   "the silhouette comes from subject_mask (Apple Vision) on a real photograph of that person, with consent",
+   "the fill is the person's own photograph or footage of the place; both sources are recorded",
+   "faces keep their features readable at the edge of the fill"
+  ]
+ },
+ "footage": {
+  "rules": [
+   "footage can be the fill, played slowly inside the silhouette",
+   "authentic sound of the fill footage carries the moment"
+  ]
+ },
+ "sound": {
+  "palette": "paper",
+  "character": "a sustained room or place tone, the fill footage's own sound rising softly, a quiet original cue or silence",
+  "events": [
+   "fill reveal as a soft swell of the place's sound",
+   "exit as the room tone returning"
+  ]
+ },
+ "formats": {
+  "horizontal": "profile at one third, open space and title at the other",
+  "vertical": "silhouette fills the upper two thirds; title below"
+ },
+ "backends": {
+  "kit": "type_behind and cutout_depth (subject isolation from subject_mask) plus titles and editorial photo layouts; the fused fill is not composited yet",
+  "web": "masked blend of footage inside the silhouette: planned",
+  "adobe": "Photoshop or After Effects track matte (silhouette over footage, screen or multiply): planned"
+ },
+ "params": {
+  "ground": {
+   "choices": [
+    0,
+    1,
+    2
+   ],
+   "maps_to": "palette set"
+  },
+  "blend": {
+   "choices": [
+    "screen",
+    "multiply",
+    "matte"
+   ]
+  },
+  "fill_drift": {
+   "default": 0.02,
+   "range": [
+    0,
+    0.06
+   ]
+  }
+ },
+ "art": {
+  "base_family": "clean-editorial",
+  "type": {
+   "display": {
+    "font": "AvenirNext-Regular",
+    "case": "upper",
+    "tracking": 18
+   },
+   "label": {
+    "font": "HelveticaNeue-Light",
+    "case": "upper",
+    "tracking": 10
+   },
+   "editorial": {
+    "font": "HelveticaNeue-Light",
+    "tracking": 1
+   }
+  },
+  "motion": {
+   "enter": "bezier(0.25,0.1,0.25,1)",
+   "exit": "bezier(0.42,0,0.58,1)",
+   "settle": "outCubic",
+   "tempo": 1.4,
+   "step": 0,
+   "handheld": 0,
+   "push": 0.03
+  },
+  "texture": {
+   "paper": 0.0,
+   "grain": 0.1,
+   "vignette": 0.25
+  },
+  "photo": {
+   "frame": "none",
+   "border": 0,
+   "shadow": 0.0,
+   "tilt": 0
+  },
+  "kit": {
+   "title_align": "lower-left",
+   "title_reveal": "tracking",
+   "title_ornament": "none",
+   "title_sub_case": "upper",
+   "lower_third": "rule",
+   "location_style": "inline-rule",
+   "photo_from": [
+    "fade-up",
+    "develop"
+   ],
+   "stack_layout": "stack",
+   "marker": "dot-ring",
+   "route_style": "dashed"
+  },
+  "sound": {
+   "palette": "paper"
+  }
+ },
+ "provenance": {
+  "kind": "original",
+  "source": "SPLICE 87",
+  "licence": "MIT",
+  "notice": "Written for SPLICE 87 from general craft knowledge of the genre; no upstream text, image or asset used",
+  "changed": "written originally for SPLICE 87 from general photographic craft (the upstream style of this kind exists only under CC BY-NC 4.0 and was not read); tied to subject_mask, type_behind and cutout_depth"
+ },
+ "resources": "moderate (Apple Vision subject isolation on macOS); the fused composite would use the web or Adobe backend",
+ "validation": "compose and kit specs tested; style frames reviewed; type_behind and cutout_depth tested in the kit suite; the footage-inside-silhouette composite is not rendered yet",
+ "status": "experimental"
+}

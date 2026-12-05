@@ -1,0 +1,237 @@
+{
+ "id": "pixel-rpg",
+ "name": "Sixteen-bit pixel RPG",
+ "category": "screen & digital",
+ "summary": "a low-resolution indexed palette, dialog boxes that type, menus and save points as a language for a life",
+ "suits": {
+  "film_types": [
+   "family",
+   "travel",
+   "reel"
+  ],
+  "tones": [
+   "comedic",
+   "nostalgic",
+   "energetic"
+  ],
+  "intents": [
+   "time-jump",
+   "introduce",
+   "reveal"
+  ]
+ },
+ "needs": [],
+ "avoid": "Serious documentary, grief or anything where the game frame would trivialise a real loss. Never draw pixel portraits of real people that put words in their mouths; dialog boxes quote what was really said or are clearly the narrator's. No existing game names, frames, fonts, characters or melodies.",
+ "visual": {
+  "principles": [
+   "a small native framebuffer (around 320 x 180) scaled up nearest-neighbour; text lives in it too",
+   "a limited indexed palette; gradients are ordered dither, never blends",
+   "palette is feeling: fewer colours can stand for older times",
+   "one or two protected colours run through the film as a thread"
+  ],
+  "composition": [
+   "a dialog box in the bottom quarter is the subtitle",
+   "menus and status windows frame chapters, places and dates",
+   "real photographs appear framed in a window, like an item found"
+  ],
+  "texture": [
+   "crisp pixels: no scanlines, no grain, no blur"
+  ]
+ },
+ "typography": {
+  "rules": [
+   "a chunky bitmap-feeling face for titles and boxes (a system font approximates the pixel font today)",
+   "boxes type on at a steady rate, a blinking marker when done",
+   "dates and places in a status window, quoted from the record"
+  ],
+  "roles": {
+   "display": "chunky bitmap-feeling sans",
+   "label": "monospace caps"
+  }
+ },
+ "palette": {
+  "logic": "a deep blue window ground, white text, one warm protected colour; reduced subsets keep orange, pink and plum so warm hues survive",
+  "sets": [
+   {
+    "ground": "#1A1C40",
+    "ink": "#F4F4F4",
+    "subject": "#FF6B6B",
+    "accent": "#FFCD4A",
+    "muted": "#8A90C8",
+    "counter": "#5FCDE4"
+   },
+   {
+    "ground": "#203018",
+    "ink": "#E8F4C8",
+    "subject": "#F2A541",
+    "accent": "#F2A541",
+    "muted": "#8FB07A",
+    "counter": "#E86A5A"
+   },
+   {
+    "ground": "#F2EAD8",
+    "ink": "#24203A",
+    "subject": "#C8384A",
+    "accent": "#2F6CC8",
+    "muted": "#7E7586",
+    "counter": "#3A8A50"
+   }
+  ]
+ },
+ "motion": {
+  "grammar": [
+   "everything moves in whole pixels; sprites animate in a handful of frames",
+   "fades step through the palette, never by alpha",
+   "a held beat on a menu or save point marks a chapter"
+  ],
+  "tone": "comedic",
+  "exits": "boxes close in two frames; scenes fade by palette steps to black or white"
+ },
+ "transitions": {
+  "prefer": [
+   "dip",
+   "freeze-intro",
+   "jump",
+   "directional-wipe"
+  ],
+  "avoid": [
+   "dissolve",
+   "speed-ramp",
+   "photo-video"
+  ]
+ },
+ "maps": {
+  "treatment": "contemporary-infographic",
+  "rules": [
+   "flat fills as an overworld map; one marker hops place to place",
+   "only places the trip visited, from the record"
+  ]
+ },
+ "photos": {
+  "layouts": [
+   "grid",
+   "row"
+  ],
+  "rules": [
+   "photographs keep full resolution inside a pixel-framed window; never pixelate faces",
+   "an item-found card names the photograph only with verified facts"
+  ]
+ },
+ "footage": {
+  "rules": [
+   "footage plays in a window with a pixel border, or the film cuts out of the game to real footage at the emotional beat",
+   "authentic sound stays; chip-style cues sit between scenes"
+  ]
+ },
+ "sound": {
+  "palette": "digital-minimal",
+  "character": "original chip-style cues and blips (composed for the film), text blips on dialog boxes, a short fanfare on a found item",
+  "events": [
+   "text type as soft blips",
+   "menu select as a click",
+   "item found as a three-note fanfare"
+  ]
+ },
+ "formats": {
+  "horizontal": "a 16:9 framebuffer, dialog box across the bottom",
+  "vertical": "a tall framebuffer; dialog box at the bottom third, status window at the top"
+ },
+ "backends": {
+  "kit": "title, lower_third (plate as a dialog box), location and photo_stack row in blocky type with stepped motion",
+  "web": "indexed framebuffer renderer with dither and palette tables: planned",
+  "adobe": "After Effects with nearest-neighbour scaling and posterize time: planned"
+ },
+ "params": {
+  "palette": {
+   "choices": [
+    0,
+    1,
+    2
+   ],
+   "maps_to": "palette set"
+  },
+  "framebuffer": {
+   "default": [
+    320,
+    180
+   ]
+  },
+  "colour_depth": {
+   "choices": [
+    "16-bit",
+    "8-bit",
+    "4-shade"
+   ]
+  }
+ },
+ "art": {
+  "base_family": "night-atlas",
+  "type": {
+   "display": {
+    "font": "Silom",
+    "case": "upper",
+    "tracking": 2
+   },
+   "label": {
+    "font": "Monaco",
+    "case": "upper",
+    "tracking": 2
+   },
+   "editorial": {
+    "font": "Monaco",
+    "tracking": 0
+   },
+   "mono": {
+    "font": "Monaco"
+   }
+  },
+  "motion": {
+   "enter": "linear",
+   "exit": "linear",
+   "settle": "outCubic",
+   "tempo": 0.9,
+   "step": 4,
+   "handheld": 0,
+   "push": 0.0
+  },
+  "texture": {
+   "paper": 0.0,
+   "grain": 0.0,
+   "vignette": 0.0
+  },
+  "photo": {
+   "frame": "print",
+   "border": 14,
+   "shadow": 0.0,
+   "tilt": 0
+  },
+  "kit": {
+   "title_align": "center",
+   "title_reveal": "stagger-words",
+   "title_ornament": "double",
+   "title_sub_case": "upper",
+   "lower_third": "plate",
+   "location_style": "plate",
+   "photo_from": [
+    "slide"
+   ],
+   "stack_layout": "grid",
+   "marker": "pin",
+   "route_style": "beads"
+  },
+  "sound": {
+   "palette": "digital-minimal"
+  }
+ },
+ "provenance": {
+  "kind": "adapted-mit",
+  "source": "https://github.com/lemomo-ai/lemo-opuscar/blob/8814b84/styles/pixel-rpg/STYLE.md",
+  "commit": "8814b84",
+  "licence": "MIT",
+  "notice": "Adapted from Lemo-Opuscar by Lemomo (LemoLab), MIT (commit 8814b84, before v2.0.0); see LICENSES/THIRD-PARTY.md",
+  "changed": "condensed; dialog boxes quote real speech, photographs never pixelated; no game assets; kit approximation without an indexed pixel renderer"
+ },
+ "resources": "light (kit renderer); a true indexed framebuffer is planned for the optional web backend",
+ "validation": "compose and kit specs tested; style frames reviewed; pixel rendering, dither and palette stepping are not rendered yet (system fonts approximate the pixel face)",
+ "status": "experimental"
+}
