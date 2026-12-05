@@ -45,6 +45,7 @@ class Base(unittest.TestCase):
         self.root = self.tmp / "Film"
         (self.root / "exports").mkdir(parents=True)
         (self.root / ".film-editor").mkdir()
+        (self.root / "fixture.prproj").write_bytes(b"<PremiereData/>")      # references are known (none): holding may proceed
         self.doc = {"schema": 1, "kind": "film-editor/versions", "films": {"*": {"versions": {}}}}
         for n in range(1, 6):
             f = self.root / "exports" / f"Film v{n:02d}.mp4"
@@ -607,6 +608,208 @@ class StatusAndGateAgree(Base):
         self.assertEqual(kept["superseded"], [1, 2])
         self.assertEqual(kept["roles"][4], "current")
         self.assertEqual(SP.retention_report(self.root)["kept_versions"]["*"], [3, 4, 5])
+
+
+class Raw(unittest.TestCase):
+    """Productions built from plain bytes (no ffmpeg): the independent review's reproductions as regression tests."""
+
+    def setUp(self):
+        import hashlib
+        self.hashlib = hashlib
+        self.tmp = Path(tempfile.mkdtemp(prefix="fe-ret-raw-")).resolve()
+        self.p = self.tmp / "prod"
+        for d in ("exports", ".film-editor"):
+            (self.p / d).mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def project(self):
+        (self.p / "fixture.prproj").write_bytes(b"<PremiereData/>")
+
+    def mk(self, rel, data, old=True):
+        f = self.p / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(data)
+        if old:
+            os.utime(f, (OLD, OLD))
+        return f, self.hashlib.sha256(data).hexdigest()
+
+    def versions(self, films):
+        (self.p / ".film-editor/versions.json").write_text(json.dumps(
+            {"schema": 1, "kind": "film-editor/versions", "films": films}))
+
+    def paths(self, rep):
+        return sorted(c["path"] for c in rep["candidates"])
+
+    def hold_plan(self, **kw):
+        plan = SP.make_plan(self.p, **kw)
+        SP.write_plan(plan)
+        return plan
+
+
+class EditionQaVeto(Raw):
+    """H1: edition-QA candidates go through the same kept veto and are counted per film."""
+
+    def qa(self, i, f, h, fmt="youtube", version=None):
+        (self.p / "exports/qa").mkdir(exist_ok=True)
+        (self.p / "exports/qa" / f"{f.stem}.qa.json").write_text(json.dumps({
+            "edition": {"format": fmt, "version": version or "v%02d" % i}, "sha256": h,
+            "results": [{"level": "PASS", "check": "decode"}]}))
+
+    def test_current_and_rollback_masters_in_exports_superseded_are_never_candidates_or_held(self):
+        self.project()
+        (self.p / "exports/superseded").mkdir()
+        vers = {}
+        for i in range(1, 5):
+            f, h = self.mk(("exports/superseded" if i <= 2 else "exports") + "/Film v%02d.mp4" % i, bytes([i]) * 1000)
+            self.qa(i, f, h)
+            rec = {"artifacts": [str(f.relative_to(self.p))]}
+            if i <= 2:
+                rec["validated"] = {"master": str(f), "sha256": h}
+            vers["v%02d" % i] = rec
+        self.versions({"*": {"versions": vers}})
+        rep = SP.retention_report(self.p)
+        self.assertEqual({r["version"]: r["role"] for r in rep["versions"]["*"]}[2], "current")
+        self.assertEqual(self.paths(rep), [])
+        plan = self.hold_plan()
+        self.assertEqual(plan["hold"], [])
+        self.assertEqual(SP.version_state(self.p)["current"]["*"], 2, "the film still has its current version")
+
+    def test_two_films_sharing_a_format_are_counted_per_film(self):
+        self.project()
+        (self.p / "exports/superseded").mkdir()
+        films = {}
+        for film in ("A", "B"):
+            vers = {}
+            for i in range(1, 4):
+                f, h = self.mk(f"exports/superseded/{film} v{i:02d}.mp4", film.encode() + bytes([i]) * 1000)
+                self.qa(i, f, h)
+                vers["v%02d" % i] = {"artifacts": [str(f.relative_to(self.p))]}
+                if i >= 2:
+                    vers["v%02d" % i]["validated"] = {"master": str(f), "sha256": h}
+            films[film] = {"versions": vers}
+        self.versions(films)
+        rep = SP.retention_report(self.p)
+        self.assertEqual(self.paths(rep), ["exports/superseded/A v01.mp4", "exports/superseded/B v01.mp4"])
+
+    def test_an_edition_qa_file_no_version_record_names_is_not_released_when_versions_exist(self):
+        self.project()
+        (self.p / "exports/superseded").mkdir()
+        f, h = self.mk("exports/superseded/Stray v01.mp4", b"s" * 500)
+        self.qa(1, f, h)
+        f2, h2 = self.mk("exports/superseded/Stray v02.mp4", b"t" * 500)
+        self.qa(2, f2, h2)
+        f3, h3 = self.mk("exports/superseded/Stray v03.mp4", b"u" * 500)
+        self.qa(3, f3, h3)
+        m, mh = self.mk("exports/Film v01.mp4", b"m" * 500)
+        self.versions({"*": {"versions": {"v01": {"artifacts": ["exports/Film v01.mp4"],
+                                                  "validated": {"master": str(m), "sha256": mh}}}}})
+        self.assertEqual(self.paths(SP.retention_report(self.p)), [])
+
+
+class FilmFilter(Raw):
+    """H2: the film filter chooses what to release; what is kept is computed over ALL films."""
+
+    def setUp(self):
+        super().setUp()
+        self.project()
+        (self.p / "graphics/renders").mkdir(parents=True)
+        self.mk("graphics/renders/map v01.mov", b"m" * 500)
+        a = {}
+        for i in range(1, 5):
+            f, h = self.mk("exports/A v%02d.mp4" % i, bytes([i]) * 1000)
+            a["v%02d" % i] = {"artifacts": [str(f.relative_to(self.p))]}
+            if i == 1:
+                a["v01"]["artifacts"].append("graphics/renders/map v01.mov")
+            if i >= 3:
+                a["v%02d" % i]["validated"] = {"master": str(f), "sha256": h}
+        f, h = self.mk("exports/B v01.mp4", b"B" * 1000)
+        b = {"v01": {"artifacts": ["exports/B v01.mp4", "graphics/renders/map v01.mov"],
+                     "validated": {"master": str(f), "sha256": h}}}
+        self.versions({"A": {"versions": a}, "B": {"versions": b}})
+
+    def test_an_artifact_another_film_keeps_is_never_a_candidate_with_or_without_film(self):
+        for film in (None, "A"):
+            self.assertNotIn("graphics/renders/map v01.mov", self.paths(SP.retention_report(self.p, film=film)), film)
+            self.assertIn("exports/A v01.mp4", self.paths(SP.retention_report(self.p, film=film)))
+
+    def test_purge_with_a_film_filter_does_not_delete_another_films_shared_artifact(self):
+        plan = self.hold_plan(film="A")
+        SP.apply_hold(self.p, plan["plan_id"], yes=True)
+        entries = json.loads((self.p / SP.HOLDING / "manifest.json").read_text())
+        archive = self.tmp / "archive"
+        for e in entries:
+            dst = archive / Path(e["original"]).relative_to(self.p)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(self.p / SP.HOLDING / e["held"], dst)
+        # B's current version now claims the held file too (a record edited after the hold)
+        doc = json.loads((self.p / ".film-editor/versions.json").read_text())
+        doc["films"]["B"]["versions"]["v01"]["artifacts"].append("exports/A v01.mp4")
+        (self.p / ".film-editor/versions.json").write_text(json.dumps(doc))
+        got = SP.purge(self.p, plan["plan_id"], archive, yes=True, device_of=OTHER_DEVICE)
+        self.assertIn("exports/A v01.mp4", got["skipped"])
+        self.assertEqual(got["deleted"], 1, "only A v02, which nothing else names")
+        self.assertTrue(any(Path(e["original"]).name == "A v01.mp4" for e in json.loads(
+            (self.p / SP.HOLDING / "manifest.json").read_text())), "A v01 is still held")
+
+
+class RecordPathSafety(Raw):
+    def graphics_production(self, with_project):
+        for d in ("graphics/v01", "editing"):
+            (self.p / d).mkdir(parents=True)
+        if with_project:
+            self.project()
+        self.mk("graphics/v01/render.mov", b"r" * 300)
+        self.mk("graphics/v01/grandma-scan.jpg", b"j" * 300)
+        self.mk("graphics/v01/map-base.png", b"k" * 300)
+        self.mk("graphics/v01/title.spec.json", json.dumps({"version": "v01", "photos": ["grandma-scan.jpg"],
+                                                            "renders": ["render.mov"], "inputs": ["map-base.png"]}).encode())
+        self.mk("editing/v01 selects.mov", b"s" * 300)
+        vers = {}
+        for i in range(1, 5):
+            f, h = self.mk("exports/Film v%02d.mp4" % i, bytes([i]) * 1000)
+            rec = {"artifacts": [str(f.relative_to(self.p))]}
+            if i == 1:
+                rec["artifacts"] += ["graphics/v01", "editing/v01 selects.mov"]
+            if i >= 3:
+                rec["validated"] = {"master": str(f), "sha256": h}
+            vers["v%02d" % i] = rec
+        self.versions({"*": {"versions": vers}})
+
+    def test_m1_nothing_is_held_while_no_premiere_project_exists(self):
+        self.graphics_production(with_project=False)
+        rep = SP.retention_report(self.p)
+        self.assertEqual(self.paths(rep), [])
+        self.assertIn("project dependencies unavailable", " ".join(r["reason"] for r in rep["retained"]))
+        self.assertTrue(rep["dependency_blockers"])
+
+    def test_m2_photos_and_inputs_of_a_superseded_versions_spec_are_never_held(self):
+        self.graphics_production(with_project=True)
+        got = self.paths(SP.retention_report(self.p))
+        self.assertNotIn("graphics/v01/grandma-scan.jpg", got)
+        self.assertNotIn("graphics/v01/map-base.png", got)
+        self.assertIn("exports/Film v01.mp4", got)
+
+
+class DeliveredVersions(Raw):
+    """M3: a version the delivery package names is a kept role, and the kept set is per film."""
+
+    def test_a_delivered_version_is_never_listed_superseded_for_a_native_step(self):
+        self.project()
+        vers = {}
+        for i in range(1, 5):
+            f, h = self.mk("exports/Film v%02d.mp4" % i, bytes([i]) * 1000)
+            rec = {"artifacts": [str(f.relative_to(self.p))]}
+            if i >= 3:
+                rec["validated"] = {"master": str(f), "sha256": h}
+            vers["v%02d" % i] = rec
+        self.versions({"Film": {"versions": vers}})
+        (self.p / "exports/delivery.json").write_text(json.dumps(
+            {"kind": "film-editor/delivery-package", "master": "exports/Film v01.mp4",
+             "exports": [{"file": "exports/Film v01.mp4"}]}))
+        kept = SP.retention_kept(self.p)
+        self.assertEqual(kept["Film"]["superseded"], [2])
+        self.assertEqual(kept["Film"]["roles"][1], "approved")
+        self.assertEqual(SP.retention_report(self.p)["superseded_versions"]["Film"], [2])
 
 
 if __name__ == "__main__":

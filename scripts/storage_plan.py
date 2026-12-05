@@ -232,6 +232,10 @@ def retention_report(production, keep=2, film=None, now=None, also_scan=()):
     except cleanup.Refused as e:
         raise ValueError(str(e)) from e
     protected_versions = _protected_numbers(versions, lifecycle)
+    # what is kept is computed once, over ALL films; every candidate of every source is vetoed against it
+    state = version_state(root, keep, None, versions, lifecycle)
+    kept = kept_keys(root, state, versions, lifecycle)
+    owners = _artifact_films(root, versions)
     package = root / 'exports' / 'delivery.json'
     declared_delivery = set()
     if os.path.lexists(package):
@@ -280,11 +284,19 @@ def retention_report(production, keep=2, film=None, now=None, also_scan=()):
         if sources and attributed != version:
             retained.append({'path': rel, 'reason': 'edition QA disagrees with production version records'})
             continue
-        row = dict(path=rel, version=version, format=fmt, sha256=digest, bytes=ctx.files[rel]['size'])
-        evidence.setdefault(fmt, []).append(row)
+        film_of = None
+        if state['roles']:                       # version records exist: an edition counts per film, never across films
+            owning = set().union(*(owners.get(k, set()) for k in cleanup.keys_of(root / rel)))
+            if len(owning) != 1:
+                retained.append({'path': rel, 'reason': 'edition QA cannot be attributed to one recorded film'})
+                continue
+            film_of = next(iter(owning))
+        row = dict(path=rel, version=version, format=fmt, sha256=digest, bytes=ctx.files[rel]['size'], film=film_of)
+        evidence.setdefault((fmt, film_of), []).append(row)
 
-    for fmt in sorted(evidence):
-        rows = evidence[fmt]
+    for group in sorted(evidence, key=str):
+        fmt = group[0]
+        rows = evidence[group]
         versions_with_hashes = {}
         for row in rows:
             versions_with_hashes.setdefault(row['version'], set()).add(row['sha256'])
@@ -296,6 +308,8 @@ def retention_report(production, keep=2, film=None, now=None, also_scan=()):
                 reason = 'latest or rollback edition'
             elif len(versions_with_hashes[row['version']]) > 1:
                 reason = 'conflicting content for this edition version'
+            elif cleanup.keys_of(root / rel) & kept:
+                reason = 'approved or selected delivery artifact'     # a kept version, the delivery package or a validated master names it
             elif (row['version'] in protected_versions or key in delivery or cleanup.keys_of(root / rel) & declared_delivery
                   or any(key.startswith(p + '/') for p in delivery_folders)):
                 reason = 'approved or selected delivery artifact'
@@ -312,7 +326,7 @@ def retention_report(production, keep=2, film=None, now=None, also_scan=()):
     for row in releasable:
         row['source'] = 'edition-qa'
     report = {'dry_run': True, 'candidates': releasable, 'retained': retained, 'dependency_blockers': list(ctx.blockers)}
-    _add_version_evidence(root, report, versions, lifecycle, pol, keep, film, now or time.time(), also_scan)
+    _add_version_evidence(root, report, versions, lifecycle, pol, film, now or time.time(), also_scan, state, kept)
     return report
 
 
@@ -378,6 +392,7 @@ def version_state(production, keep=2, film=None, versions=None, lifecycle=None, 
     if not versions:
         return out
     protected = _protected_numbers(versions, lifecycle)
+    dkeys, dnumbers = _delivered(root)
     try:
         rollback = int((versions.get('retention') or {}).get('keep_rollback', max(1, keep - 1)))
     except (TypeError, ValueError):
@@ -413,6 +428,8 @@ def version_state(production, keep=2, film=None, versions=None, lifecycle=None, 
                 role, why = 'unverified', 'validated, but ' + unverified[n] + ': kept'
             elif n in protected or rec.get('approved') is True:
                 role, why = 'approved', 'approved, final, kept or a lifecycle deliverable'
+            elif n in dnumbers or _names(root, rec) & dkeys:
+                role, why = 'approved', 'named by the delivery package (exports/delivery.json)'
             elif current is None or n > current:
                 role, why = 'in-flight', 'newer than the current validated version, or nothing is validated yet'
             else:
@@ -423,6 +440,14 @@ def version_state(production, keep=2, film=None, versions=None, lifecycle=None, 
         out['superseded'][fkey] = sorted(r['version'] for r in rows if r['role'] == 'superseded')
         out['current'] = out.get('current', {})
         out['current'][fkey] = current
+    return out
+
+
+def _names(root, rec):
+    import cleanup
+    out = set()
+    for a in _artifact_strings(rec):
+        out.update(cleanup.keys_of(Path(a) if a.startswith('/') else Path(root) / a))
     return out
 
 
@@ -457,6 +482,61 @@ def kept_keys(production, state=None, versions=None, lifecycle=None):
         for name in cleanup._json_strings(cleanup._load_json(package) or {}):
             add(name)
     return keys
+
+
+def _artifact_films(root, versions):
+    """{path key: {film}} for every artifact any version of any film names (cleanup.keys_of, realpaths included)."""
+    import cleanup
+    out = {}
+    for fkey, fdoc in (versions.get('films') or {}).items():
+        if not isinstance(fdoc, dict) or not isinstance(fdoc.get('versions'), dict):
+            continue
+        for rec in fdoc['versions'].values():
+            for a in _artifact_strings(rec if isinstance(rec, dict) else {}):
+                for q in cleanup._resolve_ref(a, root, root):
+                    for k in cleanup.keys_of(q):
+                        out.setdefault(k, set()).add(fkey)
+    return out
+
+
+def _input_keys(root, vctx):
+    """{key: source} of everything a spec, build plan or derived-asset record of ANY version (superseded included)
+    uses as an input, photo or editable source. These are never released."""
+    import cleanup
+    out = {}
+    for rec in vctx.records:
+        if rec['source'] == cleanup.VERSIONS_FILE:
+            continue
+        for k in rec['inputs']:
+            out.setdefault(k, rec['source'])
+        for r in set(rec.get('editable', ())) | set(rec.get('editable_inputs', ())):
+            for k in cleanup.keys_of(root / r):
+                out.setdefault(k, rec['source'])
+        doc = cleanup._load_json(root / rec['source'])
+        if isinstance(doc, dict):
+            base = (root / rec['source']).parent
+            for field in ('inputs', 'photos', 'editable_sources', 'editable_source', 'sources'):
+                for text in cleanup._json_strings(doc.get(field) or []):
+                    for q in cleanup._resolve_ref(text, base, root):
+                        for k in cleanup.keys_of(q):
+                            out.setdefault(k, rec['source'])
+    return out
+
+
+def _delivered(root):
+    """(keys, version numbers) of what exports/delivery.json names."""
+    import cleanup
+    package = Path(root) / 'exports' / 'delivery.json'
+    keys, numbers = set(), set()
+    if os.path.lexists(package) and not package.is_symlink():
+        for text in cleanup._json_strings(cleanup._load_json(package) or {}):
+            if isinstance(text, str) and 0 < len(text) < 1024 and '\n' not in text:
+                keys.update(cleanup.keys_of(Path(text) if text.startswith('/') else Path(root) / text))
+                if '.' in Path(text).name:
+                    n = cleanup.version_num(Path(text).name)
+                    if n is not None:
+                        numbers.add(n)
+    return keys, numbers
 
 
 def _source_kind(rel):
@@ -494,29 +574,39 @@ def configured_archive(production):
     return None
 
 
-def _add_version_evidence(root, report, versions, lifecycle, pol, keep, film, now, also_scan):
+def _shown(table, film):
+    return {f: v for f, v in table.items() if not film or f == film}
+
+
+def _add_version_evidence(root, report, versions, lifecycle, pol, film, now, also_scan, state, kept):
+    """Add the versions.json evidence. `kept` (everything any kept version of ANY film, the delivery package or a
+    validated master names) vetoes every candidate of every source; --film only picks which film's superseded
+    versions may be released. Each film is judged by its own kept numbers, so v01 of one film never protects or
+    exposes v01 of another."""
     import cleanup
-    state = version_state(root, keep, film, versions, lifecycle)
-    report.update(versions=state['roles'], kept_versions=state['kept'], superseded_versions=state['superseded'],
-                  masters=state['masters'], protected={}, archive_root=str(configured_archive(root) or '') or None,
-                  holding=HOLDING)
+    report.update(versions=_shown(state['roles'], film), kept_versions=_shown(state['kept'], film),
+                  superseded_versions=_shown(state['superseded'], film), masters=state['masters'], protected={},
+                  archive_root=str(configured_archive(root) or '') or None, holding=HOLDING)
     cur = state.get('current') or {}
-    if not state['roles'] or not any(cur.values()):
-        return
-    wanted = {f for f, n in cur.items() if n is not None}
-    numbers = {n for f in wanted for n in state['kept'][f]} | _protected_numbers(versions, lifecycle)
-    vctx = cleanup.Context(root, pol, 'approve-version', None, numbers, (), None, lifecycle, versions, also_scan)
-    classes = vctx.classify_all()
-    blockers = list(report['dependency_blockers'])
-    blockers += [b for b in vctx.blockers if b not in blockers]
-    report['dependency_blockers'] = blockers
-    kept = kept_keys(root, state, versions, lifecycle)
-    fold_index = {}
-    for rel in vctx.files:
-        fold_index.setdefault(cleanup.fold(rel), []).append(rel)
+    if film:                                      # edition-QA candidates of other films are not this request's business
+        report['candidates'] = [c for c in report['candidates'] if c.get('film') in (None, film)]
+    wanted = [f for f, n in cur.items() if n is not None and (not film or f == film)]
+    deliverables = {n for n in (_number(x) for x in lifecycle.get('deliverables', []) or []) if n is not None}
     candidates, retained = [], []
     seen = set(row['path'] for row in report['candidates'])
     for fkey in wanted:
+        vctx = cleanup.Context(root, pol, 'approve-version', None, set(state['kept'][fkey]) | deliverables, (), None,
+                               lifecycle, versions, also_scan)
+        classes = vctx.classify_all()
+        blockers = report['dependency_blockers']
+        blockers += [b for b in vctx.blockers if b not in blockers]
+        no_project = 'no Premiere project found in the production: its references are unknown'
+        if not vctx.main_projects and no_project not in blockers:
+            blockers.append(no_project)
+        input_keys = _input_keys(root, vctx)
+        fold_index = {}
+        for rel in vctx.files:
+            fold_index.setdefault(cleanup.fold(rel), []).append(rel)
         recs = versions['films'][fkey]['versions']
         for r in state['roles'][fkey]:
             if r['role'] != 'superseded':
@@ -535,7 +625,8 @@ def _add_version_evidence(root, report, versions, lifecycle, pol, keep, film, no
                 why = None
                 info, c = vctx.files[rel], classes[rel]
                 p = root / rel
-                if cleanup.keys_of(p) & kept:
+                keys = cleanup.keys_of(p)
+                if keys & kept:
                     why = 'also an artifact of a kept version, the delivery package or a validated master'
                 elif c['class'] != cleanup.REDUNDANT or c['category'] not in cleanup.VERSION_CATS:
                     why = 'protected by cleanup (%s: %s)' % (c['class'], c['reason'])
@@ -543,24 +634,25 @@ def _add_version_evidence(root, report, versions, lifecycle, pol, keep, film, no
                     why = 'attributed to %s, not to the superseded %s' % (c['version'], cleanup.vlabel(r['version']))
                 elif _source_kind(rel):
                     why = 'never held: ' + _source_kind(rel)
+                elif keys & set(input_keys):
+                    why = 'an input, photo or editable source of ' + input_keys[next(iter(keys & set(input_keys)))]
                 elif info['nlink'] > 1:
                     why = 'shared (hard-linked) asset'
                 elif _in_working_tree(root, p):
                     why = 'inside a git working tree (engineering work)'
                 elif now - info['mtime_ns'] / 1e9 < RECENT_SECONDS:
                     why = 'modified in the last 15 minutes'
-                elif vctx.blockers:
+                elif vctx.blockers or not vctx.main_projects:
                     why = 'project dependencies unavailable'
                 if why:
                     retained.append(dict(path=rel, reason=why, version=r['version'], film=fkey, source='versions-record'))
-                    report['protected'][rel] = why
+                    report['protected'].setdefault(rel, why)
                 elif rel not in seen:
                     seen.add(rel)
                     candidates.append(dict(path=rel, version=r['version'], film=fkey, format=fkey, bytes=info['size'],
                                            category=c['category'], source='versions-record', mtime_ns=info['mtime_ns']))
     vetoed = {cleanup.fold(row['path']) for row in report['retained'] if not row['reason'].startswith(UNPROTECTIVE)}
-    protected_here = [x for x in candidates if cleanup.fold(x['path']) in vetoed]
-    for x in protected_here:
+    for x in [x for x in candidates if cleanup.fold(x['path']) in vetoed]:
         retained.append(dict(x, reason='kept by the edition-QA evidence'))
         report['protected'][x['path']] = 'kept by the edition-QA evidence'
     report['candidates'] = [x for x in report['candidates'] + candidates if cleanup.fold(x['path']) not in vetoed]
@@ -726,7 +818,7 @@ def purge(production, plan_id, archive_root=None, yes=False, device_of=_device, 
         raise Refused('the archive must be outside the production')
     if device_of(real_archive) == device_of(real_root):
         raise Refused('the archive is on the same volume as the production: that is not an independent copy')
-    state = version_state(root, plan.get('keep', 2), plan.get('film'))
+    state = version_state(root, plan.get('keep', 2), None)
     if not any(m['role'] == 'current' for m in state['masters']):
         raise Refused('no verified validated current version: nothing is deleted until the film is recoverable from a '
                       'validated master')
