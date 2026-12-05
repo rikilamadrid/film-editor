@@ -664,6 +664,46 @@ class Journal:
         return next((r for r in reversed(self.records) if r.get("ev") == ev), None)
 
 
+def guard_of(journal, key, explicit=0):
+    """Frames the Volume keys of the audio item journaled under KEY stay inside its clip. An explicit
+    --key-guard-frames applies to every clip. The automatic guard comes from the journal's `key-guard-auto` events:
+    the clip that triggered one and every clip completed after the first event are guarded; a clip completed before it
+    was keyed without the guard. An event never applies to a clip it did not cover."""
+    if explicit or key is None:
+        return int(explicit or 0)
+    recs = journal.records
+    events = [(i, r) for i, r in enumerate(recs) if r.get("ev") == "key-guard-auto"]
+    if not events:
+        return 0
+    if any(r.get("key") == key for _i, r in events):
+        return int(events[0][1].get("frames") or 1)
+    last = max((i for i, r in enumerate(recs) if r.get("ev") == "done" and r.get("key") == key), default=None)
+    if last is not None and last < events[0][0]:
+        return 0
+    return int(events[0][1].get("frames") or 1)
+
+
+def resolve_guard(project, name, item_id, explicit=0, depth=0):
+    """The effective guard of audio item ITEM_ID as it sits in the sequence NAME, following the update chain back to the
+    build that keyed it: a build journal answers for its own `a:<id>` keys; an update journal answers for the clips it
+    placed itself (`u:a:<id>`), and for a clip it carried over uses the guard recorded when the update began, else
+    asks the sequence it was updated from."""
+    if explicit:
+        return int(explicit)
+    j = Journal(journal_path(project, name))
+    upd = j.last("update")
+    if upd is None:
+        return guard_of(j, f"a:{item_id}")
+    if f"u:a:{item_id}" in j.state and j.state[f"u:a:{item_id}"].get("done"):
+        return guard_of(j, f"u:a:{item_id}")
+    recorded = (upd.get("guards") or {}).get(str(item_id))
+    if recorded is not None:
+        return int(recorded)
+    if depth > 50 or not upd.get("source"):
+        return 0
+    return resolve_guard(project, upd["source"], item_id, 0, depth + 1)
+
+
 class CallStats:
     """What a build costs the connector: calls, clip records and bytes returned, time spent waiting."""
 
@@ -1665,28 +1705,13 @@ class Builder:
         return res
 
     def guard_frames(self, key, journal=None):
-        """Frames the Volume keys of audio item KEY stay inside its clip. An explicit --key-guard-frames applies to
-        every clip. The automatic guard is read back from the journal (`key-guard-auto`), so a resume knows which
-        clips were keyed under it: the clip that triggered it, and every clip completed after it. A clip completed
-        before it was keyed without the guard."""
-        explicit = int(getattr(self.a, "key_guard_frames", 0) or 0)
-        if explicit or key is None:
-            return explicit
-        recs = (journal or self.j).records
-        events = [(i, r) for i, r in enumerate(recs) if r.get("ev") == "key-guard-auto"]
-        if not events:
-            return 0
-        if any(r.get("key") == key for _i, r in events):
-            return int(events[0][1].get("frames") or 1)
-        last = max((i for i, r in enumerate(recs) if r.get("ev") == "done" and r.get("key") == key), default=None)
-        if last is not None and last < events[0][0]:
-            return 0
-        return int(events[0][1].get("frames") or 1)
+        """See guard_of: the explicit --key-guard-frames, else the journal's automatic guard for KEY."""
+        return guard_of(journal or self.j, key, int(getattr(self.a, "key_guard_frames", 0) or 0))
 
-    def audio_levels(self, item, clip, key=None, journal=None):
+    def audio_levels(self, item, clip, key=None, journal=None, frames=None):
         gain, fin, fout, envelope = audio_automation_values(item)
         keys = audio_volume_keys(gain, fin, fout, envelope, clip["start"], clip["end"], self.fps,
-                                 self.guard_frames(key, journal))
+                                 self.guard_frames(key, journal) if frames is None else frames)
         return gain, keys
 
     def audio_levels_inconsistent(self, item, clip, key=None):
@@ -1991,6 +2016,7 @@ class Builder:
         a = self.a
         check_open_project(self.call, a.expect_project, a.project)
         src_name, target = a.name, a.to or bump_name(a.name)
+        explicit = int(getattr(a, "key_guard_frames", 0) or 0)
         for n in (src_name, target):
             if "APPROVED" in n.upper():
                 raise BuildError(f"{n!r} is APPROVED: an approved sequence is never edited or updated (premiere.md §5). "
@@ -2011,8 +2037,10 @@ class Builder:
                 raise BuildError(f"an update journal for {target!r} exists: an earlier run was interrupted. Run again "
                                  "with --resume, or pass --to with another name", 2)
             base = self.base_items(src_name, src)
+            guards = {str(it["id"]): resolve_guard(a.project, src_name, it["id"], explicit)
+                      for it in base if it["kind"] == "audio"}
             self.j.append(ev="update", source=src_name, target=target, base=base, plan=str(a.plan),
-                          signature=signature, sourceId=src["id"],
+                          signature=signature, sourceId=src["id"], guards=guards,
                           markers=(self.last_state(src_name) or {}).get("markers", []))
         else:
             if not self.j.last("update"):
@@ -2082,9 +2110,8 @@ class Builder:
             if k in diff["same"]:
                 self.placement_evidence[cid] = want
                 if k[0] == "audio":
-                    # the unchanged clip was keyed by the source build: its journal says whether under the automatic guard
-                    gain, keys = self.audio_levels(new[k][0], live[cid], f"a:{k[1]}",
-                                                   Journal(journal_path(a.project, upd["source"])))
+                    # an unchanged clip keeps the guard it was keyed under, recorded when this update began
+                    gain, keys = self.audio_levels(new[k][0], live[cid], frames=self.carried_guard(upd, k[1]))
                     self.verify_audio_levels(cid, gain, keys)
 
         # Refuse an unsafe surgical placement before removing anything from the clone.
@@ -2143,6 +2170,11 @@ class Builder:
                      markers_added=len(add_m), markers_not_removed=gone_m, linked_halves_removed=removed,
                      limited_audio_clips=limited)
         return self.finish(placed, nv, na, extra)
+
+    def carried_guard(self, upd, item_id):
+        recorded = (upd.get("guards") or {}).get(str(item_id))
+        return int(recorded) if recorded is not None else resolve_guard(self.a.project, upd["source"], item_id,
+                                                                         int(getattr(self.a, "key_guard_frames", 0) or 0))
 
     def last_state(self, name):
         return Journal(journal_path(self.a.project, name)).last("state")

@@ -94,6 +94,35 @@ class AudioKeys(tb.Base):
         self.assertEqual(rc, 0, out + err)
         self.assertNotIn("existing Volume keys differ", out + err)
 
+    def test_chained_updates_carry_the_guard_of_a_clip_keyed_under_it(self):
+        rc, out, err = self.build(FAKE_KEY_BOUNDARY="yes")
+        self.assertEqual(rc, 0, out + err)
+        rc, out, err = self.build("--update", plan=self.plan, FAKE_KEY_BOUNDARY="yes")
+        self.assertEqual(rc, 0, out + err)
+        rc, out, err = self.build("--update", plan=self.plan, name="Test v02", FAKE_KEY_BOUNDARY="yes")
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("existing Volume keys differ", out + err)
+        self.assertEqual(len(self.song_ids("Test v03")), 1)
+
+    def test_an_automatic_guard_event_never_applies_to_a_clip_it_did_not_cover(self):
+        import native_build as nb
+        from pathlib import Path as P
+        proj = self.project
+        base = nb.journal_path(proj, "Seq v01")
+        base.parent.mkdir(parents=True, exist_ok=True)
+        base.write_text("\n".join(json.dumps(r) for r in [
+            {"ev": "done", "key": "a:plain"}]) + "\n")          # keyed without the guard
+        upd = nb.journal_path(proj, "Seq v02")
+        upd.write_text("\n".join(json.dumps(r) for r in [
+            {"ev": "update", "source": "Seq v01", "guards": {}},
+            {"ev": "done", "key": "u:a:early"},
+            {"ev": "key-guard-auto", "frames": 1, "key": "u:a:hit"},
+            {"ev": "done", "key": "u:a:hit"}]) + "\n")
+        self.assertEqual(nb.resolve_guard(proj, "Seq v02", "plain"), 0, "carried over, keyed unguarded in v01")
+        self.assertEqual(nb.resolve_guard(proj, "Seq v02", "hit"), 1)
+        self.assertEqual(nb.resolve_guard(proj, "Seq v02", "early"), 0, "completed before the event")
+        self.assertEqual(nb.resolve_guard(proj, "Seq v02", "late"), 0, "unknown item resolves through v01: unguarded")
+
     def test_a_half_configured_audio_clip_with_foreign_keys_needs_repair_and_gets_it(self):
         rc, out, err = self.build()
         self.assertEqual(rc, 0, out + err)
