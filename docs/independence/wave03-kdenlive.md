@@ -74,3 +74,12 @@ Not run: frame-level cut report vs expected, `verify_export.py`, `audio_qa.py`, 
 ## Effort
 About 70 tool calls, 0 human interventions. Fixes found by looking: dropped frames without `real_time=-1`, image producer length (entries clamped, timeline shifted),
 `avfilter.pad` ignored (cards need a frame clip), `matte` transition gave pink frames (replaced by colorkey + DestinationIn), `profile=high` breaks the aac encoder, colour tags need `colorspace=709`.
+
+## Recovered adapter preparation: persisted XML readback
+
+`kdenlive_readback.py PROJECT.kdenlive` reads the persisted MLT sequence, track order, playlist gaps, inclusive
+source ranges, filters and transitions. It reports frame fields as stored and rejects unsupported time strings and
+dangling or duplicate object IDs. Both original and v2 projects in both orientations reported 1,350 frames at 30/1.
+The original editions each contained 31 tracks and 94 playlist entries. The v2 landscape and portrait contained
+48 and 47 tracks with 157 and 156 entries, respectively. These are counts of native XML objects, which include
+helper layers. This check parses generated files and does not stand in for Kdenlive GUI reopening.
