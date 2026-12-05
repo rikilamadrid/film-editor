@@ -182,6 +182,121 @@ def plan(tasks, ws=None, pol=None):
                 ledger="record every delegated worker with `session.py task` so an orphan is found and reclaimed")
 
 
+# ---- from plan to execution: dispatch, next, done, status (the contract Studio Experience reads) ----
+SCHEMA = "orchestration/1"
+HOSTS = {"claude-code": dict(mechanism="Agent tool", spawn="Agent(subagent_type='general-purpose', model=<model>, "
+                                                        "run_in_background=true, prompt=<prompt>)",
+                             wait="completion notification; never poll"),
+         "codex": dict(mechanism="Codex sub-agent", spawn="spawn one sub-agent per task with the prompt",
+                       wait="completion message; never poll"),
+         "none": dict(mechanism="sequential fallback", spawn="do the task yourself, in dependency order, one at a time",
+                      wait="n/a")}
+
+
+def detect_host(env=None):
+    env = os.environ if env is None else env
+    if env.get("CLAUDECODE") or env.get("CLAUDE_CODE_ENTRYPOINT"):
+        return "claude-code"
+    if env.get("CODEX_HOME") or env.get("CODEX_SANDBOX") or env.get("CODEX_THREAD_ID"):
+        return "codex"
+    return "none"
+
+
+def worker_prompt(t, a, pol):
+    return (f"Task {t['id']}: {t.get('title') or t['id']}. Read at most {pol['worker_files_max']} files. Return a "
+            "conclusion (what you found or changed, files touched, anything blocked), not a transcript. Do not touch "
+            "Premiere, a .prproj, a lease or a live Adobe application. Do not merge, release or install. "
+            f"Model {a['model']}, effort {a['effort']}.")
+
+
+def dispatch(tasks, host="auto", ws=None, pol=None, env=None):
+    pol = pol or policy_with()
+    host = detect_host(env) if host == "auto" else host
+    if host not in HOSTS:
+        raise PlanError(f"unknown host {host!r}")
+    res = plan([dict(t) for t in tasks], ws=ws, pol=pol)
+    sequential = host == "none"
+    by_id = {t["id"]: t for t in tasks}
+    items = {}
+    for wi, w in enumerate(res["waves"], 1):
+        for tid in w["inline_first"] + [i for b in w["delegated_batches"] for i in b]:
+            a = res["assignments"][tid]
+            mode = "inline" if sequential or a["strategy"] == "inline" else "delegate"
+            items[tid] = dict(id=tid, wave=wi, mode=mode, model=a["model"], effort=a["effort"], why=a["why"],
+                              depends_on=by_id[tid].get("depends_on") or [], status="pending",
+                              prompt=worker_prompt(by_id[tid], a, pol) if mode == "delegate" else None)
+    return dict(schema=SCHEMA, host=host, host_call=HOSTS[host],
+                fallback=("delegation is unavailable here: every task runs inline in dependency order, one at a time"
+                          if sequential else None),
+                max_concurrent=1 if sequential else res["max_concurrent_workers"],
+                skipped=res["skipped"], waiting=res["waiting"], items=items)
+
+
+def runnable(state):
+    items = state["items"]
+    running = [i for i in items.values() if i["status"] == "running"]
+    room = state["max_concurrent"] - sum(1 for i in running if i["mode"] == "delegate")
+    out, inline_busy = [], any(i["mode"] == "inline" for i in running)
+    for i in sorted(items.values(), key=lambda x: (x["wave"], x["id"])):
+        if i["status"] != "pending" or any(items[d]["status"] != "done" for d in i["depends_on"] if d in items):
+            continue
+        if any(items[d]["status"] == "failed" for d in i["depends_on"] if d in items):
+            continue
+        if i["mode"] == "inline":
+            if not inline_busy and not out and not running:
+                out.append(i["id"])
+                inline_busy = True
+        elif room > 0 and not inline_busy:
+            out.append(i["id"])
+            room -= 1
+    return out
+
+
+def status(state):
+    c = {}
+    for i in state["items"].values():
+        c[i["status"]] = c.get(i["status"], 0) + 1
+    return dict(schema=SCHEMA, host=state["host"], total=len(state["items"]), counts=c, next=runnable(state),
+                blocked=[i["id"] for i in state["items"].values() if i["status"] == "pending"
+                         and any(state["items"][d]["status"] == "failed" for d in i["depends_on"] if d in state["items"])],
+                complete=all(i["status"] == "done" for i in state["items"].values()))
+
+
+def ledger(project, action, tid, note=None):
+    """Mirror a delegated task in the session task ledger so an abandoned worker is found and reclaimed. Best effort:
+    a ledger that cannot be written is reported, never silently ignored, and never blocks the work."""
+    import subprocess
+    cmd = [sys.executable, str(Path(__file__).resolve().parent / "session.py"), "task", action, "--project", str(project),
+           "--id", tid] + (["--note", note[:200]] if note else [])
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        return "recorded" if r.returncode == 0 else f"ledger refused: {(r.stdout + r.stderr).strip()[-160:]}"
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"ledger unavailable: {e}"
+
+
+def load_state(path):
+    return json.loads(Path(path).read_text())
+
+
+def save_state(path, state):
+    tmp = Path(str(path) + ".tmp")
+    tmp.write_text(json.dumps(state, indent=1))
+    os.replace(tmp, path)
+
+
+def mark(state, tid, new, summary=None):
+    if tid not in state["items"]:
+        raise PlanError(f"no task {tid!r}")
+    legal = {"running": ("pending",), "done": ("running", "pending"), "failed": ("running", "pending")}
+    if state["items"][tid]["status"] not in legal[new]:
+        raise PlanError(f"{tid} is {state['items'][tid]['status']}, cannot become {new}")
+    state["items"][tid]["status"] = new
+    if summary:
+        state["items"][tid]["summary"] = summary[:500]
+    return state
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -191,6 +306,20 @@ def main(argv=None):
     p.add_argument("--json", action="store_true")
     l = sub.add_parser("limits")
     l.add_argument("--json", action="store_true")
+    d = sub.add_parser("dispatch", help="plan, then write the run state with host-native delegation or the fallback")
+    d.add_argument("tasks")
+    d.add_argument("--state", required=True)
+    d.add_argument("--host", default="auto", choices=["auto", *HOSTS])
+    d.add_argument("--policy")
+    for n in ("next", "status"):
+        x = sub.add_parser(n)
+        x.add_argument("--state", required=True)
+    for n in ("start", "done", "fail"):
+        x = sub.add_parser(n)
+        x.add_argument("--state", required=True)
+        x.add_argument("id")
+        x.add_argument("--summary")
+        x.add_argument("--project", help="also record delegated tasks in this production's session task ledger")
     a = ap.parse_args(argv)
     pol = policy_with(json.loads(Path(a.policy).read_text()) if getattr(a, "policy", None) else None)
     try:
@@ -199,6 +328,24 @@ def main(argv=None):
             n, why = concurrency(ws, pol)
             out = dict(max_concurrent_workers=n, reasons=why, workstation=ws)
             print(json.dumps(out, indent=1) if a.json else f"workers: {n}" + "".join(f"\n  {w}" for w in why))
+            return 0
+        if a.cmd == "dispatch":
+            st = dispatch(json.loads(Path(a.tasks).read_text()), a.host, pol=pol)
+            save_state(a.state, st)
+            print(json.dumps(dict(status(st), host_call=st["host_call"], fallback=st["fallback"]), indent=1))
+            return 0
+        if a.cmd in ("next", "status", "start", "done", "fail"):
+            st = load_state(a.state)
+            if a.cmd in ("start", "done", "fail"):
+                mark(st, a.id, dict(start="running", done="done", fail="failed")[a.cmd], a.summary)
+                save_state(a.state, st)
+                if a.project and st["items"][a.id]["mode"] == "delegate":
+                    print("ledger: " + ledger(a.project, dict(start="start", done="done", fail="done")[a.cmd], a.id,
+                                              a.summary or st["items"][a.id]["why"]), file=sys.stderr)
+            if a.cmd == "next":
+                print(json.dumps([dict(st["items"][i]) for i in runnable(st)], indent=1))
+            else:
+                print(json.dumps(status(st), indent=1))
             return 0
         res = plan(json.loads(Path(a.tasks).read_text()), pol=pol)
     except PlanError as e:

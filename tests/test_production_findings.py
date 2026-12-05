@@ -22,16 +22,27 @@ class AudioKeys(tb.Base):
         seq = next(q for q in self.fake()["sequences"] if q["name"] == name)
         return next(c for c in seq["clips"] if c["name"] == "song.wav" and c["trackType"] == "audio").get("volumeKeys", [])
 
-    def test_a_key_rejected_at_a_clip_boundary_stops_with_a_resumable_recipe(self):
+    def test_a_key_rejected_at_a_clip_boundary_is_recovered_automatically_in_a_normal_build(self):
         rc, out, err = self.build(FAKE_KEY_BOUNDARY="yes")
+        self.assertEqual(rc, 0, out + err)
+        events = [r["ev"] for r in self.journal("Test v01")]
+        self.assertIn("key-boundary-rejected", events)
+        self.assertIn("key-guard-auto", events)
+        keys = self.song_keys()
+        self.assertTrue(keys)
+        seq = next(q for q in self.fake()["sequences"] if q["name"] == "Test v01")
+        self.assertEqual(len([c for c in seq["clips"] if c["name"] == "song.wav"]), 1)
+
+    def test_a_key_rejected_at_a_clip_boundary_stops_with_a_resumable_recipe_when_auto_is_off(self):
+        rc, out, err = self.build("--no-auto-guard", FAKE_KEY_BOUNDARY="yes")
         self.assertEqual(rc, 2, out + err)
         self.assertIn("--resume --repair --key-guard-frames 1", err)
         self.assertTrue([r for r in self.journal("Test v01") if r.get("ev") == "key-boundary-rejected"])
-        rc, out, err = self.build("--resume", FAKE_KEY_BOUNDARY="yes")
+        rc, out, err = self.build("--resume", "--no-auto-guard", FAKE_KEY_BOUNDARY="yes")
         self.assertNotEqual(rc, 0, "without the guard the same key is rejected again")
 
     def test_the_guard_keeps_keys_inside_and_the_half_configured_clip_is_repaired_on_resume(self):
-        rc, out, err = self.build(FAKE_KEY_BOUNDARY="yes")
+        rc, out, err = self.build("--no-auto-guard", FAKE_KEY_BOUNDARY="yes")
         self.assertEqual(rc, 2)
         rc, out, err = self.build("--resume", "--repair", "--key-guard-frames", "1", FAKE_KEY_BOUNDARY="yes")
         self.assertEqual(rc, 0, out + err)

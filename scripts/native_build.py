@@ -182,6 +182,10 @@ def audio_automation_values(item):
             numeric(fout, "fout", minimum=0), envelope)
 
 
+class BoundaryRejected(BuildError):
+    """The connector refused a Volume key at a clip boundary: place_audio recovers once by itself."""
+
+
 BOUNDARY_WORDS = re.compile(r"boundar|at the (?:start|end) of the clip|clip edge|exactly at", re.I)
 
 
@@ -1683,7 +1687,23 @@ class Builder:
         if not keys and not volume_db_matches(current.get("volumeDb"), gain):
             raise BuildError(f"audio clip {cid}: static Volume differs from planned {gain} dB", 2)
 
-    def place_audio(self, key, x, track):
+    def place_audio(self, key, x, track, recovered=False):
+        try:
+            return self.place_audio_once(key, x, track)
+        except BoundaryRejected as e:
+            if recovered or getattr(self.a, 'no_auto_guard', False):
+                raise
+            # automatic recovery, once: keys stay one frame inside the clip from now on, the half-configured clip is
+            # placed again by the targeted repair, and both are on the journal
+            self.a.key_guard_frames = 1
+            self.j.append(ev="key-guard-auto", frames=1, key=key, reason=str(e)[:160])
+            was, self.repair = self.repair, True
+            try:
+                return self.place_audio(key, x, track, recovered=True)
+            finally:
+                self.repair = was
+
+    def place_audio_once(self, key, x, track):
         a = self.a
         res = self.place(key, "audio", x, track)
         cid = res["clipId"]
@@ -1708,7 +1728,7 @@ class Builder:
                         except (BuildError, prc.ClientError) as e:
                             if BOUNDARY_WORDS.search(str(e)) and not getattr(a, "key_guard_frames", 0):
                                 self.j.append(ev="key-boundary-rejected", clipId=cid, time=t, message=str(e)[:200])
-                                raise BuildError(f"the connector rejected a Volume key at {t:.4f}s next to a clip boundary "
+                                raise BoundaryRejected(f"the connector rejected a Volume key at {t:.4f}s next to a clip boundary "
                                                  f"({str(e)[:120]}). The clip now holds a partial curve: run again with "
                                                  "--resume --repair --key-guard-frames 1 (keys stay one frame inside the "
                                                  "clip; the repair places that clip again)", 2)
@@ -2059,7 +2079,7 @@ class Builder:
         self.setup_tracks(vt, at, nv, na, first=first)
         for k in diff["removed"] + diff["changed"] + diff["moved"]:
             cid = mapping[f"{k[0]}:{k[1]}"]
-            self.guard_host()
+            self.boundary([])                  # host gate and the --max-ops bound apply to removals like to placements
             self.verify_active()
             self.step(f"u:rm:{k[0]}:{k[1]}", {"clipId": cid},
                       lambda cid=cid: self.call("remove_clip", clipId=cid, includeLinked=False) and {} or {},
@@ -2207,6 +2227,8 @@ def main(argv=None):
                     help="continue an interrupted build or update: read Premiere's real state (items, sequence, "
                          "timeline), reconcile it with the journal and the plan, skip what is verifiably there, and "
                          "continue from the first missing step. Required after any exit 4/5/7 and whenever a journal exists")
+    ap.add_argument("--no-auto-guard", dest="no_auto_guard", action="store_true",
+                    help="do not recover by itself from a Volume key rejected at a clip boundary")
     ap.add_argument("--key-guard-frames", type=int, default=0,
                     help="keep the first and last Volume key this many frames inside each audio clip (use 1 after a "
                          "connector rejection of a key at a clip boundary)")

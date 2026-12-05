@@ -130,6 +130,50 @@ class Retention(Base):
         with self.assertRaisesRegex(R.Refused, "same volume"):
             R.purge(self.root, same, yes=True)
 
+    def test_a_file_another_production_depends_on_is_never_held(self):
+        shared = os.path.realpath(self.root / "exports" / "Film v02.mp4")
+        plan = R.build_plan(self.root, others={shared: "Other Film"})
+        self.assertIn("referenced by another production (Other Film)", plan["protected"]["exports/Film v02.mp4"])
+        self.assertNotIn("exports/Film v02.mp4", [h["path"] for h in plan["hold"]])
+
+    def test_other_productions_are_found_under_the_active_roots_and_their_projects_are_read(self):
+        active = self.tmp / "active"
+        other = active / "Other Film"
+        (other / ".film-editor").mkdir(parents=True)
+        victim = os.path.realpath(self.root / "exports" / "Film v02.mp4")
+        (other / "Other.prproj").write_text(f"<Project><FilePath>{victim}</FilePath></Project>")
+        got = R.other_production_refs(self.root, active_roots=[str(active)])
+        self.assertEqual(got.get(victim), "Other Film")
+        (other / "Broken.prproj").write_bytes(b"\x1f\x8b not gzip at all")
+        self.assertIsInstance(R.other_production_refs(self.root, active_roots=[str(active)]), dict)
+
+    def test_purge_needs_a_validated_current_version_and_a_named_or_configured_archive(self):
+        R.apply_hold(R.build_plan(self.root), yes=True)
+        with self.assertRaisesRegex(R.Refused, "no archive root"):
+            R.purge(self.root, None, yes=True)
+        self.reload()
+        for v in self.doc["films"]["*"]["versions"].values():
+            v.pop("validated", None)
+        self.save()
+        archive = self.tmp / "archive"
+        archive.mkdir()
+        with self.assertRaisesRegex(R.Refused, "no validated current version"):
+            R.purge(self.root, archive, yes=True, same_volume=lambda a, b: False)
+
+    def test_the_default_archive_comes_from_the_configured_archive_role_root(self):
+        cfg = self.tmp / "roots.json"
+        cfg.write_text(json.dumps({"roots": [{"path": str(self.tmp / "arch"), "kind": "internal", "role": "archive"}]}))
+        old = os.environ.get("SPLICE87_STORAGE_ROOTS")
+        try:
+            os.environ["SPLICE87_STORAGE_ROOTS"] = str(cfg)
+            got = R.configured_archive(self.root)
+        finally:
+            if old is None:
+                os.environ.pop("SPLICE87_STORAGE_ROOTS", None)
+            else:
+                os.environ["SPLICE87_STORAGE_ROOTS"] = old
+        self.assertEqual(got, self.tmp / "arch" / "Film")
+
     def test_an_approved_version_and_a_production_without_records(self):
         self.reload()
         self.doc["films"]["*"]["versions"]["v02"]["approved"] = True

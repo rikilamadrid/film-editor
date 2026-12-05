@@ -31,7 +31,21 @@ of the other's registry or review.
 
 4. **Studio Evolution does not pick techniques.** A failing `feature-missing` says the brief asked for something the
    plan does not show; choosing how to deliver it is Creative Lab's.
-5. **Known overlap, to reconcile once both land.** `story_review.py qa` checks that a title has an entrance, an exit
-   and enough reading time (`--min-dwell-wps`). `motion_lifecycle.py audit` owns the authoritative reading-time rule
-   (1.0 s + 0.3 s per word) and graphic variety. Until they are merged, the QA check is a plan-level backstop with a
-   configurable rate; after, it should call the lifecycle module's rule instead of keeping its own.
+5. **Reading time: one rule, Creative Lab's.** `story_review.py qa` calls `motion_lifecycle.reading_time` (1.0 s + 0.3 s
+   per word) for the title-dwell finding, so the two checks cannot disagree. `--min-dwell-wps N` is an explicit
+   director-set override that replaces it; nothing else changes the rate. Graphic variety stays with `motion_lifecycle.py audit`.
+
+
+## Orchestration interface for Studio Experience (Harness C)
+
+`orchestrate_plan.py` exposes four stable commands and one file. Studio Experience (onboarding, command routing, first-run configuration, status, resume) should call them, not re-implement them:
+
+| Need | Call | Contract |
+|---|---|---|
+| Is delegation possible here? How many workers? | `orchestrate_plan.py limits --json` | `max_concurrent_workers`, reasons, workstation sample (read-only) |
+| Start a run | `orchestrate_plan.py dispatch TASKS.json --state FILE [--host auto]` | writes the run state; prints `status` plus `host_call` and `fallback` |
+| What may start now | `orchestrate_plan.py next --state FILE` | list of items with `mode` (`delegate`/`inline`), model, effort, prompt |
+| Status / resume | `orchestrate_plan.py status --state FILE` | `{schema: "orchestration/1", host, total, counts, next, blocked, complete}` |
+| Record progress | `start` / `done` / `fail` `--state FILE ID [--project ROOT]` | legal transitions only; `--project` mirrors delegated tasks into `session.py task` |
+
+Rules for callers: the state file is the only source of truth for what ran (resume reads it, never re-plans), schema changes bump `orchestration/N`, a first-run configuration may set the tier/model policy through `--policy` only, and Premiere work is never delegated whatever the caller asks. The file lives in the production's `.film-editor/`, next to the build journal.

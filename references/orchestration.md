@@ -12,7 +12,15 @@ Start work as dependencies clear. While the Premiere owner edits or exports, wor
 
 ## Plan the delegation first (default)
 
-Before delegating, run `python3 scripts/orchestrate_plan.py plan TASKS.json` (and `limits` for the workstation alone). It chooses for each task, from its signals and the host's memory pressure, swap and CPUs: inline or a worker, the routine tier at medium effort (the complex tier only for genuinely complex work, low effort for mechanical work), the dependency waves, and at most three workers at once (fewer under memory pressure, none beyond the orchestrator when it is critical). It drops duplicated work (same `key`, or an output already current for its inputs), gives each worker a bounded context and a conclusion-only return, and says not to poll: wait for completion notifications, with a heartbeat of at least 1200 s as a fallback. Premiere work is always the lease holder's, inline. Record each delegated worker with `session.py task` so an orphan is found and reclaimed. The plan is advice about method; it never spawns anything.
+Before delegating, run `python3 scripts/orchestrate_plan.py dispatch TASKS.json --state .film-editor/orchestration.json` (`plan` shows the same decisions without writing state; `limits` shows the workstation alone). It detects the host (`--host auto`: Claude Code, Codex, or none) and writes a run state that names the native delegation call for that host, or, where delegation is unavailable, an efficient sequential fallback: every task inline, in dependency order, one at a time, with the reason recorded. It chooses for each task, from its signals and the host's memory pressure, swap and CPUs: inline or a worker, the routine tier at medium effort (the complex tier only for genuinely complex work, low effort for mechanical work), the dependency waves, and at most three workers at once (fewer under memory pressure, none beyond the orchestrator when it is critical). It drops duplicated work (same `key`, or an output already current for its inputs), gives each worker a bounded context and a conclusion-only return, and says not to poll: wait for completion notifications, with a heartbeat of at least 1200 s as a fallback. Premiere work is always the lease holder's, inline.
+
+Run loop (the orchestrator, one step at a time):
+1. `orchestrate_plan.py next --state S` lists what may start now (dependencies done, concurrency respected, an inline task only when nothing else runs).
+2. Start each with the host's own mechanism (Claude Code: the Agent tool with the listed model and `run_in_background`; Codex: a sub-agent; no delegation: do it yourself), then `start --state S ID [--project ROOT]`. With `--project`, a delegated task is also recorded in the session task ledger (`session.py task`), so an orphan is found and reclaimed.
+3. On completion, `done --state S ID --summary "..."` (or `fail`). A failed task blocks its dependants, which `status` names; nothing is started on a guess.
+4. `status --state S` is the one machine-readable view (`schema orchestration/1`: counts, next, blocked, complete) that guided onboarding, command routing and resume read: they never need to parse the plan.
+
+The plan is advice about method; the state file is the record of what ran. Neither spawns anything by itself.
 
 ## Standard production workstreams
 

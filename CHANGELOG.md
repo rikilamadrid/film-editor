@@ -8,6 +8,16 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+### Added (acceptance-gap audit of issue #47)
+
+- Orchestration is operational: `orchestrate_plan.py dispatch/next/start/done/fail/status` with host detection (Claude Code, Codex, none), host-native delegation instructions, a sequential fallback when delegation is unavailable, a run state `orchestration/1` for Studio Experience, and optional mirroring into the session task ledger.
+- A Volume key rejected at a clip boundary is recovered automatically in a normal build (guard of one frame plus targeted repair of that clip, journaled as `key-guard-auto`); `--no-auto-guard` restores the stop-and-recipe behaviour.
+- The removal loop of a surgical update now honours `--max-ops` and the host gate; a fake that switches the active sequence mid-build (`FAKE_SWITCH_AT`) proves a build halts without writing to the other sequence.
+- Background and under-picture items are checked for presence like any other picture.
+- Retention protects files another production depends on, takes the archive from the configured archive-role root, and refuses to purge unless a validated current version remains.
+- `story_review.py qa` uses Creative Lab's `motion_lifecycle.reading_time`; `--min-dwell-wps` is an explicit override only.
+- `references/native-acceptance-plan.md`: one consolidated native acceptance run for a disposable production.
+
 ### Added (production findings as checks and recoveries)
 
 - `--key-guard-frames` and a journaled stop with a resumable recipe for Volume keys rejected at clip boundaries; `--resume --repair` re-places an audio clip whose Volume keys differ from the plan; `source-too-short` preflight for moving sources shorter than their slot; panel entrance and exit mismatch in story QA; `cue_audit` in build reports and `media_presence.py cues`.

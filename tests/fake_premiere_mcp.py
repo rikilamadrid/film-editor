@@ -25,6 +25,8 @@ Behaviour from the environment:
   FAKE_PROJECT_PATH  the open project's path (default /tmp/sandbox.prproj)
   FAKE_OTHER_OPEN  a second open project's name
   FAKE_DUPLICATE  an item name that exists twice (in two bins)
+  FAKE_SWITCH_AT 'N': after the Nth mutation another sequence becomes active (the director clicked another tab)
+  FAKE_SWITCH_AT    'N': after the Nth mutation another sequence becomes active (the director clicked another tab)
   FAKE_NO_ACTIVATE  'yes': set_active_sequence does nothing
   FAKE_TRACK_DB   starting volume of every audio track, dB
   FAKE_SEQUENCE   name of an existing sequence (4 audio tracks) for export/finish tests
@@ -459,6 +461,11 @@ for line in sys.stdin:
             if state["mutations"] == int(os.environ.get("FAKE_LEASE_LOSE_AFTER", "0")) and os.environ.get("FAKE_LEASE_FILE"):
                 with open(os.environ["FAKE_LEASE_FILE"], "w") as f:
                     f.write("lost")
+        if mutating and state["mutations"] == int(os.environ.get("FAKE_SWITCH_AT", "0")):
+            if not any(q["name"] == "Other (switched to)" for q in state["sequences"]):
+                state["sequences"].insert(0, {"name": "Other (switched to)", "id": "other", "videoTracks": 1,
+                                              "audioTracks": 1, "clips": [], "fps": 30})
+            state["active"] = "Other (switched to)"
         save_state()
         if mutating and state["mutations"] == int(os.environ.get("FAKE_HANG_AT", "0")):
             hang()                          # applied and saved, never answered: the director sees a timeout

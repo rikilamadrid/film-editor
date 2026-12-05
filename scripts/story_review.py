@@ -3,7 +3,7 @@
 
 Standard library only (ffmpeg only for `extracts`). Two halves:
 
-  story_review.py qa PLAN [--pkg SPEC ...] [--min-dwell-wps 3.0] [--json]
+  story_review.py qa PLAN [--pkg SPEC ...] [--min-dwell-wps N] [--json]
       Deterministic checks on the native plan: story details cropped out of frame, titles that cover a story detail
       or sit outside the mobile safe area, titles too small for a phone, titles without an entrance and exit,
       graphics that outlive or never had a picture, pacing extremes and monotony, narrative beats missing or out of
@@ -157,7 +157,16 @@ def panel_findings(plan, pictures, graphics):
     return out
 
 
-def qa(plan, pictures, graphics, wps=3.0):
+def needed_reading(words, wps=None):
+    """Seconds a title of `words` words must stay up. Creative Lab's rule (motion_lifecycle.reading_time) is the
+    authority; an explicit --min-dwell-wps (a director's own rate) replaces it, never silently."""
+    if wps:
+        return max(MIN_DWELL_FLOOR, words / wps)
+    import motion_lifecycle
+    return motion_lifecycle.reading_time(words)
+
+
+def qa(plan, pictures, graphics, wps=None):
     W, H = plan["size"]
     vertical = H > W
     out = []
@@ -218,8 +227,8 @@ def qa(plan, pictures, graphics, wps=3.0):
                     out.append(finding("title-lifecycle", "fail", f"title has no {'entrance' if key == 'in' else 'exit'} "
                                        "animation: it pops on or off", gid, g["t0"]))
             words = g.get("words")
-            if words and g["t1"] - g["t0"] < max(MIN_DWELL_FLOOR, words / wps):
-                out.append(finding("title-dwell", "fail", f"{words} words need {max(MIN_DWELL_FLOOR, words / wps):.1f}s, "
+            if words and g["t1"] - g["t0"] + 1e-6 < needed_reading(words, wps):
+                out.append(finding("title-dwell", "fail", f"{words} words need {needed_reading(words, wps):.1f}s, "
                                    f"on screen {g['t1'] - g['t0']:.1f}s", gid, g["t0"]))
             if g.get("in") and g.get("out") and g["in"] + g["out"] > g["t1"] - g["t0"] + EDGE:
                 out.append(finding("title-lifecycle", "fail", "entrance and exit are longer than the title", gid, g["t0"]))
@@ -391,7 +400,8 @@ def main(argv=None):
     q = sub.add_parser("qa")
     q.add_argument("plan")
     q.add_argument("--pkg", action="append", default=[])
-    q.add_argument("--min-dwell-wps", type=float, default=3.0)
+    q.add_argument("--min-dwell-wps", type=float, default=None,
+                   help="words per second to require instead of Creative Lab's reading-time rule (1.0 s + 0.3 s per word)")
     q.add_argument("--json", action="store_true")
     i = sub.add_parser("review-init")
     i.add_argument("--export", required=True)

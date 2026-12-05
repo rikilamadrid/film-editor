@@ -235,8 +235,8 @@ def covered(spans, t0, t1):
 
 def picture_items(plan_or_items):
     items = plan_or_items.get("video") if isinstance(plan_or_items, dict) else plan_or_items
-    return [v for v in items or [] if v.get("kind") in PICTURE_KINDS and v.get("src")
-            and not v.get("under_picture") and v.get("role") != "background"]
+    # background and under-picture items count: when one is missing the frame shows black (or the layer below)
+    return [v for v in items or [] if v.get("kind") in PICTURE_KINDS and v.get("src")]
 
 
 def check_timeline(items, clips, project_ids=None):

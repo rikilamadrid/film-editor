@@ -141,8 +141,43 @@ def in_working_tree(root, p):
     return (root / ".git").exists()
 
 
-def build_plan(root, film=None, now=None):
+def other_production_refs(root, active_roots=None):
+    """{absolute path: production name} of every file another production's Premiere projects reference. Other
+    productions are the folders under the configured active-productions roots that hold their own .film-editor.
+    A project that cannot be read refuses the plan: a shared file is never held on a guess."""
     root = Path(root).resolve()
+    if active_roots is None:
+        try:
+            import production_roots
+            active_roots = production_roots.active_paths()
+        except Exception:
+            active_roots = []
+    import storage
+    out = {}
+    for base in active_roots:
+        try:
+            kids = sorted(Path(base).iterdir())
+        except OSError:
+            continue
+        for k in kids:
+            try:
+                k = k.resolve()
+            except OSError:
+                continue
+            if k == root or root in k.parents or k in root.parents or not (k / ".film-editor").is_dir():
+                continue
+            try:
+                for ref in storage.referenced_paths(k):
+                    out.setdefault(os.path.realpath(ref), k.name)
+            except Exception as e:
+                raise Refused(f"cannot read the Premiere projects of the production {k.name} ({e}); nothing is held "
+                              "while another production's dependencies are unknown")
+    return out
+
+
+def build_plan(root, film=None, now=None, others=None):
+    root = Path(root).resolve()
+    others = other_production_refs(root) if others is None else others
     now = now or time.time()
     doc = load(root)
     classes = classify(root, doc, film)
@@ -168,6 +203,8 @@ def build_plan(root, film=None, now=None):
                     why = "also an artifact of a kept version"
                 elif rel in referenced:
                     why = "referenced by a Premiere project of this production"
+                elif os.path.realpath(p) in others:
+                    why = f"referenced by another production ({others[os.path.realpath(p)]})"
                 elif in_working_tree(root, p):
                     why = "inside a git working tree (engineering work), never held"
                 elif p.is_symlink():
@@ -229,11 +266,34 @@ def same_volume(a, b):
     return os.stat(a).st_dev == os.stat(b).st_dev
 
 
-def purge(root, archive_root, yes=False, same_volume=same_volume):
-    """Delete held files, but only those the archive holds identically (size and SHA-256). Others stay held."""
-    root, archive_root = Path(root).resolve(), Path(archive_root).resolve()
+def configured_archive(root):
+    """The configured archive-role root's folder for this production, or None. Never invented: no configuration,
+    no default archive."""
+    try:
+        import production_roots
+        for r in production_roots.configured():
+            if r["role"] == "archive":
+                return Path(r["path"]) / Path(root).resolve().name
+    except Exception:
+        pass
+    return None
+
+
+def purge(root, archive_root=None, yes=False, same_volume=same_volume):
+    """Delete held files, but only those the archive holds identically (size and SHA-256). Others stay held. Needs a
+    validated current version to remain (the film is recoverable without what is deleted) and an archive that is
+    configured or named, available and on another volume."""
+    root = Path(root).resolve()
+    archive_root = Path(archive_root).resolve() if archive_root else configured_archive(root)
+    if archive_root is None:
+        raise Refused("no archive root: name one with --archive-root or configure an archive-role storage root")
     if not yes:
         raise Refused("pass --yes to delete; nothing deleted")
+    if not any(r["role"] == "current" for rows in classify(root, load(root)).values() for r in rows):
+        raise Refused("no validated current version is recorded: nothing is deleted until the film is recoverable "
+                      "from a validated master")
+    if problems := guard(root):
+        raise Refused("; ".join(problems))
     if not archive_root.is_dir():
         raise Refused(f"archive root {archive_root} is not available")
     if root in archive_root.parents or archive_root == root or archive_root in root.parents:
@@ -317,7 +377,7 @@ def main(argv=None):
     h.add_argument("--yes", action="store_true")
     pg = sub.add_parser("purge")
     pg.add_argument("--project", required=True)
-    pg.add_argument("--archive-root", required=True)
+    pg.add_argument("--archive-root", help="default: the configured archive-role storage root")
     pg.add_argument("--yes", action="store_true")
     a = ap.parse_args(argv)
     try:

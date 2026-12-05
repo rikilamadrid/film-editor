@@ -121,5 +121,70 @@ class Cli(unittest.TestCase):
             self.assertEqual(run("plan", str(f)).returncode, 2)
 
 
+class Dispatch(unittest.TestCase):
+    TASKS = [task("r1", kind="research", tokens=9000), task("r2", kind="research", tokens=9000),
+             task("impl", kind="implement", depends_on=["r1", "r2"], tokens=9000),
+             task("pp", kind="premiere", needs_premiere=True, depends_on=["impl"])]
+    WS = dict(cpus=8, pressure=1, swap_used_mb=0, observed=True)
+
+    def make(self, host):
+        return op.dispatch([dict(t) for t in self.TASKS], host=host, ws=None)
+
+    def test_a_claude_code_host_delegates_through_the_agent_tool_with_bounded_prompts(self):
+        st = self.make("claude-code")
+        self.assertEqual(st["host_call"]["mechanism"], "Agent tool")
+        r1 = st["items"]["r1"]
+        if r1["mode"] == "delegate":
+            self.assertIn("Do not touch Premiere", r1["prompt"])
+        self.assertEqual(st["items"]["pp"]["mode"], "inline", "Premiere work is never delegated")
+
+    def test_no_host_means_everything_sequential_in_dependency_order_one_at_a_time(self):
+        st = self.make("none")
+        self.assertEqual(st["max_concurrent"], 1)
+        self.assertTrue(st["fallback"])
+        self.assertTrue(all(i["mode"] == "inline" for i in st["items"].values()))
+        order = []
+        while True:
+            nxt = op.runnable(st)
+            if not nxt:
+                break
+            self.assertEqual(len(nxt), 1)
+            order.append(nxt[0])
+            op.mark(st, nxt[0], "running")
+            op.mark(st, nxt[0], "done")
+        self.assertEqual(order[-2:], ["impl", "pp"])
+        self.assertTrue(op.status(st)["complete"])
+
+    def test_a_failed_dependency_blocks_its_dependants_and_nothing_else_starts_them(self):
+        st = self.make("none")
+        op.mark(st, "r1", "failed")
+        self.assertNotIn("impl", op.runnable(st))
+        self.assertIn("impl", op.status(st)["blocked"])
+
+    def test_illegal_transitions_are_refused(self):
+        st = self.make("none")
+        op.mark(st, "r1", "done")
+        with self.assertRaises(op.PlanError):
+            op.mark(st, "r1", "running")
+
+    def test_host_detection_from_the_environment(self):
+        self.assertEqual(op.detect_host({"CLAUDECODE": "1"}), "claude-code")
+        self.assertEqual(op.detect_host({"CODEX_HOME": "/x"}), "codex")
+        self.assertEqual(op.detect_host({}), "none")
+
+    def test_the_cli_round_trip_writes_a_state_file_status_reads(self):
+        with tempfile.TemporaryDirectory() as d:
+            f, state = Path(d) / "t.json", Path(d) / "s.json"
+            f.write_text(json.dumps(self.TASKS))
+            run = lambda *a: subprocess.run([sys.executable, str(HERE.parent / "scripts/orchestrate_plan.py"), *a], capture_output=True, text=True)  # noqa: E731
+            r = run("dispatch", str(f), "--state", str(state), "--host", "none")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(json.loads(r.stdout)["schema"], "orchestration/1")
+            nxt = json.loads(run("next", "--state", str(state)).stdout)
+            self.assertEqual(len(nxt), 1)
+            self.assertEqual(run("done", "--state", str(state), nxt[0]["id"], "--summary", "ok").returncode, 0)
+            self.assertEqual(json.loads(run("status", "--state", str(state)).stdout)["counts"]["done"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
