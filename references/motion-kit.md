@@ -60,6 +60,32 @@ Keys: `kit.title_align` (left, center, lower-left), `title_reveal` (mask-up, tra
 
 The style file (`type`, `palette`, `map`, `texture`, `motion`, `annotation`, `photo`, `sound`, `kit`) is plain JSON: edit it, and every later graphic follows. `palette` entries can be used by role name (`subject`, `accent`...). `style` refuses a style whose hash (palette, type, map) equals the previous film's in `FILM_EDITOR_HOME/style-history.jsonl`; `--allow-same` is the director's explicit word. Relief maps are graded per family with `map.rasterAdjust`, never shipped as the raw raster.
 
+## Map treatments
+
+A **treatment** is the cartographic language of a film's maps, chosen separately from the identity family (`scripts/map_treatments.py`). The family keeps the film's type, motion, photos and sound; the treatment sets the map's palette roles (ground, land, water, ink; the story colours keep the film's hues), label style, texture, line weights and motion tempo hints. Natural Earth only (public domain), existing renderer features only.
+
+| Treatment | For | Look |
+|---|---|---|
+| `minimal-editorial` | explainers, interviews, neutral orientation | near-white flat map, thin borders, tracked caps, small push |
+| `analogue-atlas` | history, family archives, slow personal films | cream paper, engraved water lines (a generated hatch under the land), ink outlines, serif labels, graticule, cased route |
+| `topographic` | nature, expeditions, overland travel | Natural Earth hillshade banded into steps with contour-like edge lines, multiplied over pale land and blue water |
+| `documentary` | geopolitics, investigations, tense films | dark ground, dimmed relief, glowing subject edge and route, crosshairs, long creep |
+| `vintage-postcard` | holidays, nostalgic travel | warm duotone relief over faded teal sea, postal red and blue, stamp labels (typed caps on a paper plate in a ruled border), deckled border |
+| `contemporary-infographic` | explainers, data, comparisons | solid fills, ground-coloured borders, heavy sans plates, no texture, crisp tempo |
+
+```
+motion_kit.py treatments                                              # the list
+motion_kit.py treatments --family archive-desk --tone nostalgic      # the motivated default, the runner-up and why
+motion_kit.py style --family travel-journal --film-type travel --tone calm --map-treatment auto --out editing/art-direction.json
+```
+
+- **Where it is set.** `map.treatment` in the style: a name, `auto` (chosen at render time from the style's family, `film_type` and `motion.tone` plus the content's `purpose`) or unset (the family's own map, as before). `style --map-treatment auto` fixes the choice once for the film and records `map.treatment_reasons`. Content `"treatment"` overrides one graphic. Applies to `route_map`, `region_highlight`, `globe_zoom` and `map_window`.
+- **Selection.** `choose_treatment(family, film_type, tone, purpose)` scores a small table (family, film type, tone and purpose each vote) and returns the winner, the runner-up and the reasons: archive-desk or nostalgic leans analogue-atlas or vintage-postcard; explainer or neutral leans minimal-editorial or contemporary-infographic; night-atlas or tense leans documentary; nature or `purpose: terrain` leans topographic. Unknown inputs are reported, not guessed.
+- **Consistent, not identical.** One film keeps one treatment for all its maps unless a graphic's `purpose` differs; content `"index"` picks a small variant (hatch direction, marker, glow radius, tint, deckle) so consecutive maps are not copies.
+- **Vertical is composed.** Each treatment has its own 9:16 rules (label scale 1.06-1.16, side order: stacked above/below for most), on top of the kit's own vertical framing; the view and the label layout differ from the horizontal, never a crop.
+- **Honesty.** A treatment never changes geography: views, borders, highlighted names, places, routes and markers are identical under every treatment (tested); a symbolic route stays dashed. The manifest carries `map_treatment` (name, variant, reasons when chosen) and the attribution. **Topographic is not an elevation map**: the kit has Natural Earth shaded relief, not elevation, so it bands the hillshade and traces the band edges with ffmpeg (blur, quantise, edge detect) into `FILM_EDITOR_HOME/cache/geodata-derived/`, named by the source raster's SHA-256; the manifest says "stepped shading, not elevation contours". Never caption heights from it.
+- **Not built.** No urban treatment: Natural Earth stops at populated-place points and country and coast lines (no streets or blocks), and OpenStreetMap data would bring ODbL attribution and share-alike duties. No satellite imagery.
+
 ## Scrim
 
 Overlay text (title, location, lower third, ticker, annotate) sits on a scrim: a feathered rounded rectangle that hugs the measured text block plus padding (64 x 40 px at 1080), blur 26, fading in and out with the text, never a round pool. Default opacity 0.55: 0.38-0.45 measured 3.3-3.9:1 against a bright facade, short of the 4.5:1 the test requires (`test_ink_pool_makes_overlay_text_legible_over_a_bright_frame`), so it was raised only as far as the test needs. `scrim: false` removes it; `scrim: "ground"` uses the style's ground colour (opacity 0.62) with dark ink, for a light family over dark footage (tested over a dark frame, 4.5:1).

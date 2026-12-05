@@ -4,6 +4,8 @@
   motion_kit.py families                              # the identity families
   motion_kit.py style --family NAME [--seed N] [--name FILM] [--allow-same] --out editing/art-direction.json
   motion_kit.py components                            # components and their content schemas
+  motion_kit.py treatments [--family F --tone T --film-type X --purpose P --index N] [--json]
+                                                      # map treatments; with inputs, the motivated default and why
   motion_kit.py render COMPONENT --style art-direction.json --content content.json --out graphics/<name>_v01
         [--size 1920x1080 | --vertical] [--fps 30] [--spec-only] [--sfx [--sfx-palette P]] [--seq-in SECONDS] [--no-preview]
   motion_kit.py preview DIR                           # labelled 6-frame contact sheet of a rendered component
@@ -36,6 +38,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import geodata  # noqa: E402
+import map_treatments as mt  # noqa: E402
 import motion_lifecycle as life  # noqa: E402
 import resource_ledger  # noqa: E402
 import storage  # noqa: E402
@@ -405,6 +408,7 @@ def load_style(path):
 
 # ====================================================================== builder
 MIN_TEXT = 30
+BADGE_D, BADGE_TEXT = 64, 40      # numbered map badge: disc diameter and digit size (1080-short-side px)
 SCRIM_OPACITY = 0.55          # a feathered rounded rectangle hugging the text block; raised only as far as the contrast test needs
 SCRIM_GROUND_OPACITY = 0.62   # scrim "ground": the style's ground colour, for light families over dark footage
 SCRIM_PAD = (64.0, 40.0)      # padding around the measured text bounds, in 1080-short-side px
@@ -777,9 +781,14 @@ class K:
         if getattr(self, "paper_over", False):
             lay.append({"id": "paper", "type": "texture", "kind": "paper", "color": mix(self.pal["ground"], "#ffffff", 0.55), "amount": tx["paper"] * 0.7,
                         "seed": int(self.st.get("seed", 0)) + 3, "blend": "multiply"})
+        deckle = (self.st.get("map") or {}).get("deckle") and getattr(self, "out", None) is not None and getattr(self, "treatment", None)
         if tx.get("vignette", 0) > 0:
             vc = "#000000" if not self.light_ground else mix(self.pal["ink"], self.pal["ground"], 0.35)
             lay.append({"id": "vignette", "type": "texture", "kind": "vignette", "amount": tx["vignette"], "softness": 0.75, "color": vc})
+        if deckle:                                       # a deckled postcard border, in a lighter paper colour, over the map
+            name = mt.deckle_frame(self.out / "assets", self.W, self.H, mix(self.pal["ground"], "#ffffff", 0.45), int(self.st["map"].get("deckle_seed", 1)))
+            self.meta.setdefault("assets", []).append({"role": "deckle", "source": "generated", "copy": f"assets/{name}"})
+            lay.append({"id": "deckle", "type": "texture", "kind": "image", "image": f"assets/{name}", "mode": "stretch"})
         if tx.get("grain", 0) > 0:
             lay.append({"id": "grain", "type": "texture", "kind": "grain", "amount": tx["grain"], "size": 1.4,
                         "blend": "overlay" if not self.light_ground else "softLight"})
@@ -2411,16 +2420,39 @@ def countries_path(k, scale):
 def map_ground(k):
     """Map scenes sit on the style's water; paper styles get their fibre over everything (multiply)."""
     k.opaque = True
-    k.bg_override = k.pal["water"] if k.st["map"].get("base") in ("paper", "flat") else k.pal["ground"]
-    k.paper_over = k.st["map"].get("base") == "paper" and k.st["texture"].get("paper", 0) > 0
+    k.bg_override = k.pal["water"] if (k.st["map"].get("base") in ("paper", "flat") or k.st["map"].get("relief_multiply")) else k.pal["ground"]
+    k.paper_over = (k.st["map"].get("base") == "paper" or bool(k.st["map"].get("relief_multiply"))) and k.st["texture"].get("paper", 0) > 0
 
 
 def map_base(k, view, scale, spanlon, spanlat, t_in=0.0, dur_in=1.2, tilt=True, borders=True):
     m, pal = k.st["map"], k.pal
     L = {"type": "geo", "view": view, "geojson": countries_path(k, scale), "z": 1}
     kind = m.get("base", "relief")
-    if kind == "relief" and m.get("relief", "none") != "none":
+    fade = {"opacity": [{"f": k.f(t_in), "v": 0}, {"f": k.f(t_in + dur_in), "v": 1, "ease": "inOutCubic"}]}
+    contours = None
+    if m.get("hatch") and getattr(k, "out", None) is not None:      # engraved water lines: a tiled pattern under the land
+        name = mt.hatch_tile(k.out / "assets", m["hatch"], mix(pal["water"], pal["ink"], 0.55))
+        k.meta.setdefault("assets", []).append({"role": "hatch", "source": "generated", "copy": f"assets/{name}"})
+        k.add({"type": "texture", "kind": "image", "image": f"assets/{name}", "mode": "tile", "tileScale": 1.0, "z": 0,
+               "animate": copy.deepcopy(fade)}, "hatch")
+    relief_over = None
+    if kind == "relief" and m.get("relief", "none") != "none" and m.get("relief_multiply"):
+        # flat land and water underneath, the (graded) relief multiplied over it: the sea keeps its own colour
         rp = geodata.relief_path(m["relief"])
+        if m.get("derive"):
+            rp, contours, rec = mt.derived_relief(m["relief"], int(m["derive"].get("steps", 7)))
+            k.meta["map_treatment_derived"] = rec
+        L["fill"] = pal["land"]
+        L["stroke"] = alpha(pal["ink"], 0.28)
+        relief_over = {"type": "geo", "view": view, "raster": {"image": str(rp), "bounds": geodata.RELIEF_BOUNDS}, "rasterAdjust": m["rasterAdjust"],
+                       "blend": "multiply", "z": 1, "sfx": {"cue": "none"}}
+        k.meta.setdefault("geodata_sources", []).append(str(rp)) if str(rp) not in k.meta.get("geodata_sources", []) else None
+    elif kind == "relief" and m.get("relief", "none") != "none":
+        rp = geodata.relief_path(m["relief"])
+        if m.get("derive"):                              # topographic: banded hillshade plus contour-like step edges (not elevation)
+            bands, contours, rec = mt.derived_relief(m["relief"], int(m["derive"].get("steps", 7)))
+            k.meta["map_treatment_derived"] = rec
+            rp = bands
         L["raster"] = {"image": str(rp), "bounds": geodata.RELIEF_BOUNDS}
         L["rasterAdjust"] = m["rasterAdjust"]
         L["fill"] = "#00000000"
@@ -2429,15 +2461,30 @@ def map_base(k, view, scale, spanlon, spanlat, t_in=0.0, dur_in=1.2, tilt=True, 
     else:
         L["fill"] = pal["land"]
         L["stroke"] = alpha(pal["ink"], 0.42 if kind == "paper" else 0.28)
+    if "border_alpha" in m:                              # a treatment's line weight for the borders
+        L["stroke"] = alpha(pal["ground"] if m.get("border_ground") else (pal["ink"] if k.light_ground else "#ffffff"), m["border_alpha"])
     if not borders:                                     # no emphasis on country lines: the land reads as one mass
         L["stroke"] = "#00000000" if kind == "relief" and m.get("relief", "none") != "none" else L["fill"]
     if m.get("graticule"):
-        step = 5 if spanlat < 25 else (10 if spanlat < 60 else 30)
-        L["graticule"] = {"step": step, "color": alpha(pal["ink"] if k.light_ground else "#ffffff", 0.11), "width": 1, "over": True}
+        step = (5 if spanlat < 25 else (10 if spanlat < 60 else 30)) * int(m.get("graticule_step_mult", 1))
+        L["graticule"] = {"step": step, "color": alpha(pal["ink"] if k.light_ground else "#ffffff", m.get("graticule_alpha", 0.11)), "width": 1, "over": True}
     if tilt and m.get("tiltShift"):
         L["pitch"] = {"deg": 0, "tiltShift": {"focus": 0.55, "width": 0.34, "maxBlur": 7}, "haze": {"color": mix(pal["ground"], "#ffffff", 0.3), "amount": 0.22, "reach": 0.45}}
-    L["animate"] = {"opacity": [{"f": k.f(t_in), "v": 0}, {"f": k.f(t_in + dur_in), "v": 1, "ease": "inOutCubic"}]}
-    return k.add(L, "base")
+    L["animate"] = fade
+    if relief_over is not None:                          # land stroke goes on top of the multiplied relief, not under it
+        stroke, L["stroke"] = L["stroke"], "#00000000"
+        grat = L.pop("graticule", None)
+        base = k.add(L, "base")
+        relief_over["animate"] = copy.deepcopy(fade)
+        k.add(relief_over, "relief")
+        k.add({"type": "geo", "view": view, "geojson": L["geojson"], "fill": "#00000000", "stroke": stroke, "z": 1, "sfx": {"cue": "none"},
+               "animate": copy.deepcopy(fade), **({"graticule": grat} if grat else {})}, "borders")
+    else:
+        base = k.add(L, "base")
+    if contours is not None:
+        k.add({"type": "geo", "view": view, "raster": {"image": str(contours), "bounds": geodata.RELIEF_BOUNDS}, "blend": "multiply", "z": 1,
+               "sfx": {"cue": "none"}, "animate": copy.deepcopy(fade)}, "contours")
+    return base
 
 
 def region_layer(k, view, scale, names, color, t, draw_s, labels=None, glow=True, base="highlight", quiet=False):
@@ -2446,14 +2493,16 @@ def region_layer(k, view, scale, names, color, t, draw_s, labels=None, glow=True
     admin = [geodata.country(n, scale)["admin"] for n in names]
     keys = {"borderDraw": [{"f": k.f(t), "v": 0}, {"f": k.f(t + draw_s), "v": 1, "ease": "inOutCubic"}]}
     gcol = (k.pal["ink"] if not k.light_ground else None)
-    if glow and not quiet and k.st["map"].get("glow"):
+    m = k.st["map"]
+    if glow and not quiet and m.get("glow"):
         k.add({"type": "geo", "view": view, "geojson": countries_path(k, scale), "fill": "#00000000", "stroke": "#00000000", "highlight": admin,
                "highlightColor": "#00000000", "highlightStroke": color, "highlightWidth": 3.0, "z": 1, "sfx": {"cue": "none"},
-               "effects": {"glow": {"color": color, "radius": 11, "intensity": 1.5}},
+               "effects": {"glow": {"color": color, "radius": m.get("glow_radius", 11), "intensity": 1.5}},
                "animate": {"borderDraw": keys["borderDraw"]}}, base + "-edge")
     L = {"type": "geo", "view": view, "geojson": countries_path(k, scale), "fill": "#00000000", "stroke": "#00000000", "highlight": admin,
-         "highlightColor": alpha(color, 0.2 if quiet else 0.3), "highlightStroke": color,
-         "highlightWidth": 2.4 if quiet else 3.4, "z": 1, "sfx": {"cue": "none"},
+         "highlightColor": alpha(color, m.get("highlight_alpha", 0.3) * (0.7 if quiet else 1.0)), "highlightStroke": color,
+         "highlightWidth": (m["highlight_width"] * (0.75 if quiet else 1.0)) if "highlight_width" in m else (2.4 if quiet else 3.4),
+         "z": 1, "sfx": {"cue": "none"},
          "animate": {"borderDraw": keys["borderDraw"],
                      "hi": [{"f": k.f(t + draw_s * 0.55), "v": 0}, {"f": k.f(t + draw_s * 0.55 + 1.3), "v": 1, "ease": "outCubic"}]}}
     if labels:
@@ -2464,7 +2513,12 @@ def region_layer(k, view, scale, names, color, t, draw_s, labels=None, glow=True
 def area_label(k, scale, name, t, color=None, size=40):
     rec = geodata.country(name, scale)
     return {"at": rec["centroid"], "text": rec["admin"].upper(), "f": k.f(t), "dur": k.f(1.4), "size": size, "tracking": 14,
-            "color": k.c(color or "ink"), "font": k.font("label")}
+            "color": k.c(color or "ink"), "font": map_label_font(k)}
+
+
+def map_label_font(k):
+    """The map's label font: a treatment may name one (contemporary-infographic: a heavy sans); otherwise the label role."""
+    return k.st["map"].get("label_font") or k.font("label")
 
 
 def map_markers(k, view, places, color, t0, step=0.32, beacon=True, number0=1):
@@ -2518,9 +2572,10 @@ def map_markers(k, view, places, color, t0, step=0.32, beacon=True, number0=1):
             for ux, uy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                 seg(x + fx_(ux * 26), y + fy_(uy * 26), x + fx_(ux * 44), y + fy_(uy * 44), fi, color, 3, "xh-tick")
         elif shape == "badge":
-            ell(x, y, 48, fi, "badge", fill=color, stroke=ink, width=3)
+            ell(x, y, BADGE_D, fi, "badge", fill=color, stroke=ink, width=3)
             tcol = gnd if contrast(gnd, color) >= contrast("#ffffff", color) else "#ffffff"
-            k.text("label", str(number0 + i), y * k.hu, x=x * k.wu, size=30, align="center", color=tcol, t=fi / k.fps, reveal="none", base="badge-n",
+            tcol = ensure_contrast(tcol, color, 4.5)               # the number must read at a glance, at any output size
+            k.text("display", str(number0 + i), y * k.hu, x=x * k.wu, size=BADGE_TEXT, align="center", color=tcol, t=fi / k.fps, reveal="none", base="badge-n",
                    tracking=0, case="none", shadow={}, maxw=0.1, lines=[str(number0 + i)], extra={"sfx": {"cue": "none"}})
         else:
             raise KitError(f"marker must be dot-ring, pin, crosshair or badge (got {shape!r})")
@@ -2549,16 +2604,26 @@ def route_len_frac(k, view, pts):
 
 
 def label_style(k):
-    mode = k.st["map"].get("labels", "tracked-caps")
+    m = k.st["map"]
+    mode = m.get("labels", "tracked-caps")
     if mode == "hand":
-        return {"role": "hand", "size": 60, "case": "none", "tracking": 0, "sub_size": 32}
-    if mode == "serif-spaced":
-        return {"role": "editorial", "size": 42, "case": "upper", "tracking": 5, "sub_size": 32}
-    if mode == "mono-caps":                              # typed labels, as on an archive index card
-        return {"role": "mono", "size": 36, "case": "upper", "tracking": 3, "sub_size": 32}
-    if mode == "plate":                                  # a flat label plate behind each name
-        return {"role": "label", "size": 36, "case": k.tcase("label"), "tracking": 4, "sub_size": 32, "plate": True}
-    return {"role": "label", "size": 40, "case": k.tcase("label"), "tracking": 6, "sub_size": 32}
+        ls = {"role": "hand", "size": 60, "case": "none", "tracking": 0, "sub_size": 32}
+    elif mode == "serif-spaced":
+        ls = {"role": "editorial", "size": 42, "case": "upper", "tracking": 5, "sub_size": 32}
+    elif mode == "mono-caps":                            # typed labels, as on an archive index card
+        ls = {"role": "mono", "size": 36, "case": "upper", "tracking": 3, "sub_size": 32}
+    elif mode == "stamp":                                # postcard: typed caps on a paper plate inside a ruled border
+        ls = {"role": "mono", "size": 36, "case": "upper", "tracking": 4, "sub_size": 32, "plate": True, "stamp": True}
+    elif mode == "plate":                                # a flat label plate behind each name
+        ls = {"role": "label", "size": 36, "case": "upper" if m.get("label_font") else k.tcase("label"), "tracking": 4, "sub_size": 32, "plate": True}
+    else:
+        ls = {"role": "label", "size": 40, "case": k.tcase("label"), "tracking": 6, "sub_size": 32}
+    if m.get("label_font") and ls["role"] == "label":
+        ls["font"] = m["label_font"]
+    if k.vertical and m.get("vertical"):                 # 9:16 is composed on its own: bigger names, stacked sides first
+        ls["vscale"] = float(m["vertical"].get("label_scale", 1.08))
+        ls["sides"] = list(m["vertical"].get("sides") or [])
+    return ls
 
 
 def place_label_boxes(k, view, places, ls, zoom_max, route_xy=(), size_mult=1.0):
@@ -2566,16 +2631,16 @@ def place_label_boxes(k, view, places, ls, zoom_max, route_xy=(), size_mult=1.0)
     polyline, the other labels, every marker and the safe area. A label always sits next to its own marker."""
     pr = Proj(view, k.W, k.H)
     pts = [(pr.pt(p["lon"], p["lat"])[0] * k.wu, pr.pt(p["lon"], p["lat"])[1] * k.hu) for p in places]
-    font = k.font(ls["role"])
+    font = ls.get("font") or k.font(ls["role"])
     upper = ls["case"] == "upper"
-    sz = ls["size"] * (1.08 if k.vertical else 1.0) * size_mult
+    sz = ls["size"] * (ls.get("vscale", 1.08) if k.vertical else 1.0) * size_mult
     sub_sz = ls["sub_size"] * (1.0 if not k.vertical else 1.05)
     reqs = [{"text": p["label"], "font": font, "size": sz, "tracking": ls["tracking"], "case": "upper" if upper else "none"} for p in places]
     reqs += [{"text": str(p["sub"]), "font": k.font("mono"), "size": sub_sz, "tracking": 2} for p in places if p.get("sub")]
     mets = text_metrics(reqs)
     sub_m = iter(mets[len(places):])
     shape = k.kit("marker", "dot-ring")
-    taken = [((x - 30, y - 74, 60, 80) if shape == "pin" else ((x - 30, y - 30, 60, 60) if shape in ("badge", "crosshair") else (x - 26, y - 26, 52, 52))) for x, y in pts]
+    taken = [((x - 30, y - 74, 60, 80) if shape == "pin" else ((x - 38, y - 38, 76, 76) if shape == "badge" else ((x - 30, y - 30, 60, 60) if shape == "crosshair" else (x - 26, y - 26, 52, 52)))) for x, y in pts]
     out = []
     zm = zoom_max
     bx0, bx1 = k.wu * 0.5 - (k.wu * 0.5 - k.wu * (SAFE_X + 0.015)) / zm, k.wu * 0.5 + (k.wu * 0.5 - k.wu * (SAFE_X + 0.015)) / zm
@@ -2593,13 +2658,16 @@ def place_label_boxes(k, view, places, ls, zoom_max, route_xy=(), size_mult=1.0)
             w = max(w, sm["width"] + 14)
             sub_h = sm["height"] + 2
         H_ = h + sub_h
-        g = 20.0 + (14.0 if shape in ("badge", "crosshair") else 0.0) + (12.0 if shape == "pin" else 0.0)
+        g = 20.0 + (22.0 if shape == "badge" else (14.0 if shape == "crosshair" else 0.0)) + (12.0 if shape == "pin" else 0.0)
         # (name, rect x, rect y, align): rect is the whole block (name + sub), adjacent to the marker
         cands = [("right", x + g, y - h / 2, "left"), ("left", x - g - w, y - h / 2, "right"),
                  ("above", x - w / 2, y - g - H_, "center"), ("below", x - w / 2, y + g, "center"),
                  ("above-right", x + g * 0.7, y - g * 0.7 - H_, "left"), ("below-right", x + g * 0.7, y + g * 0.7, "left"),
                  ("above-left", x - g * 0.7 - w, y - g * 0.7 - H_, "right"), ("below-left", x - g * 0.7 - w, y + g * 0.7, "right")]
         pref = p.get("side")
+        if ls.get("sides"):                              # the treatment's side order for this orientation
+            rank = {s_: i_ for i_, s_ in enumerate(ls["sides"])}
+            cands.sort(key=lambda c_: rank.get(c_[0], len(rank)))
         best, bs = None, 1e18
         for i, (side, rx, ry, al) in enumerate(cands):
             r = (rx, ry, w, H_)
@@ -2618,7 +2686,8 @@ def place_label_boxes(k, view, places, ls, zoom_max, route_xy=(), size_mult=1.0)
                 best, bs = (side, r, al), pen_
         side, r, al = best
         taken.append((r[0] - 6, r[1] - 4, r[2] + 12, r[3] + 8))
-        tx = r[0] if al == "left" else (r[0] + r[2] if al == "right" else r[0] + r[2] / 2)
+        inset = plate / 2                                # a plate's padding sits inside the measured block, not over the marker
+        tx = r[0] + inset if al == "left" else (r[0] + r[2] - inset if al == "right" else r[0] + r[2] / 2)
         out.append({"side": side, "x": tx, "y": r[1] + h / 2 + 2, "align": al, "size": sz, "rect": r, "w": w, "sub_y": r[1] + h + sub_h / 2, "sub_size": sub_sz,
                     "score": bs})
     return out, taken
@@ -2627,7 +2696,7 @@ def place_label_boxes(k, view, places, ls, zoom_max, route_xy=(), size_mult=1.0)
 def emit_place_label(k, p, b, ls, t, halo, minsize=26):
     a = {"opacity": [{"f": k.f(t), "v": 0}, {"f": k.f(t + 0.7), "v": 1, "ease": "outCubic"}],
          "x": [{"f": k.f(t), "v": -10 if b["align"] == "left" else (10 if b["align"] == "right" else 0)}, {"f": k.f(t + 0.8), "v": 0, "ease": k.ez("enter")}]}
-    lab = {"type": "text", "lines": [p["label"]], "font": k.font(ls["role"]), "size": b["size"], "tracking": ls["tracking"], "minSize": minsize,
+    lab = {"type": "text", "lines": [p["label"]], "font": ls.get("font") or k.font(ls["role"]), "size": b["size"], "tracking": ls["tracking"], "minSize": minsize,
            "color": k.pal["ink"], "position": [round(k.fx(b["x"]), 4), round(k.fy(b["y"]), 4)], "align": b["align"], "z": 1,
            **({"case": "upper"} if ls["case"] == "upper" else {}), "effects": {"glow": halo}, "animate": a, "sfx": {"cue": "none"}}
     if ls.get("plate"):
@@ -2635,6 +2704,17 @@ def emit_place_label(k, p, b, ls, t, halo, minsize=26):
         lab["color"] = k.pal["ground"] if contrast(k.pal["ground"], k.pal["ink"]) >= 4.5 else "#ffffff"
         lab["box"] = {"color": k.pal["ink"], "padding": [14, 7], "radius": 3, "revealFrom": "left"}
         a["boxReveal"] = [{"f": k.f(t), "v": 0}, {"f": k.f(t + 0.6), "v": 1, "ease": k.ez("enter")}]
+    if ls.get("stamp"):                                  # a paper plate, ink type, and a ruled border in the postal colour
+        lab["color"] = k.pal["ink"]
+        lab["box"] = {"color": mix(k.pal["ground"], "#ffffff", 0.5), "padding": [14, 8], "radius": 1, "revealFrom": "left"}
+        tw = b["w"] - 14 - 32                            # the name's own width (the block adds 14 + a 2 x 16 plate)
+        left = b["x"] if b["align"] == "left" else (b["x"] - tw if b["align"] == "right" else b["x"] - tw / 2)
+        x0, w_ = left - 14, tw + 28
+        h_ = b["size"] * 1.15 + 16
+        y0 = b["y"] - h_ / 2
+        k.add({"type": "rect", "rect": [round(k.fx(x0 - 6), 5), round(k.fy(y0 - 6), 5), round(k.fx(w_ + 12), 5), round(k.fy(h_ + 12), 5)],
+               "stroke": k.pal["subject"], "strokeWidth": 3, "radius": 2, "z": 1, "sfx": {"cue": "none"},
+               "animate": {"opacity": copy.deepcopy(a["opacity"])}}, "stamp-rule")
     k.add(lab, "place")
     if p.get("sub"):
         k.add({"type": "text", "lines": [str(p["sub"])], "font": k.font("mono"), "size": b["sub_size"], "tracking": 2, "minSize": minsize,
@@ -2810,10 +2890,13 @@ def c_route_map(k, ct, freeze_at=None):
     subj = [(p["lon"], p["lat"]) for p in places if p["kind"] != "counter"]
     ctr = [(p["lon"], p["lat"]) for p in places if p["kind"] == "counter"]
     idx_t = 0
+    mcol = k.pal["ink"] if k.st["map"].get("highlight_alpha", 0.3) > 0.6 and hi else k.c("subject")   # solid fills would swallow a subject-coloured marker
+    m0 = len(k.layers)
     if subj:
-        map_markers(k, view, subj, k.c("subject"), T["markers"])
+        map_markers(k, view, subj, mcol, T["markers"])
     if ctr:
         map_markers(k, view, ctr, k.c("counter"), T["markers"] + 0.32 * len(subj), number0=len(subj) + 1)
+    marker_layers = k.layers[m0:]
     if route_pts:
         rcol = k.c(ct["route_color"]) if ct.get("route_color") else route_color(k)
         sym = kind == "symbolic"
@@ -2842,6 +2925,8 @@ def c_route_map(k, ct, freeze_at=None):
             RL = route_layer(wd, rcol, dash, "route")
             if k.st["map"].get("glow") or rstyle == "solid-glow":
                 RL["routeGlow"] = {"color": rcol, "radius": 12, "intensity": 1.0}
+        # markers sit on top of the route line: a dash must never cut through a pin head or a badge number
+        k.layers = [x for x in k.layers if not any(x is m for m in marker_layers)] + marker_layers
     # labels last, one every half second
     halo = label_halo(k)
     lt = labels_t + 0.5 * len(area_names)
@@ -3432,7 +3517,16 @@ def build(component, style, content, size, fps, out):
         opaque = True
     elif bg == "transparent" and name not in ("route_map", "globe_zoom", "region_highlight", "map_window", "document"):
         opaque = False
+    tname, tchoice = mt.resolve(style, content, name)
+    tinfo = None
+    if tname:                                            # the map's treatment: palette, labels, texture, lines, tempo; never the geography
+        style, tinfo = mt.apply(style, tname, int(content.get("index", 0) or 0), size[1] > size[0])
+        if tchoice:
+            tinfo["chosen"] = {"reasons": tchoice["reasons"], "alternative": tchoice["alternative"], "inputs": tchoice["inputs"]}
     k = K(style, size[0], size[1], fps, opaque=opaque, name=name)
+    k.treatment = tinfo
+    if tinfo:
+        k.meta["map_treatment"] = tinfo
     k.scrim = content.get("scrim", True) is not False
     if content.get("scrim") == "ground":
         k.use_ground_scrim()
@@ -3672,7 +3766,9 @@ def render_component(component, style_path, content_path, out, size=(1920, 1080)
                "lifecycle": {"graphic": k.meta.get("lifecycle"), "audit": life.audit(spec)},
                "treatment": k.meta.get("treatment"),
                "timeline": k.meta.get("timeline"), "preview_t": k.meta.get("preview_t"), "window": {kk: vv for kk, vv in (win or {}).items() if kk != "matte"} or None,
-               "attribution": geodata.ATTRIBUTION if k.meta.get("geodata_sources") else None,
+               "attribution": ((k.meta["map_treatment"]["attribution"] if k.meta.get("map_treatment") else geodata.ATTRIBUTION)
+                               if k.meta.get("geodata_sources") else None),
+               "map_treatment": ({**k.meta["map_treatment"], "derived": k.meta.get("map_treatment_derived")} if k.meta.get("map_treatment") else None),
                "renderer": {"layers": len(rm.get("layers", [])), "fonts": rm.get("fonts", [])},
                "spec": "spec.json", "movie": None if spec_only else mov.name, "note": k.meta.get("note")}
         (out / "manifest.json").write_text(json.dumps(man, indent=1))
@@ -3708,6 +3804,28 @@ def cmd_families(a):
     return 0
 
 
+def cmd_treatments(a):
+    if a.family or a.tone or a.film_type or a.purpose:
+        ch = mt.choose_treatment(a.family, a.film_type, a.tone, a.purpose, a.index)
+        if a.json:
+            print(json.dumps(ch, indent=1))
+        else:
+            print(f"{ch['treatment']} (variant {ch['variant']}; runner-up {ch['alternative']})")
+            for r in ch["reasons"]:
+                print(f"  because {r}")
+        return 0
+    rows = mt.describe()
+    if a.json:
+        print(json.dumps(rows, indent=1))
+        return 0
+    for r in rows:
+        print(f"{r['name']:26s} {r['about']}")
+        print(f"{'':26s} for {r['for']}; labels {r['labels']}; {r['lines']}; {r['tempo']}")
+    print("set map.treatment in the style (a name or auto), or \"treatment\" in a map's content; no urban treatment "
+          "(Natural Earth has no city-scale streets or blocks)")
+    return 0
+
+
 def cmd_components(a):
     for n, c in COMPONENTS.items():
         print(f"{n}: {c['job']}")
@@ -3719,6 +3837,17 @@ def cmd_components(a):
 
 def cmd_style(a):
     st = make_style(a.family, a.seed, a.name)
+    if a.tone:
+        st["motion"]["tone"] = a.tone
+    if a.film_type:
+        st["film_type"] = a.film_type
+    if a.map_treatment and a.map_treatment != "none":
+        if a.map_treatment == "auto":                    # fixed once for the film, so every map agrees
+            ch = mt.choose_treatment(a.family, a.film_type, a.tone)
+            st["map"]["treatment"], st["map"]["treatment_reasons"] = ch["treatment"], ch["reasons"]
+        else:
+            mt.get(a.map_treatment)
+            st["map"]["treatment"] = a.map_treatment
     h = check_history(st, a.allow_same)
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -3747,12 +3876,23 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("families").set_defaults(fn=cmd_families)
     sub.add_parser("components").set_defaults(fn=cmd_components)
+    t = sub.add_parser("treatments")
+    t.add_argument("--family", choices=sorted(FAMILIES))
+    t.add_argument("--tone")
+    t.add_argument("--film-type")
+    t.add_argument("--purpose")
+    t.add_argument("--index", type=int, default=0)
+    t.add_argument("--json", action="store_true")
+    t.set_defaults(fn=cmd_treatments)
     s = sub.add_parser("style")
     s.add_argument("--family", required=True, choices=sorted(FAMILIES))
     s.add_argument("--seed", type=int, default=0)
     s.add_argument("--name", help="the film's name (recorded in the style and the history)")
     s.add_argument("--project")
     s.add_argument("--allow-same", action="store_true")
+    s.add_argument("--map-treatment", help="a treatment name, auto (chosen from family, --film-type and --tone) or none (the family's own map)")
+    s.add_argument("--film-type")
+    s.add_argument("--tone")
     s.add_argument("--out", required=True)
     s.set_defaults(fn=cmd_style)
     r = sub.add_parser("render")
@@ -3775,7 +3915,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         return a.fn(a)
-    except (KitError, geodata.GeodataError, storage.StorageRefused) as e:
+    except (KitError, geodata.GeodataError, storage.StorageRefused, mt.TreatmentError) as e:
         print(f"motion_kit: {e}", file=sys.stderr)
         return 2
 
