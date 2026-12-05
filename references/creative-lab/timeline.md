@@ -42,8 +42,10 @@ hit, a cut, a beat and a designed sound are planned against the same clock. Modu
 | `sound_plan.py` plan | its typed events (cut, title-in/out, impact, reveal, transition) and each placed cue at its onset (`sfx`, `silence`) |
 | Dialogue regions | `dialogue` regions |
 
-`av_timeline.py merge [type:]FILE ...` combines them sorted. The same kind from two different sources within
-`--dedupe-ms` (10 ms) is one event, and its `from` lists both. Clashing ids are prefixed with their source.
+`av_timeline.py merge [type:]FILE ...` combines them sorted. A point event of the same kind from two different
+sources within `--dedupe-ms` (10 ms) is one event, and its `from` lists both; `sfx` fold only with the same `cue` and
+transitions only with the same `transition`. Overlapping or touching regions (dialogue, silence, music-cue) become
+their union (earliest `t`, latest `t1`), so no speech is lost. Clashing ids are prefixed with their source.
 
 ## Out of the timeline
 
@@ -51,7 +53,8 @@ hit, a cut, a beat and a designed sound are planned against the same clock. Modu
 event and says why:
 
 - `graphic-in` → a designed in-sound only when the palette maps one (paper and digital-minimal: a tap); silent: none.
-- `visual-hit` → an impact in sync; weak hits get nothing; a hit within one frame of a beat is marked `hits-beat`.
+- `visual-hit` → an impact in sync; weak hits get nothing; a hit within one frame of a beat is marked `hits-beat`
+  with that beat's time, so `sound_plan.py check` holds the cue to the beat.
 - `beat` → only accented beats, a quiet tick that hits the beat; plain beats are information, not cues.
 - `transition` → air leading 6 frames, only for whip, speed-ramp and camera-motion joins (the same rule as
   `sound_plan.py from-events`); other joins are carried by the cut.
@@ -65,8 +68,12 @@ dialogue` writes the timeline back out for pages, `sound_plan --events`, Premier
 
 ## Verify placement
 
+Verify stems only: the designed-sound stem `sound_plan.py render` writes, never the full mix, where a music or
+speech transient would pass for the cue.
+
 `av_timeline.py verify --planned PLAN_OR_TL.json --actual stem.wav --tolerance-ms 20` decodes the rendered audio,
 finds onsets (2 ms energy envelope, a 12 dB rise over the previous 20 ms, refined to the sample) and reports each
 planned sound's error. From a plan the planned sounds are its placed designed cues; from a timeline, the `--kinds`
-(default `sfx`). Exit 0 when all are found within the tolerance. Sharp attacks measure to about a millisecond; a slow
+(default `sfx`). When more than one onset lies within `--window-ms` (150 ms) of a planned sound the match is
+reported as ambiguous and that sound fails. Exit 0 when all are found, unambiguous, within the tolerance. Sharp attacks measure to about a millisecond; a slow
 swell or a sound under a loud bed can be missed or read late, so the report is evidence for the ear, not a verdict.

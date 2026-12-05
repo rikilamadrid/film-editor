@@ -17,6 +17,14 @@ python3 scripts/web_render.py check  # exit 0 ready; exit 3 with this hint when 
 `SPLICE_WEB_BROWSER=/path/to/chrome` picks another executable; `SPLICE_WEB_GPU=1` uses the GPU (faster, but pixels are
 only guaranteed identical with the default software raster).
 
+## Isolation
+
+Pages are untrusted code. Chrome runs with its sandbox. A local page is served on loopback from its own folder only
+(paths and symlinks leading outside it are refused) and every other request is aborted: no network, no `file://`
+reads, so fonts and images must sit in the page folder or be system fonts. An `http(s)` page needs `--allow-remote`
+and can then reach only its own origin. The runner lives in its own process group: on a failure it closes Chrome and
+kills ffmpeg, and a Python-side timeout stops the whole group.
+
 ## Page contract
 
 | Global | Meaning |

@@ -31,6 +31,22 @@ CRT = SKILL / "assets" / "web" / "crt-overlay"
 HAVE = wr.available()
 SIZE = (320, 180)
 
+PROBE_PAGE = """<!doctype html><html><head><meta charset="utf-8"></head><body><script>
+const tries = {net: 'https://example.org/', file: 'file:///etc/hosts', link: 'outside/secret.txt', own: 'own.txt'};
+const res = {};
+Promise.all(Object.entries(tries).map(([k, u]) => fetch(u).then(r => r.ok ? r.text() : 'status ' + r.status)
+  .then(x => { res[k] = x; }, e => { res[k] = 'blocked'; }))).then(() => {
+  window.EV = Object.entries(res).map(([k, v], i) => ({t: i, kind: 'sfx', id: k, cue: String(v).slice(0, 40)}));
+  window.READY = true; });
+window.DUR = 1; window.render = () => {};
+</script></body></html>"""
+
+HANG_PAGE = """<!doctype html><html><body><script>window.DUR = 3; window.EV = [];
+window.render = t => { if (t >= 0.2) { while (true) {} } }; window.READY = true;</script></body></html>"""
+
+THROW_PAGE = """<!doctype html><html><body><script>window.DUR = 3; window.EV = [];
+window.render = t => { if (t >= 0.2) throw new Error('boom at ' + t); }; window.READY = true;</script></body></html>"""
+
 SHORT_TEXT_PAGE = """<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;background:#000}
 #a{position:absolute;left:40px;top:60px;color:#fff;font:20px sans-serif;white-space:nowrap}
 #b{position:absolute;left:300px;top:120px;color:#fff;font:20px sans-serif;white-space:nowrap}</style></head><body>
@@ -68,14 +84,20 @@ class Pure(unittest.TestCase):
                                        if p["id"] == "unsafe"])
         self.assertNotIn("free", kinds)
 
-    def test_page_url_and_size(self):
-        self.assertTrue(wr.page_url(SWISS, "words=A").startswith("file://"))
-        self.assertTrue(wr.page_url(SWISS, "words=A").endswith("index.html?words=A"))
-        self.assertEqual(wr.page_url("https://example.org/p?x=1", "y=2"), "https://example.org/p?x=1&y=2")
+    def test_page_spec_and_size(self):
+        spec = wr.page_spec(SWISS, "words=A")
+        self.assertEqual((spec["root"], spec["rel"], spec["query"]), (str(SWISS.resolve()), "index.html", "words=A"))
+        self.assertNotIn("url", spec, "local pages are served from their folder, never by file:// URL")
+        with self.assertRaises(wr.WebError):
+            wr.page_spec("https://example.org/p")                  # remote needs --allow-remote
+        self.assertEqual(wr.page_spec("https://example.org/p?x=1", "y=2", allow_remote=True),
+                         {"url": "https://example.org/p?x=1&y=2", "allow_remote": True})
+        with self.assertRaises(wr.WebError):
+            wr.page_spec("file:///etc/hosts")
         with self.assertRaises(wr.WebError):
             wr.parse_size("321x180")
         with self.assertRaises(wr.WebError):
-            wr.page_url("/nonexistent/page")
+            wr.page_spec("/nonexistent/page")
 
     def test_unavailable_exits_3_with_hint(self):
         saved = os.environ.get("SPLICE_WEB_NODE")
@@ -173,6 +195,71 @@ class Browser(unittest.TestCase):
         self.assertEqual(wr.main(["readcheck", str(page), "--size", "320x180"]), 1)
         self.assertEqual(wr.main(["readcheck", str(SWISS), "--size", "640x360"]), 0)
         self.assertEqual(wr.main(["readcheck", str(CRT), "--size", "640x360"]), 0)
+
+
+def tagged_processes(tag):
+    p = subprocess.run(["pgrep", "-f", tag], capture_output=True, text=True)
+    return [x for x in p.stdout.split() if x.strip()]
+
+
+@unittest.skipUnless(HAVE, "optional web backend not available (node + playwright-core + local Chrome)")
+class Isolation(unittest.TestCase):
+    def setUp(self):
+        self.td = Path(tempfile.mkdtemp(prefix="fe-web-iso-"))
+        self.addCleanup(shutil.rmtree, self.td, True)
+
+    def test_no_network_no_file_reads_no_escape(self):
+        site, secret = self.td / "site", self.td / "secret"
+        site.mkdir()
+        secret.mkdir()
+        (secret / "secret.txt").write_text("TOP-SECRET")
+        (site / "outside").symlink_to(secret)                    # a symlink out of the page folder
+        (site / "own.txt").write_text("mine")
+        (site / "index.html").write_text(PROBE_PAGE)
+        raw, _ = wr.events(site, size=SIZE)
+        got = {e["id"]: e.get("cue") for e in raw["ev"]}
+        self.assertEqual(got["own"], "mine", "the page's own folder is readable")
+        self.assertEqual(got["net"], "blocked")
+        self.assertEqual(got["file"], "blocked")
+        self.assertNotIn("TOP-SECRET", json.dumps(got))
+        self.assertEqual(got["link"], "status 403")
+
+    def _env_tag(self):
+        tag = f"fe-web-test-{os.getpid()}-{id(self)}"
+        saved = os.environ.get("SPLICE_WEB_TAG")
+        os.environ["SPLICE_WEB_TAG"] = tag
+        self.addCleanup(lambda: os.environ.pop("SPLICE_WEB_TAG") if saved is None
+                        else os.environ.__setitem__("SPLICE_WEB_TAG", saved))
+        return tag
+
+    def _assert_nothing_survives(self, tag):
+        import time
+        for _ in range(20):
+            if not tagged_processes(tag):
+                return
+            time.sleep(0.25)
+        self.fail(f"processes survived: {tagged_processes(tag)}")
+
+    def test_forced_failure_leaves_no_chrome_or_ffmpeg(self):
+        tag = self._env_tag()
+        page = self.td / "throw.html"
+        page.write_text(THROW_PAGE)
+        with self.assertRaises(wr.WebError) as cm:
+            wr.render(page, self.td / "out_v01", fps=10, size=SIZE, log=lambda *_: None)
+        self.assertIn("boom", str(cm.exception))
+        self._assert_nothing_survives(tag)
+        self.assertFalse((self.td / "out_v01").exists(), "a failed render leaves nothing behind")
+
+    def test_timeout_stops_the_whole_group(self):
+        tag = self._env_tag()
+        page = self.td / "hang.html"
+        page.write_text(HANG_PAGE)
+        mov = self.td / "hang.mov"
+        with self.assertRaises(wr.WebError) as cm:
+            wr.run_node("frames", {**wr.page_spec(page), "w": SIZE[0], "h": SIZE[1], "fps": 10, "alpha": False,
+                                   "ffmpeg": wr.ffmpeg_args(10, SIZE, False, mov)}, timeout=8)
+        self.assertIn("did not finish", str(cm.exception))
+        self._assert_nothing_survives(tag)
 
 
 if __name__ == "__main__":
