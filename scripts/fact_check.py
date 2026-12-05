@@ -19,6 +19,10 @@ PLAN items may carry (all optional):
 PLAN may carry `chronological: true`; an item that deliberately jumps back is marked `flashback`.
 INVENTORY sources: {src, captured_at (ISO), lat, lon, people_confirmed: [names], provenance}.
 
+Every finding has a class: contradiction, unresolved, illustrative or exception (a per-item `fact_exceptions`
+entry {code, reason, approved_by, at} waives one finding, and is listed as an exception, never as a pass). `--stage
+definitive` also fails unresolved evidence.
+
 Findings (severity fail|warn): claim-unsupported, date-contradicted, place-contradicted, place-unresolved,
 person-unconfirmed, provenance-undisclosed, context-mismatch (media presented as the event but captured elsewhere or
 at another time), chronology-broken. Exit 0 (warnings allowed) or 2.
@@ -99,7 +103,63 @@ def scan_file(path):
 
 
 # ---- checks ----
-def check(plan, inventory):
+CLASSES = {"date-contradicted": "contradiction", "place-contradicted": "contradiction",
+           "context-mismatch": "contradiction", "chronology-broken": "contradiction",
+           "provenance-undisclosed": "contradiction", "claim-unsupported": "unresolved",
+           "place-unresolved": "unresolved", "person-unconfirmed": "unresolved"}
+
+
+def valid_exception(e):
+    return isinstance(e, dict) and all(isinstance(e.get(k), str) and e[k].strip() for k in ("code", "reason", "approved_by", "at")) \
+        and parse_when(e["at"]) is not None
+
+
+def classify(plan, found, stage):
+    """Every finding gets a class: contradiction (the film says something the evidence denies), unresolved (the
+    evidence is missing or unconfirmed), illustrative (declared generic cover, listed not failed) or exception
+    (waived by a named approver, listed not passed). In a definitive delivery unresolved evidence fails too."""
+    by_item = {i.get("id"): i for i in plan.get("video", []) if isinstance(i, dict)}
+    out = []
+    for x in found:
+        x["class"] = CLASSES.get(x["code"], "contradiction")
+        item = by_item.get(x.get("item"))
+        waivers = [e for e in (item or {}).get("fact_exceptions") or [] if isinstance(e, dict) and e.get("code") == x["code"]]
+        if waivers:
+            if any(valid_exception(e) for e in waivers):
+                good = next(e for e in waivers if valid_exception(e))
+                x.update({"class": "exception", "severity": "info", "waived": x["code"],
+                          "approved_by": good["approved_by"], "reason": good["reason"], "at": good["at"]})
+            else:
+                out.append(f("exception-incomplete", "fail", f"{x.get('item')}: the exception for {x['code']} needs code, "
+                             "reason, approved_by and a date (at)", item=x.get("item"), **{"class": "contradiction"}))
+        elif stage == "definitive" and x["class"] == "unresolved" and x["severity"] == "warn":
+            x["severity"] = "fail"
+            x["message"] += " [definitive delivery: unresolved evidence must be resolved or excepted]"
+        out.append(x)
+    for it in by_item.values():
+        if it.get("illustrative") and (it.get("place") or it.get("shot_on")):
+            out.append(f("illustrative-material", "info", f"{it.get('src')} [{it.get('id')}] is declared illustrative: "
+                         "generic cover, not evidence of the event", item=it.get("id"), **{"class": "illustrative"}))
+    return out
+
+
+def check(plan, inventory, stage="assembly"):
+    found = _check(plan, inventory)
+    found["findings"] = classify(plan, found["findings"], stage)
+    found["ok"] = not any(x["severity"] == "fail" for x in found["findings"])
+    found["stage"] = stage
+    found["exceptions"] = [x for x in found["findings"] if x["class"] == "exception"]
+    return found
+
+
+def applies(plan):
+    """Does this plan make claims or presentations that facts can be checked against?"""
+    return bool(plan.get("chronological") or any(
+        isinstance(i, dict) and (i.get("claims") or i.get("place") or i.get("shot_on") or i.get("provenance"))
+        for i in plan.get("video", [])))
+
+
+def _check(plan, inventory):
     out = []
     src = {s["src"]: s for s in (inventory or {}).get("sources", []) if isinstance(s, dict) and s.get("src")}
     items = [i for i in plan.get("video", []) if isinstance(i, dict)]
@@ -178,7 +238,8 @@ def check(plan, inventory):
                 continue
             if last and when < last[1] - datetime.timedelta(days=DATE_TOLERANCE_DAYS):
                 out.append(f("chronology-broken", "fail", f"{it.get('src')} at {it.get('t0')}s was captured {when}, before "
-                             f"{last[0].get('src')} ({last[1]}) which comes earlier; mark a deliberate flashback `flashback`"))
+                             f"{last[0].get('src')} ({last[1]}) which comes earlier; mark a deliberate flashback `flashback`",
+                             item=it.get("id")))
             last = (it, when) if not last or when >= last[1] else last
     return dict(ok=not any(x["severity"] == "fail" for x in out), findings=out, evidence_sources=len(src))
 
@@ -193,18 +254,19 @@ def main(argv=None):
     c.add_argument("--plan", required=True)
     c.add_argument("--inventory", required=True)
     c.add_argument("--json", action="store_true")
+    c.add_argument("--stage", choices=("assembly", "definitive"), default="assembly")
     a = ap.parse_args(argv)
     if a.cmd == "scan":
         inv = {"sources": [scan_file(p) for p in a.files]}
         text = json.dumps(inv, indent=1)
         Path(a.out).write_text(text) if a.out else print(text)
         return 0
-    rep = check(json.loads(Path(a.plan).read_text()), json.loads(Path(a.inventory).read_text()))
+    rep = check(json.loads(Path(a.plan).read_text()), json.loads(Path(a.inventory).read_text()), a.stage)
     if a.json:
         print(json.dumps(rep, indent=1))
     else:
         for x in rep["findings"]:
-            print(f"{x['severity'].upper():4} {x['code']}: {x['message']}")
+            print(f"{x['severity'].upper():4} [{x['class']}] {x['code']}: {x['message']}")
         print("factual integrity: " + ("passed" if rep["ok"] else "FAILED"))
     return 0 if rep["ok"] else 2
 

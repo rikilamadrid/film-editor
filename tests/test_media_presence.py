@@ -171,6 +171,32 @@ class BuildNeverFinishesWithoutPictures(tb.Base):
         self.assertIn("progressive", err)
         self.assertEqual(self.mutations(), [])
 
+    def test_a_plan_that_contradicts_its_evidence_stops_before_any_native_call(self):
+        plan = json.loads(self.plan.read_text())
+        plan["video"][0]["claims"] = [{"kind": "date", "value": "2025-08-01"}]
+        self.plan.write_text(json.dumps(plan))
+        (self.plan.parent / "facts-inventory.json").write_text(json.dumps(
+            {"sources": [{"src": "A001.mov", "captured_at": "2025-07-01T10:00:00Z"}]}))
+        rc, out, err = self.build()
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("contradicts its evidence", err)
+        self.assertEqual(self.mutations(), [])
+        plan["video"][0]["fact_exceptions"] = [{"code": "date-contradicted", "reason": "quotes the diary",
+                                                "approved_by": "Director", "at": "2026-12-05"}]
+        self.plan.write_text(json.dumps(plan))
+        rc, out, err = self.build(name="Test v02")
+        self.assertEqual(rc, 0, out + err)
+
+    def test_unresolved_claims_do_not_block_assembly_but_are_journaled(self):
+        plan = json.loads(self.plan.read_text())
+        plan["video"][0]["claims"] = [{"kind": "date", "value": "2025-07-01"}]
+        self.plan.write_text(json.dumps(plan))
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("unresolved", err)
+        facts = [r for r in self.journal("Test v01") if r.get("ev") == "facts"]
+        self.assertEqual((facts[0]["unresolved"], facts[0]["contradictions"]), (1, 0))
+
     def test_a_linked_picture_lost_on_overwrite_never_ends_as_a_finished_build(self):
         rc, out, err = self.build(FAKE_PICTURE_LOST="A001.mov")
         self.assertNotEqual(rc, 0, out + err)

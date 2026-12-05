@@ -169,5 +169,7 @@ def make_delivery_package(root, platforms=("youtube", "instagram")):
         rec["observations"][category].update(status="pass", at=["00:00:00.5"])
     (root / "editing" / "review-record.json").write_text(json.dumps(rec))
     pkg["creative_review"]["record"] = "editing/review-record.json"
+    pkg["factual_integrity"] = {"not_applicable": {"reason": "synthetic film with no factual claims",
+                                                   "approved_by": "director", "at": "2026-12-05"}}
     (ex / "delivery.json").write_text(json.dumps(pkg, indent=1))
     return ex / "delivery.json"
