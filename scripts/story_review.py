@@ -118,6 +118,56 @@ def load(plan_path, pkgs=()):
     return plan, pictures, graphics
 
 
+PANEL_ROLES = {"tile", "grid", "panel", "split", "left", "right"}
+PANEL_TOLERANCE = 1 / 24
+
+
+def panel_findings(plan, pictures, graphics):
+    """Split-screen and grid compositions: panels that share a frame must arrive and leave together (or have a
+    backing layer under the gap), otherwise one half is empty until the other arrives. Panels are grouped by an
+    explicit `group`, else by overlapping time."""
+    panels = [p for p in pictures if p.get("role") in PANEL_ROLES or p.get("group") is not None]
+    groups = {}
+    for p in sorted(panels, key=lambda x: x["t0"]):
+        key = p.get("group")
+        if key is None:
+            for k, members in groups.items():
+                if isinstance(k, tuple) and any(m["t0"] < p["t1"] and m["t1"] > p["t0"] for m in members):
+                    members.append(p)
+                    break
+            else:
+                groups[("auto", len(groups))] = [p]
+        else:
+            groups.setdefault(key, []).append(p)
+    backing = [i for i in pictures + graphics if i.get("under_picture") or i.get("role") == "background"]
+    out = []
+    for key, ms in groups.items():
+        if len(ms) < 2:
+            continue
+        lo, hi = min(m["t0"] for m in ms), max(m["t0"] for m in ms)
+        if hi - lo > PANEL_TOLERANCE and not any(b["t0"] <= lo + PANEL_TOLERANCE and b["t1"] >= hi for b in backing):
+            late = max(ms, key=lambda m: m["t0"])
+            out.append(finding("panel-entrance-mismatch", "fail",
+                               f"the panels of one composition start {hi - lo:.2f}s apart: until {hi:.2f}s part of the "
+                               "frame is empty (black). Start them together, or put a background under the gap",
+                               late.get("id"), late["t0"]))
+        end_lo, end_hi = min(m["t1"] for m in ms), max(m["t1"] for m in ms)
+        if end_hi - end_lo > PANEL_TOLERANCE and not any(b["t1"] >= end_hi - PANEL_TOLERANCE and b["t0"] <= end_lo for b in backing):
+            early = min(ms, key=lambda m: m["t1"])
+            out.append(finding("panel-exit-mismatch", "fail",
+                               f"the panels of one composition end {end_hi - end_lo:.2f}s apart: from {end_lo:.2f}s part "
+                               "of the frame is empty (black)", early.get("id"), early["t1"]))
+    return out
+
+
+def needed_reading(words, wps=None):
+    """Seconds a title of `words` words must stay up. Creative Lab's rule (motion_lifecycle.reading_time) is the
+    authority; an explicit --min-dwell-wps (a director's own rate) replaces it, never silently."""
+    if wps:
+        return max(MIN_DWELL_FLOOR, words / wps)
+    return lifecycle.reading_time(words)
+
+
 def qa(plan, pictures, graphics, wps=None):
     W, H = plan["size"]
     vertical = H > W
@@ -180,12 +230,13 @@ def qa(plan, pictures, graphics, wps=None):
                                        "animation: it pops on or off", gid, g["t0"]))
             words = g.get("words")
             if words and wps:            # explicit rate: whole time on screen, the older backstop
-                if g["t1"] - g["t0"] < max(MIN_DWELL_FLOOR, words / wps):
-                    out.append(finding("title-dwell", "fail", f"{words} words need {max(MIN_DWELL_FLOOR, words / wps):.1f}s, "
+                need = needed_reading(words, wps)
+                if g["t1"] - g["t0"] + 1e-6 < need:
+                    out.append(finding("title-dwell", "fail", f"{words} words need {need:.1f}s, "
                                        f"on screen {g['t1'] - g['t0']:.1f}s", gid, g["t0"]))
             elif words:                  # the lifecycle rule (motion_lifecycle.py): readable hold between entrance and exit
                 held = g["t1"] - g["t0"] - float(g.get("in") or 0) - float(g.get("out") or 0)
-                need = lifecycle.reading_time(words)
+                need = needed_reading(words)
                 if held + 1e-6 < need:
                     out.append(finding("title-dwell", "fail", f"{words} words need {need:.1f}s readable, held "
                                        f"{max(0.0, held):.1f}s between entrance and exit", gid, g["t0"]))
@@ -212,6 +263,7 @@ def qa(plan, pictures, graphics, wps=None):
         run = run + 1 if abs((a["t1"] - a["t0"]) - (b["t1"] - b["t0"])) < 0.05 else 1
         if run == MONOTONE_RUN:
             out.append(finding("monotone-pacing", "warn", f"{MONOTONE_RUN} shots of the same length in a row", b.get("id"), b["t0"]))
+    out += panel_findings(plan, pictures, graphics)
     beats = plan.get("story_beats")                                     # narrative coherence
     if beats:
         first = {}

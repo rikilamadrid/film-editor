@@ -8,6 +8,21 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+### Added (acceptance-gap audit of issue #47)
+
+- Orchestration is operational: `orchestrate_plan.py dispatch/next/start/done/fail/status` with host detection (Claude Code, Codex, none), host-native delegation instructions, a sequential fallback when delegation is unavailable and a run view `orchestration/1` for Studio Experience. It delegates routing to `session.py` instead of duplicating it: model and effort come from `session.phase_route` (harness-discovered `--routing`, `unknown` otherwise; no built-in model names), the worker cap is the session phase's `max_workers`, and every worker is recorded only through `session.py task dispatch` / `complete-worker`, so the per-phase cap and output-ownership checks apply. Progress is derived from the session task ledger; the plan file stores no progress. Interface change: `dispatch` now needs `--project` (and takes `--phase`, `--routing`); `start`/`done`/`fail` take the project from the plan file (`--project` is only a consistency check), and the plan file no longer holds a status.
+- A Volume key rejected at a clip boundary is recovered automatically in a normal build (guard of one frame plus targeted repair of that clip, journaled as `key-guard-auto`); `--no-auto-guard` restores the stop-and-recipe behaviour.
+- The removal loop of a surgical update now honours `--max-ops` and the host gate; a fake that switches the active sequence mid-build (`FAKE_SWITCH_AT`) proves a build halts without writing to the other sequence.
+- Background and under-picture items are checked for presence like any other picture.
+- Retention is one engine, `storage_plan.retention_report` (read by `splice.py status`, `retention.py` and any native sequence step through `retention_kept`); `retention.py` is its command line. It adds `validated.sha256` evidence, current/rollback/in-flight roles, cross-production references, recency and the configured archive root to cleanup's protected set, so film-level `approved`/`final`/`keep` are honoured and only derived files of superseded versions are ever held. One reversible store (`.film-editor/retention-hold`), hold and purge by plan id, lease guard through `session.lease_state`, case/NFC-folded path comparison, symlink refusal on the archive and hold paths, cross-device and hash checks, and master re-hash before any deletion.
+- `--resume --repair` restores the automatic key guard from the journal (`key-guard-auto`), so a guarded audio clip is no longer removed and re-placed.
+- `story_review.py qa` uses Creative Lab's `motion_lifecycle.reading_time`; `--min-dwell-wps` is an explicit override only.
+- `references/native-acceptance-plan.md`: one consolidated native acceptance run for a disposable production.
+
+### Added (production findings as checks and recoveries)
+
+- `--key-guard-frames` and a journaled stop with a resumable recipe for Volume keys rejected at clip boundaries; `--resume --repair` re-places an audio clip whose Volume keys differ from the plan; `source-too-short` preflight for moving sources shorter than their slot; panel entrance and exit mismatch in story QA; `cue_audit` in build reports and `media_presence.py cues`.
+
 ### Added (Creative Lab)
 
 - Creative identity across films: `scripts/creative_identity.py` fingerprints a film from `editing/art-direction.json`, `graphics/*/manifest.json` and its joins (ground colour and texture, palette roles, typography, motion and camera push, photo frame / layouts / entrances / exits / push per card, map treatment and marks, title and location treatments, transitions, style id and borrowings, sound palette) and keeps a private catalogue in `FILM_EDITOR_HOME/identity-catalogue.jsonl` (`record`, read-only and idempotent `backfill` of previous productions, `list`). `check` compares facet by facet (CIEDE2000 for colour: a ground within ΔE00 3 with the same texture is a repeat, within 8 close; palettes under a mean ΔE00 5 repeat, under 10 close; categorical facets repeat at 80 % of at least three attributes) and exits 2 when a facet repeats one of the last five films, unless `editing/creative-direction.md` records `Reuse <facet> from <film>: <reason>` (or the whole-look approval). It reports in-film monotony (motion_lifecycle variety, photo treatments, one push on every card; `--strict` fails on it) and `suggest` proposes alternatives distinct from history (palette sets and grounds far enough away, unused photo layouts, map treatments, title treatments, styles). `creative_direction.py check` runs it when a catalogue exists and `record` adds the film to it; `creative_styles.py suggest` ranks styles recent films used lower. Pixel facets for looks made in any tool (`scripts/identity_pixels.py`): at most 60 frames per film from the newest export per orientation and rendered graphics under `graphics/`, 64 px wide and cached per file, give dominant grounds and grain, a Lab k-means palette and the repeated photo-card-on-ground habit, compared across films and reported as in-film repetition; `backfill` catalogues films that have only their exports. In-film checks run even with an empty catalogue. Studio registry `lab-creative-identity`; `tests/test_creative_identity.py`. Review fixes: an approved (facet, film) pair no longer hides an unapproved repeat of another film (habit check included); unreadable or dangling media files are skipped per file, ffprobe/ffmpeg calls time out and the gate reports the problem instead of a traceback, and `record` writes the identity catalogue before the style history; catalogue writes take an `fcntl.flock` on a sibling lock file and a unique `mkstemp` file; films match on `production_id` (art direction) when present, else name or path; `WALK_CAP` ends the whole walk; `Reuse ...` / `Same look as ...` overrides must start a line (list bullets allowed), negated prose is ignored and film names may contain colons.
@@ -65,6 +80,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - `story_review.py qa` applies `motion_lifecycle.reading_time` to the readable hold (on screen minus entrance and exit), so plan QA and the kit share one reading-time rule; `--min-dwell-wps` remains as an override.
 - Second research record (`references/research/creative-lab-2026-12-pass2.md`): Johnny Harris's own map workflow read from transcripts; sound-envelope, visual-lead and build-order techniques from accessible generic sources; what remains unverifiable stated plainly.
 
+## 1.17.0 — 2026-12-05
+
+### Added (increment 05, storage and retention)
+
+- `scripts/retention.py`: latest validated version plus rollback, reversible hold of superseded files, purge only against a verified independent copy, optional automatic hold on validation, protection of shared, referenced, recent, symlinked and git-tree files, lease and volume guards, and a gate. `scripts/cache_watch.py`: read-only free-space and Adobe cache monitor with a pause gate. `production_roots.py default` never falls back to an internal root while an external root is unusable (opt-in `allow_fallback`).
+
 ### Added (factual integrity as a production gate)
 
 - `fact_check.py` classes every finding (contradiction, unresolved, illustrative, exception). `native_build.py` checks claims against `facts-inventory.json` (or `--facts`) before assembly: a contradiction stops the build before any native call, unresolved evidence is journaled. `delivery.py` definitive delivery needs `factual_integrity` (plan and inventory, checked at the definitive stage where unresolved evidence also fails) or a documented `not_applicable`; per-item `fact_exceptions` waive one finding and are listed as exceptions, never passes.
@@ -72,8 +93,6 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 ### Added (increment 04, contextual media and factual integrity)
 
 - `scripts/fact_check.py`: plan claims (dates, places, people, counts) and media context checked against capture time, GPS and confirmed people; undisclosed stock or generated material; chronology. Unknown stays unknown: no evidence is a warning, never a pass or a guess.
-
-## 1.17.0 — 2026-12-05
 
 ### Added (media presence, command status, creative approval and brief compliance)
 

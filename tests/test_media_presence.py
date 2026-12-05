@@ -100,6 +100,14 @@ class TimelinePresence(unittest.TestCase):
         self.assertEqual([f["id"] for f in got], ["audio-without-picture"])
         self.assertIn("A.mov", got[0]["where"])
 
+    def test_a_background_or_under_picture_item_must_be_present_too(self):
+        items = [dict(kind="clip", src="BG.mov", t0=0, t1=4, role="background"),
+                 dict(kind="clip", src="UP.mov", t0=4, t1=8, under_picture=True)]
+        got = mp.check_timeline(items, [])
+        self.assertEqual(sorted(f["id"] for f in got), ["picture-missing", "picture-missing"])
+        ok = [clip("BG.mov", "video", 0, 4), clip("UP.mov", "video", 4, 8)]
+        self.assertEqual(mp.check_timeline(items, ok), [])
+
     def test_a_picture_with_nothing_at_all_is_missing(self):
         self.assertEqual(self.ids([clip("A.mov", "video", 0, 4)]), ["picture-missing"])
 
@@ -224,6 +232,20 @@ class BuildNeverFinishesWithoutPictures(tb.Base):
         rc, out, err = self.build("--resume", "--repair")
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(self.timeline("Test v01"), want)
+
+    def test_a_lost_background_picture_is_found_like_any_other(self):
+        plan = json.loads(self.plan.read_text())
+        plan["video"][1]["role"] = "background"
+        self.plan.write_text(json.dumps(plan))
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        state = self.fake()
+        seq = next(q for q in state["sequences"] if q["name"] == "Test v01")
+        seq["clips"] = [c for c in seq["clips"] if not (c["name"] == "B002.mov" and c["trackType"] == "video")]
+        self.state.write_text(json.dumps(state))
+        rc, out, err = self.build("--resume")
+        self.assertNotEqual(rc, 0, "a missing background exposes black: " + out + err)
+        self.assertIn("B002.mov", out + err)
 
     def test_a_repair_that_loses_the_picture_again_is_not_reported_as_repaired(self):
         rc, out, err = self.build()

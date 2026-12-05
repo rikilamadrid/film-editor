@@ -25,6 +25,8 @@ Behaviour from the environment:
   FAKE_PROJECT_PATH  the open project's path (default /tmp/sandbox.prproj)
   FAKE_OTHER_OPEN  a second open project's name
   FAKE_DUPLICATE  an item name that exists twice (in two bins)
+  FAKE_SWITCH_AT 'N': after the Nth mutation another sequence becomes active (the director clicked another tab)
+  FAKE_SWITCH_AT    'N': after the Nth mutation another sequence becomes active (the director clicked another tab)
   FAKE_NO_ACTIVATE  'yes': set_active_sequence does nothing
   FAKE_TRACK_DB   starting volume of every audio track, dB
   FAKE_SEQUENCE   name of an existing sequence (4 audio tracks) for export/finish tests
@@ -32,6 +34,7 @@ Behaviour from the environment:
                   process (a re-run after an interruption) sees what the first one did
   FAKE_PICTURE_LOST  an item name whose video overwrite reports success but leaves only the linked audio on the timeline
   FAKE_CLIP_OFFLINE  an item name whose video clips come back flagged offline (media failed to import or decode)
+  FAKE_KEY_BOUNDARY  'yes': a Volume key within 0.2 ms of a clip's start or end is rejected as "at the clip boundary"
   FAKE_OFFLINE    an item name that find_project_items reports offline
   FAKE_HANG_AT    N: the Nth mutating call is applied (and saved), then never answered (a timeout that may have applied)
   FAKE_IMPORT_HANG_AT  N: the Nth import_media imports its files, then answers only after FAKE_HANG_SECS (default 3)
@@ -399,6 +402,8 @@ def tool(name, args):
             time_s = args["time"]
             if not clip["start"] - 0.00005 <= time_s <= clip["end"] + 0.00005:
                 return text({"error": f"Time {time_s}s is outside the clip"}, error=True)
+            if os.environ.get("FAKE_KEY_BOUNDARY") and (abs(time_s - clip["start"]) < 0.0002 or abs(time_s - clip["end"]) < 0.0002):
+                return text({"error": f"Keyframe at {time_s}s is exactly at the clip boundary"}, error=True)
             clip.setdefault("volumeKeys", []).append({"time": round(time_s, 4), "value": round(volume, 4)})
             return text(dict(clip_volume(clip), keyframeAt=time_s, volumeDb=volume), {"changes": [clip["clipId"]]})
         if clip.get("volumeKeys"):
@@ -456,6 +461,11 @@ for line in sys.stdin:
             if state["mutations"] == int(os.environ.get("FAKE_LEASE_LOSE_AFTER", "0")) and os.environ.get("FAKE_LEASE_FILE"):
                 with open(os.environ["FAKE_LEASE_FILE"], "w") as f:
                     f.write("lost")
+        if mutating and state["mutations"] == int(os.environ.get("FAKE_SWITCH_AT", "0")):
+            if not any(q["name"] == "Other (switched to)" for q in state["sequences"]):
+                state["sequences"].insert(0, {"name": "Other (switched to)", "id": "other", "videoTracks": 1,
+                                              "audioTracks": 1, "clips": [], "fps": 30})
+            state["active"] = "Other (switched to)"
         save_state()
         if mutating and state["mutations"] == int(os.environ.get("FAKE_HANG_AT", "0")):
             hang()                          # applied and saved, never answered: the director sees a timeout

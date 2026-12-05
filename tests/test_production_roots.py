@@ -178,7 +178,12 @@ class Resolution(Base):
         self.standard()
         self.assertEqual(self.PR.default(probe=self.probe)["name"], "studio")
         self.probe.free = {str(self.ext): 50.0}                    # below the 100 GiB floor
-        self.assertEqual(self.PR.default(probe=self.probe)["name"], "internal")
+        with self.assertRaisesRegex(self.PR.Unavailable, "does not fall back to the internal disk"):
+            self.PR.default(probe=self.probe)
+        self.standard()
+        self.config([dict(r, allow_fallback=True) if r["kind"] == "internal" else r
+                     for r in json.loads((self.home / "storage-roots.json").read_text())["roots"]])
+        self.assertEqual(self.PR.default(probe=self.probe)["name"], "internal", "an explicit, recorded opt-in")
         self.probe.free = {str(self.ext): 50.0, str(self.internal): 10.0}
         with self.assertRaises(self.PR.Unavailable):
             self.PR.default(probe=self.probe)

@@ -31,7 +31,21 @@ of the other's registry or review.
 
 4. **Studio Evolution does not pick techniques.** A failing `feature-missing` says the brief asked for something the
    plan does not show; choosing how to deliver it is Creative Lab's.
-5. **Known overlap, to reconcile once both land.** `story_review.py qa` checks that a title has an entrance, an exit
-   and enough reading time (`--min-dwell-wps`). `motion_lifecycle.py audit` owns the authoritative reading-time rule
-   (1.0 s + 0.3 s per word) and graphic variety. Reconciled: `story_review.py qa` now applies `motion_lifecycle.reading_time` to the readable hold
-   (time on screen minus entrance and exit); `--min-dwell-wps` remains as an explicit override.
+5. **Reading time: one rule, Creative Lab's.** `story_review.py qa` calls `motion_lifecycle.reading_time` (1.0 s + 0.3 s
+   per word) for the title-dwell finding, applied to the readable hold (time on screen minus entrance and exit), so the two checks
+   cannot disagree. `--min-dwell-wps N` is an explicit director-set override over the whole time on screen; nothing else changes the rate. Graphic variety stays with `motion_lifecycle.py audit`.
+
+
+## Orchestration interface for Studio Experience (Harness C)
+
+`orchestrate_plan.py` is a thin planner over `session.py`'s task ledger: routing (model, effort), the worker cap and every worker record belong to session. Studio Experience (onboarding, command routing, first-run configuration, status, resume) should call it, not re-implement it:
+
+| Need | Call | Contract |
+|---|---|---|
+| Is delegation possible here? How many workers? | `orchestrate_plan.py limits --json` | `max_concurrent_workers`, reasons, workstation sample (read-only) |
+| Start a run | `orchestrate_plan.py dispatch TASKS.json --project ROOT [--phase ID] [--routing R.json] [--state FILE] [--host auto]` | starts the session phase (worker cap), writes the static plan; prints `status` plus `host_call`, `fallback`, `plan_file` |
+| What may start now | `orchestrate_plan.py next --state FILE` | list of items with `mode` (`delegate`/`inline`), model, effort (`unknown` when not discovered), prompt |
+| Status / resume | `orchestrate_plan.py status --state FILE` | `{schema: "orchestration/1", host, total, counts, next, blocked, complete, phase, project, max_concurrent}` |
+| Record progress | `start` / `done` / `fail` `--state FILE ID` | goes through `session.py task dispatch` / `complete-worker`: per-phase cap, output ownership and evidence checks apply; a refusal exits 2 |
+
+Rules for callers: the session task record is the only source of truth for what ran (status is derived from it on every call; the plan file never stores progress, so resume reads the ledger and never re-plans), schema changes bump `orchestration/N`, model and effort come only from session routing (`--routing`, `unknown` otherwise), and Premiere work is never delegated whatever the caller asks. The plan file lives in the production's `.film-editor/orchestration/`.
