@@ -309,7 +309,7 @@ def retention_report(production, keep=2, film=None, now=None, also_scan=()):
                 reason = 'latest or rollback edition'
             elif len(versions_with_hashes[row['version']]) > 1:
                 reason = 'conflicting content for this edition version'
-            elif cleanup.keys_of(root / rel) & kept:
+            elif kept.hit(cleanup.keys_of(root / rel)):
                 reason = 'approved or selected delivery artifact'     # a kept version, the delivery package or a validated master names it
             elif (row['version'] in protected_versions or key in delivery or cleanup.keys_of(root / rel) & declared_delivery
                   or any(key.startswith(p + '/') for p in delivery_folders)):
@@ -456,6 +456,15 @@ def _artifact_strings(rec):
     return [a for a in (rec.get('artifacts') or []) if isinstance(a, str)]
 
 
+class Kept(set):
+    """Keys of what is kept, plus folder prefixes: a kept FOLDER keeps every path under it, also paths that have since
+    moved away. `hit(keys)` is the only membership test to use."""
+
+    def hit(self, keys):
+        keys = set(keys)
+        return bool(keys & self) or any(k.startswith(f + '/') for k in keys for f in self)
+
+
 def kept_keys(production, state=None, versions=None, lifecycle=None):
     """Case- and NFC-folded keys (cleanup.keys_of, realpaths included) of everything a kept version names (its validated
     master included) and the delivery package names. Pure path arithmetic: works for files that have since been moved."""
@@ -464,7 +473,7 @@ def kept_keys(production, state=None, versions=None, lifecycle=None):
     versions = cleanup.load_versions(root) if versions is None else versions
     lifecycle = cleanup.lifecycle_doc(root) if lifecycle is None else lifecycle
     state = state or version_state(root, versions=versions, lifecycle=lifecycle, verify=False)
-    keys = set()
+    keys = Kept()
 
     def add(text):
         if isinstance(text, str) and text and len(text) < 1024 and '\n' not in text:
@@ -495,8 +504,12 @@ def _artifact_films(root, versions):
         for rec in fdoc['versions'].values():
             for a in _artifact_strings(rec if isinstance(rec, dict) else {}):
                 for q in cleanup._resolve_ref(a, root, root):
-                    for k in cleanup.keys_of(q):
-                        out.setdefault(k, set()).add(fkey)
+                    paths = [q]
+                    if q.is_dir() and not q.is_symlink():          # a folder artifact owns the files inside it
+                        paths += [Path(d) / n for d, _dn, names in os.walk(q) for n in names]
+                    for path in paths:
+                        for k in cleanup.keys_of(path):
+                            out.setdefault(k, set()).add(fkey)
     return out
 
 
@@ -627,7 +640,7 @@ def _add_version_evidence(root, report, versions, lifecycle, pol, film, now, als
                 info, c = vctx.files[rel], classes[rel]
                 p = root / rel
                 keys = cleanup.keys_of(p)
-                if keys & kept:
+                if kept.hit(keys):
                     why = 'also an artifact of a kept version, the delivery package or a validated master'
                 elif c['class'] != cleanup.REDUNDANT or c['category'] not in cleanup.VERSION_CATS:
                     why = 'protected by cleanup (%s: %s)' % (c['class'], c['reason'])
@@ -867,7 +880,7 @@ def purge(production, plan_id, archive_root=None, yes=False, device_of=_device, 
                 why = 'the recorded original is outside the production'
             elif role != 'superseded':
                 why = 'its version is no longer superseded (%s)' % role
-            elif cleanup.keys_of(original) & kept:
+            elif kept.hit(cleanup.keys_of(original)):
                 why = 'a kept version or the delivery package names it now'
             elif any(os.path.islink(real_archive.joinpath(*rel.parts[:i + 1])) for i in range(len(rel.parts))):
                 why = 'a symlink on the archive path'

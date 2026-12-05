@@ -71,6 +71,7 @@ def gate(root, film=None):
     cands = rep["candidates"]
     held = SP.held_entries(root)
     return dict(ok=not cands, outstanding_files=len(cands), outstanding_bytes=sum(c["bytes"] for c in cands),
+                unattributed=sum(1 for r in rep["retained"] if "cannot be attributed" in r["reason"]),
                 held_files=len(held), held_plans=sorted({e.get("plan_id") or "" for e in held}), report=rep)
 
 
@@ -184,6 +185,7 @@ def main(argv=None):
             return 0
         g = gate(a.project, a.film)
         print(f"retention: {'clean' if g['ok'] else str(g['outstanding_files']) + ' superseded file(s) outstanding'}"
+              + (f"; {g['unattributed']} kept only because its film cannot be attributed" if g["unattributed"] else "")
               + (f"; {g['held_files']} held file(s) not yet purged (plans: {', '.join(g['held_plans'])})" if g["held_files"] else ""))
         return 0 if g["ok"] else 2
     except (Refused, C.Refused) as e:

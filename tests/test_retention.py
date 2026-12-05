@@ -819,6 +819,61 @@ class FilmFilter(Raw):
             (self.p / SP.HOLDING / "manifest.json").read_text())), "A v01 is still held")
 
 
+class KeptFolders(Raw):
+    """A kept version that lists a FOLDER keeps everything under it (H-a), and attribution looks inside folders (L-b)."""
+
+    def setUp(self):
+        super().setUp()
+        self.project()
+        (self.p / "renders/B").mkdir(parents=True)
+        self.mk("renders/B/title.mov", b"t" * 400)
+        films = {}
+        for name in ("A", "C"):
+            vers = {}
+            for i in range(1, 5):
+                f, h = self.mk("exports/%s v%02d.mp4" % (name, i), (name + str(i)).encode() * 100)
+                vers["v%02d" % i] = {"artifacts": [str(f.relative_to(self.p))]}
+                if i >= 3:
+                    vers["v%02d" % i]["validated"] = {"master": str(f), "sha256": h}
+            films[name] = {"versions": vers}
+        films["A"]["versions"]["v01"]["artifacts"].append("renders/B/title.mov")
+        f, h = self.mk("exports/B v01.mp4", b"B" * 1000)
+        films["B"] = {"versions": {"v01": {"artifacts": ["exports/B v01.mp4", "renders/B"],
+                                           "validated": {"master": str(f), "sha256": h}}}}
+        self.versions(films)
+
+    def test_h_a_a_file_under_a_kept_folder_is_never_a_candidate(self):
+        for film in (None, "A", "C"):
+            rep = SP.retention_report(self.p, film=film)
+            self.assertNotIn("renders/B/title.mov", self.paths(rep), film)
+            self.assertIn("exports/A v01.mp4", self.paths(rep) if film != "C" else ["exports/A v01.mp4"])
+        self.assertTrue(any(r["path"] == "renders/B/title.mov" for r in SP.retention_report(self.p)["retained"]))
+
+    def test_h_a_purge_does_not_delete_a_held_file_a_kept_folder_covers(self):
+        plan = self.hold_plan()
+        SP.apply_hold(self.p, plan["plan_id"], yes=True)
+        # the kept folder is recorded after the hold, and the held file used to live under it
+        entries = json.loads((self.p / SP.HOLDING / "manifest.json").read_text())
+        victim = next(e for e in entries if Path(e["original"]).name == "A v01.mp4")
+        doc = json.loads((self.p / ".film-editor/versions.json").read_text())
+        doc["films"]["B"]["versions"]["v01"]["artifacts"].append("exports")
+        (self.p / ".film-editor/versions.json").write_text(json.dumps(doc))
+        archive = self.tmp / "archive"
+        for e in entries:
+            dst = archive / Path(e["original"]).relative_to(self.p)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(self.p / SP.HOLDING / e["held"], dst)
+        got = SP.purge(self.p, plan["plan_id"], archive, yes=True, device_of=OTHER_DEVICE)
+        self.assertEqual(got["deleted"], 0, got)
+        self.assertTrue((self.p / SP.HOLDING / victim["held"]).exists())
+
+    def test_l_b_a_folder_artifact_attributes_the_files_inside_it(self):
+        owners = SP._artifact_films(self.p, json.loads((self.p / ".film-editor/versions.json").read_text()))
+        import cleanup
+        keys = cleanup.keys_of(self.p / "renders/B/title.mov")
+        self.assertEqual(set().union(*(owners.get(k, set()) for k in keys)), {"A", "B"})
+
+
 class RecordPathSafety(Raw):
     def graphics_production(self, with_project):
         for d in ("graphics/v01", "editing"):
