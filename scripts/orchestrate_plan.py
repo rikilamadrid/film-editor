@@ -423,9 +423,10 @@ def finish_item(pl, tid, outcome, summary=None, reuse=False, harness=None):
     argv = ["--id", pl["phase"], "--run-id", rid, "--worker-id", worker, "--outcome", outcome]
     if outcome == "done":
         out = Path(pl["project"]) / i["output"]
-        if i["output"] == default_output(pl["phase"], tid) and not (out.is_file() and out.stat().st_size):
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text((summary or "completed") + "\n")
+        if out.is_symlink() or not (out.is_file() and out.stat().st_size):
+            # session records evidence and checks it changed after dispatch; this tool never writes it for the worker
+            raise PlanError(f"{tid}: the worker's output {i['output']} is missing or empty; the worker must write it "
+                            "(a summary is not evidence). Nothing was recorded")
         argv += ["--evidence", i["output"]] + (["--reuse-evidence"] if reuse else [])
         argv += ["--note", summary[:500]] if summary else []
     else:

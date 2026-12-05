@@ -17,7 +17,7 @@ Before delegating, run `python3 scripts/orchestrate_plan.py dispatch TASKS.json 
 Run loop (the orchestrator, one step at a time):
 1. `orchestrate_plan.py next --state S` lists what may start now (dependencies done, the phase's worker cap respected, an inline task only when nothing else runs).
 2. Start each with the host's own mechanism (Claude Code: the Agent tool with the listed model and `run_in_background`; Codex: a sub-agent; no delegation: do it yourself), then `start --state S ID [--worker-id AGENT]`. That is `session.py task dispatch`, so the per-phase worker cap, output ownership and run-identity checks apply and a refusal is reported, not bypassed.
-3. On completion, `done --state S ID --summary "..."` (or `fail`): `session.py task complete-worker`, with the owned output as evidence. A failed task blocks its dependants, which `status` names; nothing is started on a guess.
+3. On completion, `done --state S ID --summary "..."` (or `fail`): `session.py task complete-worker`, with the owned output as evidence. The worker writes that output; `done` refuses a missing or empty one and never writes it. A failed task blocks its dependants, which `status` names; nothing is started on a guess.
 4. `status --state S` is the one machine-readable view (`schema orchestration/1`: counts, next, blocked, complete, phase, max_concurrent) that guided onboarding, command routing and resume read: they never need to parse the plan.
 
 The session task ledger is the only record of what ran; the plan file holds the static plan and never progress, so status is always derived from the ledger. Neither spawns anything by itself.

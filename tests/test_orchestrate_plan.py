@@ -240,6 +240,12 @@ class Recorded(unittest.TestCase):
     def runs(self):
         return json.loads(session.tasks_path(self.project).read_text())["tasks"]["run1"]["phase"]["runs"]
 
+    def work(self, tid, text="result of the worker\n"):
+        """What a worker does: write its own declared output."""
+        out = self.project / "orchestration/run1" / f"{tid}.md"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text)
+
     def st(self, cmd, *args, ok=0):
         return self.cli(cmd, "--state", str(self.state), *args, ok=ok)
 
@@ -265,6 +271,7 @@ class Recorded(unittest.TestCase):
         self.assertEqual((run["worker_id"], run["mechanism"], run["outputs"]), ("agent-a", "Codex sub-agent", ["orchestration/run1/a.md"]))
         self.assertEqual((run["requested_model"], run["requested_effort"]), ("observed-a", "medium"))
         self.assertEqual(run["budget_tokens"], 9000)
+        self.work("a")
         self.st("done", "a", "--summary", "found it")
         self.assertEqual(self.runs()["run1.a"]["status"], "done")
         self.assertEqual(self.st("status")["counts"]["done"], 1)
@@ -314,6 +321,7 @@ class Recorded(unittest.TestCase):
             order.append(nxt[0]["id"])
             self.st("start", nxt[0]["id"])
             self.assertEqual(self.runs()[f"run1.{nxt[0]['id']}"]["mechanism"], "inline")
+            self.work(nxt[0]["id"])
             self.st("done", nxt[0]["id"], "--summary", "ok")
         self.assertEqual(order[-1], "c")
         self.assertTrue(self.st("status")["complete"])
@@ -325,6 +333,7 @@ class Recorded(unittest.TestCase):
         self.st("done", "a", ok=2)
         self.st("start", "a")
         self.st("start", "a", ok=2)
+        self.work("a")
         self.st("done", "a")
         self.st("done", "a", ok=2)
 
@@ -334,10 +343,26 @@ class Recorded(unittest.TestCase):
         self.st("fail", "a", "--summary", "could not read the source")
         self.assertEqual(self.runs()["run1.a"]["status"], "failed")
         self.st("start", "b")
+        self.work("b")
         self.st("done", "b")
         s = self.st("status")
         self.assertEqual(s["blocked"], ["c"])
         self.assertFalse(s["complete"])
+
+    def test_done_never_synthesises_evidence_a_missing_or_empty_output_is_refused(self):
+        self.dispatch()
+        self.st("start", "a")
+        out = self.project / "orchestration/run1/a.md"
+        err = self.st("done", "a", "--summary", "I did it", ok=2)
+        self.assertIn("missing or empty", err)
+        self.assertFalse(out.exists(), "no file was written on the worker's behalf")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text("")
+        self.assertIn("missing or empty", self.st("done", "a", "--summary", "I did it", ok=2))
+        self.assertEqual(self.runs()["run1.a"]["status"], "running", "nothing was recorded")
+        self.work("a")
+        self.st("done", "a", "--summary", "I did it")
+        self.assertEqual(self.runs()["run1.a"]["status"], "done")
 
     def test_without_the_project_lease_nothing_is_recorded(self):
         with mock.patch.object(session, "lease_state", return_value=("other", {})):
