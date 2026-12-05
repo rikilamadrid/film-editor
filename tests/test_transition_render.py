@@ -56,7 +56,7 @@ class Render(unittest.TestCase):
         cls.td = Path(tempfile.mkdtemp(prefix="s87-trtest-"))
         td = cls.td
         tex = td / "tex.png"
-        ff("-f", "lavfi", "-i", "cellauto=s=400x100:rule=110:r=1,format=gray,scale=1600:400:flags=bicubic", "-frames:v", "1", str(tex))
+        ff("-f", "lavfi", "-i", "cellauto=s=400x100:rule=110:r=1:seed=87,format=gray,scale=1600:400:flags=bicubic", "-frames:v", "1", str(tex))
         for name, x, hue in (("right_a", "t*240", 0), ("right_b", "500+t*240", 90), ("left", "900-t*240", 0)):
             ff("-loop", "1", "-i", str(tex), "-t", "3", "-r", str(FPS), "-vf",
                f"format=rgb24,colorchannelmixer=rr=0.9:gg=0.7:bb=0.5,hue=h={hue},crop=320:180:'{x}':100",
