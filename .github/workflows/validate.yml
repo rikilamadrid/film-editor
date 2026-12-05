@@ -62,9 +62,10 @@ jobs:
         run: python3 splice87/tests/test_media_intelligence.py
       - name: Visual search (fake Vision helper; keyframes with ffmpeg)
         run: python3 splice87/tests/test_visual_search.py
-      - name: Creative Lab: motion lifecycle and sound plans (renders skip off macOS)
+      - name: "Creative Lab: motion lifecycle, transition and recipe selection, sound plans (renders skip off macOS)"
         run: |
           python3 splice87/tests/test_motion_lifecycle.py
+          python3 splice87/tests/test_creative_selection.py
           python3 splice87/tests/test_sound_plan.py
       - name: Premiere client and connector preflight (fake MCP server, no Premiere)
         run: |

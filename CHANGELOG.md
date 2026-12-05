@@ -6,6 +6,18 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased — Creative Lab, first wave
+
+### Added
+- **Title lifecycle** (`scripts/motion_lifecycle.py`): kit titles, lower thirds, chapter and location cards now arrive, hold and leave by a lifecycle chosen from the film's tone (mirror, pass-through, soft or hard exits; still, breathe or widen holds), choreographed layer by layer and varied by graphic index. Includes a spec audit (reading time, no exit, overrun) and a film-level variety check. `"exit": "legacy"` keeps the old uniform fade. The renderer gains staggered text exit properties (`exitX`, `exitY`, `exitOpacity`, `exitStagger`, `exitBy`, `exitOrder`).
+- **Transition selection** (`scripts/transition_select.py`): each join is chosen from evidence about the two shots (intent, tone, pace, measured camera motion, subject position, brightness, colour, sound, verified places). A cut wins unless something is clearly better, showy joins stay rare, and every choice carries its native route and its sound behaviour.
+- **Anchored sound plans** (`scripts/sound_plan.py`): every designed cue needs a picture event, a purpose and an exact anchor or it is dropped with a reason. Checks cover density, sync, dialogue protection and licences. Location audio stays separate from designed sound, and invented voices or reactions are refused.
+- **Creative recipe index** (`references/creative-lab/recipes.json`, `scripts/creative_recipes.py`): 25 recipes with purpose, needs, source conditions, routes, limits, licensing, validation and status, discoverable a few lines at a time.
+- Studio capabilities `lab-title-lifecycle`, `lab-transition-select` and `lab-sound-plan`. Research record with access limits and licence decisions (`references/research/creative-lab-2026-12.md`).
+
+### Changed
+- Kit exits are no longer a uniform 0.55 s fade; existing specs re-rendered with this kit move differently at the end. Use `"exit": "legacy"` to reproduce the old output.
+
 ## 1.16.1 — 2026-12-03
 
 ### Changed
