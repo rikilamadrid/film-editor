@@ -36,6 +36,7 @@ when choosing techniques for a film; do not load the recipe index whole.
 | Photo compositions and photo lifecycle | `photo_stack` layouts, `motion_lifecycle.py` photo exits and `variety --photos` | working (K) |
 | Transition selection | `scripts/transition_select.py` | working (K) |
 | Sound cue planning | `scripts/sound_plan.py` | experimental (synthetic tests) |
+| Subject cut-out, type behind the subject, 2.5D depth | `scripts/subject_mask.py`, kit `type_behind` / `cutout_depth` | working (K; Vision on generated figures only) |
 | Research record | `references/research/creative-lab-2026-12.md` | — |
 
 Status words follow the recipe index: **verified** (native or production evidence), **working** (implemented and

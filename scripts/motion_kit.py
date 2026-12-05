@@ -3018,6 +3018,342 @@ def c_map_window(k, ct):
     return end
 
 
+# ====================================================================== components: subject-aware photographs
+READABLE_MIN = 0.35      # share of a type_behind title that must stay in front of the cut-out (refused below)
+READABLE_WARN = 0.5      # warned below
+HIDDEN_AIM = 0.3         # the share hidden behind the subject that placement aims for: clearly behind, still readable
+CUTOUT_WINDOW = 1.1      # the cut-out's image window is this much larger than the frame, so its parallax offset never clips it
+
+
+def _sm():
+    import subject_mask
+    return subject_mask
+
+
+def subject_source(k, ct):
+    """(report, photo, cutout) from content: `subject` (a subject_mask.py report), `cutout` (supplied, same size as
+    `image`), or Apple Vision on `image` now. Refusals and missing tools become KitError."""
+    sm = _sm()
+    try:
+        if ct.get("subject"):
+            p = Path(ct["subject"]).expanduser()
+            try:
+                rep = json.loads(p.read_text())
+            except (OSError, ValueError) as e:
+                raise KitError(f"cannot read subject report {p}: {e}")
+            if rep.get("refused"):
+                raise KitError(f"refused: the subject report says {rep['refused']}")
+            photo, cut = rep.get("photo") or p.parent / "photo.jpg", rep.get("cutout") or p.parent / "cutout.png"
+            if not (Path(photo).is_file() and Path(cut).is_file()):
+                raise KitError(f"subject report {p}: its photograph and cut-out are missing (expected beside it)")
+            sm.quality(rep)
+        elif ct.get("cutout"):
+            photo, cut = need(ct, "image", str), ct["cutout"]
+            rep = sm.supplied(cut, photo)
+        else:
+            rep = sm.isolate(need(ct, "image", str), person=bool(ct.get("person")))
+            photo, cut = rep["photo"], rep["cutout"]
+    except sm.SubjectRefused as e:
+        raise KitError(f"refused: {e}") from None
+    except sm.SubjectError as e:
+        raise KitError(str(e)) from None
+    except SystemExit as e:                       # swiftc missing: swift_tools explains what to install
+        raise KitError(str(e)) from None
+    return rep, photo, cut
+
+
+def subject_assets(k, photo, cut):
+    """Copies of the photograph and its cut-out in OUT/assets, at one identical pixel size (they must register)."""
+    photo, cut = Path(photo).expanduser(), Path(cut).expanduser()
+    for p in (photo, cut):
+        if not p.is_file():
+            raise KitError(f"image not found: {p}")
+    try:
+        (w, h), pw = _sm().image_size(cut), _sm().image_size(photo)
+    except _sm().SubjectError as e:
+        raise KitError(str(e)) from None
+    if tuple(pw) != (w, h):
+        raise KitError(f"the cut-out ({w}x{h}) and the photograph ({pw[0]}x{pw[1]}) differ in size: they must register exactly")
+    out_dir = k.out / "assets"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    scale = min(1.0, 2560 / max(w, h))
+    tw, th = (max(2, int(round(w * scale))), max(2, int(round(h * scale)))) if scale < 1 else (w, h)
+    names = []
+    for src, tag in ((photo, "photo"), (cut, "cutout")):
+        hsh = hashlib.sha1(src.read_bytes()).hexdigest()[:10]
+        keep = scale == 1 and (src.suffix.lower() == ".png" if tag == "cutout" else src.suffix.lower() in (".jpg", ".jpeg", ".png"))
+        ext = src.suffix.lower() if keep else (".png" if tag == "cutout" else ".jpg")
+        dest = out_dir / f"{tag}-{src.stem[:24]}-{hsh}{ext}"
+        if not dest.is_file():
+            if keep:
+                shutil.copyfile(src, dest)
+            else:
+                vf = f"scale={tw}:{th}:flags=lanczos" + (",format=rgba" if tag == "cutout" else "")
+                ff("-i", src, "-vf", vf, "-frames:v", "1", *(["-q:v", "2"] if ext == ".jpg" else []), dest)
+        k.meta.setdefault("assets", []).append({"role": tag, "source": str(src), "copy": f"assets/{dest.name}", "size": [tw, th]})
+        names.append(f"assets/{dest.name}")
+    return names[0], names[1], tw, th
+
+
+class Cover:
+    """The image-layer geometry: the picture fills the frame (cover) and scales about the frame centre; a cut-out may
+    also be offset (units). Frame positions are in units (1080 short side), image positions are fractions."""
+
+    def __init__(self, k, iw, ih):
+        self.wu, self.hu, self.iw, self.ih = k.wu, k.hu, iw, ih
+        self.s0 = max(k.wu / iw, k.hu / ih)
+
+    def to_frame(self, fx, fy, s=1.0, off=(0.0, 0.0)):
+        return (self.wu / 2 + off[0] + (fx - 0.5) * self.iw * self.s0 * s, self.hu / 2 + off[1] + (fy - 0.5) * self.ih * self.s0 * s)
+
+    def to_image(self, x, y, s=1.0, off=(0.0, 0.0)):
+        return (0.5 + (x - self.wu / 2 - off[0]) / (self.iw * self.s0 * s), 0.5 + (y - self.hu / 2 - off[1]) / (self.ih * self.s0 * s))
+
+    def rect(self, box, scales=(1.0,), pad=0.0):
+        """A box [x, y, w, h] (image fractions) as a frame rect (x0, y0, x1, y1) in units, padded by a share of its size,
+        the union over the given background scales."""
+        x, y, w, h = box[:4]
+        x, y, w, h = x - w * pad, y - h * pad, w * (1 + 2 * pad), h * (1 + 2 * pad)
+        pts = [self.to_frame(px, py, s) for s in scales for px, py in ((x, y), (x + w, y + h))]
+        return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
+
+
+def subject_faces(ct, rep):
+    """Face boxes (image fractions): content `faces`, the faces of a vision_dense.swift detections file (`detections`,
+    the reframe input), and the faces the subject helper found. Boxes are evidence of where faces are, never of who."""
+    faces, src = [], []
+    for f in ct.get("faces") or []:
+        if not (isinstance(f, (list, tuple)) and len(f) >= 4 and all(isinstance(v, (int, float)) for v in f[:4])):
+            raise KitError("faces must be [[x, y, w, h], ...] fractions of the image")
+        faces.append([float(v) for v in f[:4]])
+    if faces:
+        src.append("content")
+    if ct.get("detections"):
+        p = Path(ct["detections"]).expanduser()
+        try:
+            n0 = len(faces)
+            for line in p.read_text().splitlines():
+                if line.strip():
+                    faces += [[float(v) for v in b[:4]] for b in json.loads(line).get("faces") or []]
+            if len(faces) > n0:
+                src.append("detections")
+        except (OSError, ValueError) as e:
+            raise KitError(f"cannot read detections {p}: {e}")
+    rf = [[float(v) for v in b[:4]] for b in rep.get("faces") or []]
+    if rf:
+        faces += rf
+        src.append("vision")
+    return faces, src
+
+
+def parallax_pivot(rep, faces):
+    """Where the cut-out is pinned to its photograph (image fractions): the largest face, else the upper subject."""
+    if faces:
+        x, y, w, h = max(faces, key=lambda b: b[2] * b[3])
+        return x + w / 2, y + h / 2
+    x, y, w, h = rep["bbox"]
+    return x + w / 2, y + h * 0.2
+
+
+def parallax_plan(k, ct, rep, faces, iw, ih, depth_default, push_default):
+    """The 2.5D move: the photograph pushes `push`, the cut-out scales `depth` more about the pivot (the largest face,
+    else the upper subject), offset so the pivot stays where the photograph has it. transforms: the cut-out's
+    (photo scale, cut-out scale, offset in units) at the start and the end, for occlusion checks."""
+    cov = Cover(k, iw, ih)
+    depth = clamp(float(ct.get("depth", depth_default)), 0.0, 0.08)
+    push = clamp(float(ct.get("push", push_default)), 0.0, 0.10)
+    piv = parallax_pivot(rep, faces)
+    px, py = cov.to_frame(*piv)
+    sb1, sc1 = 1.0 + push, 1.0 + push + depth
+    off1 = ((px - k.wu / 2) * (sb1 - sc1), (py - k.hu / 2) * (sb1 - sc1))
+    return {"cov": cov, "depth": depth, "push": push, "pivot": piv, "transforms": [(1.0, 1.0, (0.0, 0.0)), (sb1, sc1, off1)]}
+
+
+def depth_layers(k, plan, photo_a, cut_a, end, text_between=None):
+    """Background photograph, optional text layers (callables), the cut-out on top, moving by the plan."""
+    sb1, sc1, off1 = plan["transforms"][1]
+    f0, f1 = 0, k.f(end)
+    ease = "inOutCubic"
+    k.add({"type": "image", "image": photo_a, "rect": [0, 0, 1, 1], "z": 1, "sfx": {"cue": "none"},
+           "animate": {"scale": [{"f": f0, "v": 1.0}, {"f": f1, "v": round(sb1, 4), "ease": ease}]}}, "photo")
+    for fn in text_between or []:
+        fn()
+    g = CUTOUT_WINDOW
+    m = (g - 1) / 2
+    k.add({"type": "image", "image": cut_a, "rect": [-m, -m, g, g], "z": 1, "sfx": {"cue": "none"},
+           "effects": {"shadow": {"blur": 22, "offset": [0, 6], "opacity": 0.3, "color": "#000000"}},
+           # the renderer applies an image layer's x/y to its window and again to the picture: half the offset is written
+           "animate": {"scale": [{"f": f0, "v": round(1 / g, 5)}, {"f": f1, "v": round(sc1 / g, 5), "ease": ease}],
+                       "x": [{"f": f0, "v": 0}, {"f": f1, "v": round(off1[0] / 2, 3), "ease": ease}],
+                       "y": [{"f": f0, "v": 0}, {"f": f1, "v": round(off1[1] / 2, 3), "ease": ease}]}}, "cutout")
+    k.meta["parallax"] = {"pivot": [round(v, 4) for v in plan["pivot"]], "photo_scale": [1.0, round(sb1, 4)],
+                          "cutout_scale": [1.0, round(sc1, 4)], "depth": round(plan["depth"], 4)}
+
+
+def subject_honesty(k, rep, faces, face_src):
+    h = {"mask_source": rep["source"], "coverage": rep["coverage"], "bbox": rep["bbox"], "edge_ratio": rep.get("edge_ratio"),
+         "fine_edge_risk": bool(rep.get("fine_edge_risk")), "quality": rep.get("quality"),
+         "faces": len(faces), "face_source": face_src or None}
+    if rep.get("report"):
+        h["report"] = rep["report"]
+    k.meta["honesty"]["subject"] = h
+    k.warnings += [w for w in rep.get("warnings") or [] if w not in k.warnings]
+    return h
+
+
+def _hidden_share(cov, alpha, rects, transforms, step):
+    """Share of sample points over the rects (units) that the cut-out hides (alpha >= 0.5) in any of the transforms."""
+    tot = hid = 0
+    for x0, y0, x1, y1 in rects:
+        nx, ny = max(2, int((x1 - x0) / step)), max(2, int((y1 - y0) / step))
+        for j in range(ny):
+            y = y0 + (j + 0.5) * (y1 - y0) / ny
+            for i in range(nx):
+                x = x0 + (i + 0.5) * (x1 - x0) / nx
+                tot += 1
+                if any(alpha.at(*cov.to_image(x, y, sc, off)) >= 0.5 for _, sc, off in transforms):
+                    hid += 1
+    return hid / tot if tot else 0.0
+
+
+def _intersects(a, b):
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def text_block_rects(k, lines, font, size, track, upper, x, yc, align, lead):
+    """Glyph rects (units) of a centred-at-yc text block: cap height of each line, measured width."""
+    lh = size * lead
+    top = yc - len(lines) * lh / 2
+    rects = []
+    for i, s in enumerate(lines):
+        w = est_width(s, font, size, track, upper)
+        x0 = x if align == "left" else (x - w if align == "right" else x - w / 2)
+        cy = top + (i + 0.5) * lh
+        ch = size * (0.72 if upper else 0.8)
+        rects.append((x0, cy - ch / 2, x0 + w, cy + ch / 2))
+    return rects
+
+
+def place_behind(k, ct, cov, alpha, transforms, face_zones, lines, font, size, track, upper, lead):
+    """The text block position: overlapping the subject (about HIDDEN_AIM of it behind the cut-out), never over a face
+    zone, at least READABLE_MIN readable. Returns (x, yc, align, readable, rects) or raises KitError with the reason."""
+    margin = left_x(k)
+    xs = {"left": margin, "center": k.wu / 2, "right": k.wu - margin}
+    aligns = [ct["align"]] if ct.get("align") in xs else ["center", "left", "right"]
+    if ct.get("align") not in (None, "auto") and ct.get("align") not in xs:
+        raise KitError("align must be auto, center, left or right")
+    bh = len(lines) * size * lead
+    lo, hi = 0.07 * k.hu + bh / 2, 0.93 * k.hu - bh / 2
+    if "text_y" in ct:
+        ys = [clamp(float(ct["text_y"]), 0.0, 1.0) * k.hu]
+    else:
+        band = {"upper": (0.0, 0.4), "middle": (0.3, 0.7), "lower": (0.6, 1.0)}.get(ct.get("position", "auto"), (0.0, 1.0))
+        a, b = max(lo, band[0] * k.hu), min(hi, band[1] * k.hu)
+        ys = [a + (b - a) * i / 24 for i in range(25)] if b > a else [(lo + hi) / 2]
+    step = max(4.0, size / 14)
+    best, why = None, {"face": 0, "readable": 0, "best_readable": 0.0}
+    for al in aligns:
+        for yc in ys:
+            rects = text_block_rects(k, lines, font, size, track, upper, xs[al], yc, al, lead)
+            if any(_intersects(r, z) for r in rects for z in face_zones):
+                why["face"] += 1
+                continue
+            readable = 1 - _hidden_share(cov, alpha, rects, transforms, step)
+            why["best_readable"] = max(why["best_readable"], readable)
+            if readable < READABLE_MIN:
+                why["readable"] += 1
+                continue
+            score = -abs((1 - readable) - HIDDEN_AIM) - 0.15 * abs(yc / k.hu - 0.45) - (0.0 if al == "center" else 0.03)
+            if best is None or score > best[0]:
+                best = (score, xs[al], yc, al, readable, rects)
+    if best is None:
+        if why["face"] and not why["readable"]:
+            raise KitError("refused: every text position covers the face region; shorten the text or give text_y away from the face")
+        raise KitError(f"refused: at most {why['best_readable']:.0%} of the text would stay readable in front of the subject "
+                       f"(needs {READABLE_MIN:.0%}); shorten the text, use a position away from the subject, or a smaller subject")
+    return best[1:]
+
+
+def _ink_over(k, luma, cov, rects):
+    vals = [luma.at(*cov.to_image((r[0] + r[2]) / 2 + (r[2] - r[0]) * dx, (r[1] + r[3]) / 2)) for r in rects for dx in (-0.4, -0.2, 0, 0.2, 0.4)]
+    g = sum(vals) / len(vals) if vals else 0.5
+    under = rgb_hex((g * 255,) * 3)
+    pick = max((k.pal["ink"], k.pal["ground"]), key=lambda c: contrast(c, under))
+    if contrast(pick, under) < 3.0:
+        pick = "#ffffff" if contrast("#ffffff", under) >= contrast("#111111", under) else "#111111"
+    return pick, under, round(contrast(pick, under), 2)
+
+
+def c_type_behind(k, ct):
+    text = need(ct, "text", str)
+    rep, photo, cut = subject_source(k, ct)
+    photo_a, cut_a, iw, ih = subject_assets(k, photo, cut)
+    faces, face_src = subject_faces(ct, rep)
+    hon = subject_honesty(k, rep, faces, face_src)
+    sm = _sm()
+    alpha = sm.load_grid(k.out / cut_a, "alpha")
+    luma = sm.load_grid(k.out / photo_a, "luma", cols=96)
+    reveal = ct.get("reveal") or k.kit("title_reveal", "mask-up")
+    rv = {"mask-up": "rise", "type": "type", "tracking": "tracking", "stagger-words": "words", "hand": "rise"}
+    if reveal not in rv:
+        raise KitError(f"reveal must be one of {', '.join(rv)}")
+    font, case, track = k.font("display"), k.tcase("display"), k.track("display")
+    upper = case == "upper"
+    lead = 0.98 if upper else 1.04
+    S = (190 if k.vertical else 230) * float(k.kit("title_scale", 1.0))
+    maxw = 0.84
+    want = 3 if k.vertical else 2
+    for _ in range(18):
+        lines = wrap_lines(text, font, S, track, upper, maxw * k.wu)
+        if len(lines) <= want and max(est_width(s, font, S, track, upper) for s in lines) <= maxw * k.wu:
+            break
+        S *= 0.92
+    hold = k.hold_s(ct, 4.0)
+    t0, dur = 0.5, 1.1
+    exit_t = t0 + dur * k.tempo + hold + 0.6
+    end = exit_t + 0.6
+    plan = parallax_plan(k, ct, rep, faces, iw, ih, 0.025, 0.04)      # known before any layer: place the text against it
+    cov, transforms, push = plan["cov"], plan["transforms"], plan["push"]
+    if faces:
+        zones = [cov.rect(f, (1.0, 1.0 + push), pad=0.15) for f in faces]
+        hon["face_region"] = "faces (" + ", ".join(face_src) + ")"
+    else:
+        x, y, w, h = rep["bbox"]
+        zones = [cov.rect([x, y, w, h * 0.25], (1.0, 1.0 + push), pad=0.05)]
+        hon["face_region"] = "assumed: the top quarter of the subject box (no face boxes given or found)"
+    x, yc, al, readable, rects = place_behind(k, ct, cov, alpha, transforms, zones, lines, font, S, track, upper, lead)
+    hidden = 1 - readable
+    hon["readable_text_ratio"] = round(readable, 3)
+    hon["text_behind_ratio"] = round(hidden, 3)
+    if readable < READABLE_WARN:
+        k.warnings.append(f"type_behind: only {readable:.0%} of the text is readable in front of the subject")
+    if hidden < 0.05:
+        k.warnings.append(f"type_behind: the text barely passes behind the subject ({hidden:.0%} hidden): the device will not read")
+    ink, under, ratio = _ink_over(k, luma, cov, rects)
+    hon["text_contrast"] = ratio
+    if ratio < 3.0:
+        k.warnings.append(f"type_behind: text contrast {ratio}:1 over the photograph is under 3:1")
+    shade = "#000000" if lum(ink) > 0.4 else "#ffffff"
+
+    def text_layer():
+        k.text("display", text, yc, x=x, size=S, align=al, color=ink, t=t0, reveal=rv[reveal], dur=dur, exit_t=exit_t, lines=lines,
+               leading=lead, maxw=maxw, base="title", tracking=track, case=case if upper else "none",
+               shadow={"shadow": {"blur": 20, "offset": [0, 3], "opacity": 0.35, "color": shade}})
+    depth_layers(k, plan, photo_a, cut_a, end, text_between=[text_layer])
+    k.meta["text_block"] = {"align": al, "y": round(yc / k.hu, 4), "size": round(S, 1), "lines": lines}
+    return end
+
+
+def c_cutout_depth(k, ct):
+    rep, photo, cut = subject_source(k, ct)
+    photo_a, cut_a, iw, ih = subject_assets(k, photo, cut)
+    faces, face_src = subject_faces(ct, rep)
+    subject_honesty(k, rep, faces, face_src)
+    end = k.hold_s(ct, 5.0)
+    depth_layers(k, parallax_plan(k, ct, rep, faces, iw, ih, 0.04, 0.03), photo_a, cut_a, end)
+    return end
+
+
 # ====================================================================== components registry
 COMPONENTS = {
     "title": {"fn": c_title, "opaque": False, "job": "name the film, a part or an idea", "schema": {
@@ -3064,6 +3400,16 @@ COMPONENTS = {
         "open_at_s?": "after the map has revealed", "close_at_s?": "open + 4.5"}},
     "chapter": {"fn": c_chapter, "opaque": True, "job": "start a part of the film", "schema": {
         "title": "text", "number?": "1 or '01'", "sub?": "one line", "duration_s?": "6"}},
+    "type_behind": {"fn": c_type_behind, "opaque": True, "job": "set a title behind the subject of a photograph", "schema": {
+        "text": "the title (short: two lines at most, three vertical)", "image": "the photograph (Apple Vision isolates its subject unless subject or cutout is given)",
+        "subject?": "a subject_mask.py report (photo + cut-out + measurements)", "cutout?": "an RGBA cut-out of image, same pixel size (mask source: supplied)",
+        "faces?": "[[x, y, w, h], ...] image fractions the text must never cover", "detections?": "vision_dense.swift JSONL (the reframe input): its faces",
+        "position?": "auto | upper | middle | lower", "align?": "auto | center | left | right", "text_y?": "fixed block centre (fraction); refused if it covers a face or under 35 % stays readable",
+        "depth?": "0.025: extra scale of the cut-out over its photograph (0-0.08)", "push?": "0.04: the photograph's slow push", "reveal?": "mask-up | type | tracking | stagger-words",
+        "hold_s?": "4", "person?": "true: people only (person segmentation)"}},
+    "cutout_depth": {"fn": c_cutout_depth, "opaque": True, "job": "give a photograph depth: its subject moves apart from the background", "schema": {
+        "image": "the photograph", "subject?": "a subject_mask.py report", "cutout?": "an RGBA cut-out, same pixel size", "faces?": "[[x, y, w, h]] image fractions (the pivot)",
+        "depth?": "0.04: extra scale of the cut-out (0-0.08)", "push?": "0.03", "hold_s?": "5", "person?": "true: people only"}},
     "counter": {"fn": c_counter, "opaque": True, "job": "land a number", "schema": {
         "to": "number", "from?": "0", "unit?": "text under the number", "label?": "small caps line", "decimals?": "auto", "roll_s?": "2.6", "hold_s?": "3.2"}},
 }

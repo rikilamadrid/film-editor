@@ -1,6 +1,6 @@
 {
   "section": "motion",
-  "about": "The fourteen motion_kit.py components. Narrative job and parameters come from the code (motion_kit.py components); status, evidence and the when-not-to are recorded here. Demo content is generic: generated test images, real Natural Earth places.",
+  "about": "The sixteen motion_kit.py components. Narrative job and parameters come from the code (motion_kit.py components); status, evidence and the when-not-to are recorded here. Demo content is generic: generated test images, real Natural Earth places.",
   "entries": [
     {"id": "motion.title", "component": "title", "status": "working", "requires": ["swiftc", "ffmpeg"],
      "evidence": "K: kit tests (strict title-safe check in both orientations, cue sheet, package). Capability matrix: cinematic titles D through the renderer; kit titles S, production proof pending.",
@@ -58,6 +58,12 @@
     {"id": "motion.counter", "component": "counter", "status": "working", "requires": ["swiftc", "ffmpeg"],
      "evidence": "K: kit tests. Capability matrix S: production proof pending.",
      "when_not": "The number is not sourced, or it means nothing to the story.",
-     "demo": {"from": 0, "to": 3200, "unit": "metres above the sea", "label": "The highest pass"}}
+     "demo": {"from": 0, "to": 3200, "unit": "metres above the sea", "label": "The highest pass"}},
+    {"id": "motion.type_behind", "component": "type_behind", "status": "working", "requires": ["swiftc", "ffmpeg", "macOS 14+ for Vision (or a supplied cut-out)"],
+     "evidence": "K: tests/test_subject_mask.py (generated fixtures; real Vision run and strict render check on macOS). No real photographs or production yet. Registry: lab-subject-mask.",
+     "when_not": "Group photographs; the only room for the text is over a face; a long title the subject would mostly hide."},
+    {"id": "motion.cutout_depth", "component": "cutout_depth", "status": "working", "requires": ["swiftc", "ffmpeg", "macOS 14+ for Vision (or a supplied cut-out)"],
+     "evidence": "K: tests/test_subject_mask.py (pivot registration, rendered frame shows the cut-out still covering its own subject at the end). No real photographs or production yet.",
+     "when_not": "Overlapping people, fine hair on a busy ground, or a photograph that is better simply held."}
   ]
 }

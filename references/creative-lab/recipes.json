@@ -111,6 +111,59 @@
    "status": "experimental"
   },
   {
+   "id": "type.behind-subject",
+   "category": "typography",
+   "title": "Title behind the subject",
+   "purpose": "A big word set between a photograph and its cut-out, so the subject stands in front of the title: the person owns the frame and the title still reads.",
+   "fit": {
+    "intents": [
+     "introduce",
+     "reveal",
+     "memory"
+    ],
+    "tones": [
+     "calm",
+     "nostalgic",
+     "neutral",
+     "energetic"
+    ]
+   },
+   "needs": [
+    "photo",
+    "subject"
+   ],
+   "avoid": "Group photographs, faces in the only place the text could go, long titles (the subject hides too much), fine hair against a busy ground.",
+   "source_conditions": "A single clear subject with ground beside it; at least 35 % of the text must stay readable in front of the cut-out and it never crosses a face region.",
+   "parameters": {
+    "text": "one to four words",
+    "position": "auto|upper|middle|lower",
+    "depth": "0.02-0.04",
+    "tone": "the film's tone (title lifecycle)"
+   },
+   "routes": {
+    "kit": "motion_kit.py render type_behind",
+    "native": "AE registered_pair with type_between (experimental, not run natively)",
+    "independent": "subject_mask.py (Apple Vision) + motion_render.swift: photo, text, cut-out layers"
+   },
+   "implements": [
+    "motion.type_behind",
+    "lab-subject-mask",
+    "script:scripts/subject_mask.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Placement estimates text width; readable share is measured on the matte, not on rendered glyphs; the face region is assumed (top quarter of the subject) when no face boxes are known; one subject.",
+   "licensing": "original implementation; no third-party assets",
+   "references": [
+    "references/motion-kit.md#subject-aware-photographs-type_behind-cutout_depth"
+   ],
+   "validation": "K: tests/test_subject_mask.py — readable-ratio refusal, face avoidance, layer order, both orientations and a clean lifecycle audit on generated fixtures; on macOS the strict safe-area render check and a real Vision run on a generated figure. No real photographs or production yet.",
+   "status": "working"
+  },
+  {
    "id": "lower-third.character",
    "category": "typography",
    "title": "Character introduction (name, relation)",
@@ -647,31 +700,37 @@
     "subject"
    ],
    "avoid": "Group photographs with overlapping people; low-resolution scans where the cut-out edge shows.",
-   "source_conditions": "A clean subject edge (ps-subject-isolate) and enough background to fill behind it.",
+   "source_conditions": "One clear subject with a clean edge; the subject at most about half the frame, and enough background around it (subject_mask.py refuses no subject or coverage outside 1-90 %).",
    "parameters": {
-    "parallax_px": "20-60",
-    "type_behind": "optional"
+    "depth": "0.02-0.06 extra scale of the cut-out (2.5D)",
+    "push": "0.03-0.05",
+    "type_behind": "optional (type.behind-subject)"
    },
    "routes": {
-    "kit": "none",
-    "native": "Photoshop ps-subject-isolate + AE ae-parallax-depth (experimental)",
-    "independent": "planned (macOS Vision subject mask)"
+    "kit": "motion_kit.py render cutout_depth (content image, or subject / cutout)",
+    "native": "Photoshop ps-subject-isolate + AE ae-parallax-depth (experimental, not run natively)",
+    "independent": "subject_mask.py (Apple Vision matte and cut-out) + motion_render.swift image layers"
    },
    "implements": [
+    "motion.cutout_depth",
+    "lab-subject-mask",
     "ps-subject-isolate",
     "ae-parallax-depth",
-    "card:PH6"
+    "card:PH6",
+    "script:scripts/subject_mask.py"
    ],
    "formats": [
     "horizontal",
     "vertical"
    ],
    "resources": "light",
-   "limits": "Needs native validation.",
+   "limits": "One subject; Vision masks are soft at hair and fur (flagged, not fixed); the photograph still holds the subject behind the cut-out, so depth stays small and the cut-out is pinned at the face; no native Adobe validation.",
    "licensing": "original implementation; no third-party assets",
-   "references": [],
-   "validation": "Offline tests only; not run natively in Photoshop or After Effects.",
-   "status": "experimental"
+   "references": [
+    "references/motion-kit.md#subject-aware-photographs-type_behind-cutout_depth"
+   ],
+   "validation": "K: tests/test_subject_mask.py — Python layer with a fake mask on generated fixtures (Linux CI), plus on macOS a real Vision run on a generated figure and a rendered frame proving the cut-out covers its own subject through the parallax. No real photographs or production yet; the Adobe route remains untested natively.",
+   "status": "working"
   },
   {
    "id": "photo.video-match",

@@ -160,6 +160,7 @@ Every film gets the craft of a sophisticated documentary editor without the dire
    - titles, location and date cards, route maps, globe zooms and region highlights;
    - annotations, document read-alongs, photo cards and stacks;
    - map windows onto footage, chapters and counters.
+   - a title behind a photograph's subject and 2.5D cut-out depth (`type_behind`, `cutout_depth`; Apple Vision cut-out via `scripts/subject_mask.py`).
    Each render produces an editable source, a movie, a cue sheet, a synced SFX stem and a `native_build` package. Every title, lower third and card arrives, holds and leaves by a lifecycle chosen from the tone; pass `"index"` (its place in the film) so successive graphics vary, and check the film's list with `motion_lifecycle.py variety`. Geography comes from Natural Earth (`scripts/geodata.py`). Routes are actual or declared symbolic, never invented.
 6. **Music and sound are designed, not defaulted.**
    - Decide the music identity before searching (cards MU1–MU5). Spot thinking and feeling cues; keep temp and cleared tiers apart with licence evidence.
