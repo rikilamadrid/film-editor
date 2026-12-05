@@ -54,6 +54,9 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 ### Added (Studio Evolution increment 05, storage and retention)
 - Export QA can register verified editions for a reversible retention plan that keeps the latest and a rollback per format and protects approved, shared and unknown assets. Native finish records its export rounds as they arrive. FFmpeg previews use owned, budgeted scratch and a device-specific I/O reservation.
 
+### Added (Studio Evolution increment 06, phase and worker orchestration)
+- Session tasks can track phase completion evidence and worker runs by their harness identities. Phase records preserve requested and observed routing, budgets, concurrency and application ownership across a handoff.
+
 
 ## 1.16.1 — 2026-12-03
 
