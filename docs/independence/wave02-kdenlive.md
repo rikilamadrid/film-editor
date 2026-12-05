@@ -59,3 +59,21 @@ Not done: nudging a clip by hand and re-saving; checking A2/A1 visually.
 - PASS: install and verify, one-write generator, headless melt render with all required features (except the audible duck check).
 - PARTIAL: file opens as an editable timeline and saves, but the GUI crashes intermittently in the audio path, and the reopen of the saved file crashed.
 - Next: bisect the crash (remove video-track `mix` transitions, remove `volume` keyframes, separate A2 audio), then re-test reopen and a manual nudge.
+
+## 7. Crash bisect (BLOCKED, no fix made)
+Date 2026-12-05. Bisect scratch: `.../w02-kdenlive/bisect/` (v0.kdenlive = unchanged generator output, per-launch .err/.out).
+The macOS session was screen-locked (`IOConsoleLocked=Yes`; screencapture returns a black frame, System Events cannot reach Kdenlive windows). Locking or unlocking is a system setting I may not change, so no GUI could be driven and no real bisect was possible.
+
+| launch | file | wait | outcome |
+|---|---|---|---|
+| v0_1 | unchanged generator output | 40 s | alive, no crash report |
+| v0_2 | same | 25 s | alive |
+| v0_3 | same | 25 s | alive |
+| v0_4 | same | 25 s | alive |
+Before (section 3, unlocked session with scripted clicks): 3 of 5 opens crashed. After: no change was made; 4 of 4 idle opens survived, but this does NOT show the crash is gone: with a locked screen the monitor most likely never renders or plays audio, so the audio path that crashes is probably not exercised. The earlier crashes also followed UI actions (Return to dismiss the Clip Problems dialog, cmd-S).
+
+Evidence from Kdenlive's crash reports (`~/Library/Logs/DiagnosticReports/kdenlive-2026-12-05-170953.ips`, `-171257.ips`): both are SIGSEGV, KERN_INVALID_ADDRESS 0x40 (null struct member), in `pthread_mutex_lock <- mlt_properties_get <- libmltcore.so <- mlt_frame_get_audio`, the audio chain alternating `libmltnormalize.so` (which hosts the `volume` filter) and `libmltcore.so` (hosts the `mix` transition and `channel`/`panner`-type filters). So the crash is a null frame/property reached through nested volume filters and audio mix transitions, which fits the suspects (the track-tractor `volume` and `panner` filters, plus the sequence-level `mix` on every track including the empty A2 and the two video tracks) but does not separate them. Root cause is NOT confirmed.
+
+Suggested bisect for a session with the screen unlocked (each step 5 opens, with a play/seek action since idle may not trigger it): (1) drop the sequence-level `mix` transitions for tracks 3 and 4 and the in-track audio `mix`; (2) drop the per-track `volume`/`panner` filters; (3) drop the clip `volume` keyframe filter; (4) compare the structure with a natively saved one-clip project. Keep the duck/fade semantics by moving to a dedicated audio track if (1) is the cause.
+
+Verdict stays PARTIAL: render passes, editable project opens, GUI audio-path stability unresolved.
