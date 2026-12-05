@@ -1243,14 +1243,13 @@ def cmd_recover(a):
               "left Premiere mid-operation. Claim again with --acknowledge-inflight once you will run the build with "
               "--resume (it reads Premiere's real state before sending anything).")
         return 2
-    if flight:
-        log_event(project, {"event": "recovery", "by": env, "inflight": flight,
-                            "next": "native_build.py --resume reads the real state first"})
     ns = argparse.Namespace(harness=a.harness, project=a.project, note=a.note or "recovered stale lease",
                             outstanding_cleared=False, premiere=a.premiere,
                             acknowledge_inflight=a.acknowledge_inflight)
     rc = cmd_claim(ns)
-    if rc == 0 and flight:
+    if rc == 0 and flight:              # logged only once the claim really happened
+        log_event(project, {"event": "recovery", "by": env, "inflight": flight,
+                            "next": "native_build.py --resume reads the real state first"})
         print("next: native_build.py --resume (add --redo-unverified only after reading what Premiere holds).")
     return rc
 
@@ -1755,7 +1754,7 @@ def exclusive_premiere(env, project):
     return problems
 
 
-def lifecycle_ensure(project, expect, wait=45.0, timeout=None):
+def lifecycle_ensure(project, expect, wait=45.0, timeout=None, acknowledge_inflight=False):
     """Launch Premiere if needed, connect (auto-start agent), and open or create the production's own project —
     refusing whenever another project is open or another harness holds Premiere (app_lifecycle.py)."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1769,7 +1768,7 @@ def lifecycle_ensure(project, expect, wait=45.0, timeout=None):
         return 5
     try:
         al.lease_gate()
-        al.claim_premiere(project)             # lease first: no other harness can launch or open meanwhile
+        al.claim_premiere(project, acknowledge_inflight=acknowledge_inflight)   # lease first: no other harness can launch or open meanwhile
         conn = al.Connector(str(project), timeout=timeout or 60.0, connect_wait=max(wait, 45.0))
         r = al.ensure_project(project, expect, conn, rec, wait=max(wait, 60.0) * 4)
     except al.Refused as e:
@@ -1820,7 +1819,8 @@ def cmd_startup(a):
         install_note = f"install OUTDATED (accepted: {accepted})"
     if a.expect_project and not getattr(a, "no_lifecycle", False):
         print("-- 0. application lifecycle (app_lifecycle.py ensure)")
-        rc = lifecycle_ensure(project, a.expect_project, wait=a.wait, timeout=a.timeout)
+        rc = lifecycle_ensure(project, a.expect_project, wait=a.wait, timeout=a.timeout,
+                              acknowledge_inflight=getattr(a, "acknowledge_inflight", False))
         if rc:
             print("startup     : NOT READY — the lifecycle step refused (reason above); no Premiere work")
             return rc

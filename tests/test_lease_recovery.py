@@ -235,6 +235,65 @@ class Gate(unittest.TestCase):
             rc = S.cmd_recover(ns)
         return rc, buf.getvalue()
 
+    def premiere_ready(self):
+        """Only the environment probes before the gate are stubbed (connector deny rules, port 8095, other projects'
+        continuations), so a refusal can only come from the in-flight gate."""
+        saved = (S.deny_rules, S.port_owner, S.outstanding_elsewhere)
+        S.deny_rules = lambda env, project: True
+        S.port_owner = lambda env: {"state": "free"}
+        S.outstanding_elsewhere = lambda project, prune=True: []
+        self.addCleanup(lambda: setattr(S, "deny_rules", saved[0]) or setattr(S, "port_owner", saved[1])
+                        or setattr(S, "outstanding_elsewhere", saved[2]))
+
+    def premiere_claim(self, ack):
+        import argparse, contextlib, io
+        ns = argparse.Namespace(harness=None, project=str(self.proj), premiere=True, note="", outstanding_cleared=False,
+                                acknowledge_inflight=ack)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = S.cmd_claim(ns)
+        return rc, buf.getvalue()
+
+    def test_cmd_claim_premiere_precheck_refuses_before_writing_anything(self):
+        self.premiere_ready()
+        self.stale(self.premiere, self.other)          # Premiere was held for project B, which has an unconfirmed op
+        self.journal(self.other)
+        rc, out = self.premiere_claim(False)
+        self.assertEqual(rc, 2)
+        self.assertIn("HELD BACK", out)
+        self.assertFalse(self.lease.exists(), "no half claim: the project lease must not be taken")
+        self.assertEqual(self.log(self.proj), [])
+        rc, out = self.premiere_claim(True)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(self.lease.exists())
+
+    def test_startup_lifecycle_path_passes_the_acknowledgement(self):
+        """startup --expect-project takes Premiere through app_lifecycle.claim_premiere: the flag must reach it."""
+        import app_lifecycle as al
+        self.premiere_ready()
+        self.stale(self.premiere, self.other)
+        self.journal(self.other)
+        with self.assertRaisesRegex(al.Refused, "acknowledge-inflight"):
+            al.claim_premiere(self.proj)
+        al.claim_premiere(self.proj, acknowledge_inflight=True)
+        self.assertEqual(json.loads(self.premiere.read_text())["holder"]["pid"], self.me["pid"])
+
+    def test_recover_logs_recovery_only_when_the_claim_happened(self):
+        import argparse, contextlib, io
+        self.stale(self.lease, self.proj)
+        self.journal(self.proj)
+        saved = S.cmd_claim
+        S.cmd_claim = lambda ns: 1                     # the claim is refused for another reason (e.g. a live session)
+        try:
+            ns = argparse.Namespace(harness=None, project=str(self.proj), premiere=False, claim=True,
+                                    acknowledge_inflight=True, note="", json=False)
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = S.cmd_recover(ns)
+        finally:
+            S.cmd_claim = saved
+        self.assertEqual(rc, 1)
+        self.assertNotIn("recovery", [e.get("event") for e in self.log(self.proj)])
+
     def test_plain_claim_one_over_a_stale_lease_with_inflight_is_refused(self):
         self.stale(self.lease, self.proj)
         self.journal(self.proj)

@@ -182,13 +182,14 @@ def lease_gate(state_fn=None):
     return state
 
 
-def claim_premiere(root):
+def claim_premiere(root, acknowledge_inflight=False):
     """Take the project + Premiere leases BEFORE launching or opening (closes the gate/claim race)."""
     import argparse as _a, contextlib, io, session
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         rc = session.cmd_claim(_a.Namespace(project=str(root), premiere=True, note="app_lifecycle",
-                                            outstanding_cleared=False, harness=None))
+                                            outstanding_cleared=False, harness=None,
+                                            acknowledge_inflight=acknowledge_inflight))
     if rc:
         raise Refused("could not take the Premiere lease: " + buf.getvalue().strip()[-200:])
 
