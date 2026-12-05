@@ -262,11 +262,16 @@ def check(project):
         for e in load_history():
             if e.get("style_hash") == h and e.get("project") != me:
                 film = str(e.get("film", "?"))
-                ok = re.search(r"Same look as\s+" + re.escape(film) + r"\s*:\s*approved by director", text, re.I)
+                ok = re.search(r"^[ \t]*(?:[-*+][ \t]+)?Same look as[ \t]+" + re.escape(film) + r"[ \t]*:[ \t]*approved by director",
+                               text, re.I | re.M)
                 if not ok:
                     problems.append(f"same look as \"{film}\" (style hash {h[:12]}): change the palette, type or map "
                                     f"blocks, or write `Same look as {film}: approved by director` in the file")
-        problems += _identity(project, info)
+        try:
+            problems += _identity(project, info)
+        except Exception as e:                           # noqa: BLE001  unreadable media is a problem to report, not a traceback
+            problems.append(f"identity: could not read the film's media ({type(e).__name__}: {e}); fix or remove the file, "
+                            f"then run the check again")
     return problems, info
 
 
@@ -297,10 +302,10 @@ def record(project, film):
              "family": style.get("family"), "style_hash": style_hash(style)}
     path = home() / "style-history.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
+    import creative_identity as ci
+    ci.record(project, film)             # first: when the media cannot be read nothing is written in either store
     with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    import creative_identity as ci
-    ci.record(project, film)
     return entry
 
 

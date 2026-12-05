@@ -440,5 +440,155 @@ class EmptyCatalogue(Base):
         self.assertEqual(quiet("check", "--project", str(p), "--no-pixels"), 0)
 
 
+class ReviewFixes(Base):
+    def two_identical(self):
+        art = self.archive()
+        ci.record(self.prod("FilmA", art), "FilmA")
+        ci.record(self.prod("FilmB", art), "FilmB")
+        return art
+
+    def test_approving_one_film_does_not_hide_a_repeat_of_another(self):
+        art = self.two_identical()
+        cur = self.prod("Now", art, direction="# x\n")
+        facets = sorted({r["facet"] for r in ci.check(cur)["repeats"]})
+        self.assertTrue(facets)
+        (cur / "editing" / "creative-direction.md").write_text(
+            "".join(f"Reuse {f} from FilmA: on purpose\n" for f in facets))
+        rep = ci.check(cur)
+        self.assertFalse(rep["ok"], "FilmB still repeats, unapproved")
+        self.assertEqual({r["film"] for r in rep["repeats"]}, {"FilmB"})
+        (cur / "editing" / "creative-direction.md").write_text(
+            "".join(f"- Reuse {f} from FilmA: x\n- Reuse {f} from FilmB: x\n" for f in facets))
+        self.assertTrue(ci.check(cur)["ok"])
+
+    def test_push_habit_needs_every_film_approved(self):
+        for i, fam in enumerate(["sand-relief", "clean-editorial"]):
+            ci.record(self.prod(f"P{i}", mk.make_style(fam), [card("a", 0.06, "grid"), card("b", 0.06, "grid")]), f"P{i}")
+        cur = self.prod("Now", mk.make_style("night-atlas"), [card("a", 0.06, "fan"), card("b", 0.06, "fan")],
+                        direction="Reuse photos from P0: x\n")
+        self.assertIn("photos", {r["facet"] for r in ci.check(cur)["repeats"]})
+        (cur / "editing" / "creative-direction.md").write_text("Reuse photos from P0: x\nReuse photos from P1: x\n")
+        self.assertNotIn("photos", {r["facet"] for r in ci.check(cur)["repeats"]})
+
+    def test_override_must_start_a_line_and_not_be_negated(self):
+        art = self.two_identical()
+        cur = self.prod("Now", art)
+        facets = sorted({r["facet"] for r in ci.check(cur)["repeats"]})
+        for text in ("We will not Reuse ground from FilmA: on purpose\n", "Never reuse ground from FilmA: no\n",
+                     "see: Reuse ground from FilmA: x\n", "Reuse ground from FilmA:\n"):
+            (cur / "editing").mkdir(exist_ok=True)
+            (cur / "editing" / "creative-direction.md").write_text(text)
+            self.assertNotIn(("ground", "filma"), ci.approvals(cur, ["FilmA"]), text)
+        (cur / "editing" / "creative-direction.md").write_text("  * Reuse ground from FilmA: bullet\n")
+        self.assertIn(("ground", "filma"), ci.approvals(cur, ["FilmA"]))
+        (cur / "editing" / "creative-direction.md").write_text("Not approved. Same look as FilmA: approved by director\n")
+        self.assertEqual(ci.approvals(cur, ["FilmA"]), set())
+        self.assertTrue(facets)
+
+    def test_film_names_with_colons_stay_whole(self):
+        ci.record(self.prod("Cairo", self.archive()), "Cairo: Part 2")
+        cur = self.prod("Now", self.archive(), direction="")
+        facets = sorted({r["facet"] for r in ci.check(cur)["repeats"]})
+        (cur / "editing" / "creative-direction.md").write_text(
+            "".join(f"Reuse {f} from Cairo: Part 2: sequel\n" for f in facets))
+        self.assertTrue(ci.check(cur)["ok"], ci.check(cur)["repeats"])
+        self.assertIn(("ground", "cairo: part 2"), ci.approvals(cur, ["Cairo: Part 2", "Cairo"]))
+        self.assertNotIn(("ground", "cairo"), ci.approvals(cur, ["Cairo: Part 2", "Cairo"]))
+
+    def test_renamed_and_moved_production_does_not_repeat_itself(self):
+        art = dict(self.archive(), production_id="prod-123")
+        old = self.prod("Old Name", art)
+        ci.record(old, "Old Name")
+        other = self.prod("Elsewhere", dict(self.archive(), production_id="prod-999"))
+        ci.record(other, "Other")
+        moved = self.prod("Moved", art, root=self.tmp / "new-root")
+        ci.record(moved, "New Name")
+        self.assertEqual(sorted(e["film"] for e in ci.load()), ["New Name", "Other"])
+        rep = ci.check(moved, film="Third Name")
+        self.assertNotIn("New Name", rep["compared"])
+        self.assertIn("Other", rep["compared"])
+        legacy = {"film": "Old", "project": "/nowhere", "facets": {"ground": {}}}
+        self.assertTrue(ci._same(legacy, "old", None, "prod-1"))        # an old line without an id: by name
+        self.assertFalse(ci._same(dict(legacy, production_id="x"), "old", None, "prod-1"))
+
+    def test_catalogue_writes_are_locked_and_atomic(self):
+        import threading
+        import time
+        real_load = ci.load
+
+        def slow():
+            out = real_load()
+            time.sleep(0.03)
+            return out
+        ci.load = slow
+        try:
+            ps = [self.prod(f"C{i}", mk.make_style("night-atlas")) for i in range(6)]
+            ts = [threading.Thread(target=ci.record, args=(p, p.name)) for p in ps]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+        finally:
+            ci.load = real_load
+        self.assertEqual(sorted(e["film"] for e in ci.load()), sorted(p.name for p in ps))
+        self.assertTrue(ci.catalogue_path().with_name(ci.CATALOGUE + ".lock").exists())
+        self.assertEqual([p.name for p in ci.catalogue_path().parent.iterdir() if p.name.endswith(".tmp")], [])
+        used = []
+        real_replace = os.replace
+        os.replace = lambda a, b: (used.append(Path(a).name), real_replace(a, b))[1]
+        try:
+            ci._write([])
+        finally:
+            os.replace = real_replace
+        self.assertNotEqual(used, [ci.CATALOGUE + ".tmp"])
+
+    def test_unreadable_media_is_skipped_and_walk_cap_stops_everything(self):
+        p = self.prod("Now", self.archive())
+        (p / "exports").mkdir()
+        os.symlink(p / "missing.mp4", p / "exports" / "dangling.mp4")
+        self.assertEqual(ip.frames_of(p / "exports" / "dangling.mp4", 1, "export"), [])
+        self.assertEqual(ip.exports(p), [])
+        orig = ip.available
+        ip.available = lambda: True
+        try:
+            self.assertIsNone(ip.film_pixels(p))
+        finally:
+            ip.available = orig
+        old = ip.WALK_CAP
+        ip.WALK_CAP = 3
+        try:
+            for d in ("a", "b", "c"):
+                for i in range(4):
+                    (p / "graphics" / d).mkdir(parents=True, exist_ok=True)
+                    (p / "graphics" / d / f"f{i}.png").write_bytes(b"x")
+            self.assertEqual(len(ip.graphics_files(p)), 3)
+        finally:
+            ip.WALK_CAP = old
+
+    def test_media_timeout_is_a_reported_problem_and_record_is_atomic(self):
+        import subprocess
+        p = self.prod("Now", self.archive(), direction=FILLED)
+        (p / "exports").mkdir()
+        (p / "exports" / "Now.mp4").write_bytes(b"not a movie")
+        ci.record(self.prod("Prev", mk.make_style("night-atlas")), "Prev")
+        seen = {}
+
+        def hang(cmd, **kw):
+            seen["timeout"] = kw.get("timeout")
+            raise subprocess.TimeoutExpired(cmd, kw.get("timeout") or 0)
+        real_run, real_av = ip.subprocess.run, ip.available
+        ip.subprocess.run, ip.available = hang, lambda: True
+        try:
+            probs, _ = cd.check(p)
+            before = ci.catalogue_path().read_text()
+            hist = Path(ENV["FILM_EDITOR_HOME"]) / "style-history.jsonl"
+            with self.assertRaises(ip.MediaTimeout):
+                cd.record(p, "Now")
+        finally:
+            ip.subprocess.run, ip.available = real_run, real_av
+        self.assertTrue(seen["timeout"])
+        self.assertTrue(any(x.startswith("identity: could not read") and "timed out" in x for x in probs), probs)
+        self.assertFalse(hist.exists(), "style history must not be appended when the identity record fails")
+        self.assertEqual(ci.catalogue_path().read_text(), before)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

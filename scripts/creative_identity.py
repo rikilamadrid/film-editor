@@ -43,13 +43,16 @@ every card, one ground + layout across the sampled graphic frames) are reported,
 --strict makes monotony fail too.
 """
 import argparse
+import contextlib
 import datetime
+import fcntl
 import json
 import math
 import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from splice_home import data_home  # noqa: E402
@@ -69,8 +72,11 @@ MIN_ATTRS = 3                                   # fewer compared attributes than
 CAPPED = {"transitions", "sound"}               # small vocabularies: close at most
 PALETTE_ROLES = ("ground", "ink", "subject", "counter", "accent", "muted", "land", "water")
 HEX = re.compile(r"^#?([0-9a-fA-F]{6}|[0-9a-fA-F]{3})$")
-REUSE_RE = re.compile(r"Reuse\s+([\w-]+)\s+from\s+(.+?)\s*:\s*(\S.*)$", re.I | re.M)
-SAME_RE = re.compile(r"Same look as\s+(.+?)\s*:\s*approved by director", re.I)
+# An override is a whole line (a list bullet is fine): `Reuse <facet> from <film>: <reason>`. Prose that merely contains
+# the words ("Do not reuse ...", "never Reuse ...") is not an approval. A film name may contain colons: it is matched
+# against the catalogued names (approvals), and without them it ends at the first ": ".
+REUSE_RE = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?Reuse[ \t]+([\w-]+)[ \t]+from[ \t]+(\S.*)$", re.I | re.M)
+SAME_RE = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?Same look as[ \t]+(.+?)[ \t]*:[ \t]*approved by director[ \t.]*$", re.I | re.M)
 
 
 # ---------------------------------------------------------------- colour (sRGB -> CIE Lab D65, CIEDE2000)
@@ -252,6 +258,7 @@ def fingerprint(project, film=None, pixels=True):
     fp["pixels"] = px
     import creative_direction as cd
     return {"version": 1, "film": film or art.get("film") or project.name, "project": str(project.resolve()),
+            "production_id": production_id(art),
             "date": datetime.date.today().isoformat(), "style_hash": cd.style_hash(art) if has_art else None, "facets": fp,
             "declared": has_art, "graphics": graphics, "photo_treatments": treat}
 
@@ -279,13 +286,43 @@ def load():
 def _write(entries):
     p = catalogue_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(p.name + ".tmp")
-    tmp.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries), encoding="utf-8")
-    os.replace(tmp, p)
+    fd, tmp = tempfile.mkstemp(prefix=p.name + ".", suffix=".tmp", dir=str(p.parent))      # unique, same filesystem
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries))
+        os.replace(tmp, p)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
-def _same(e, film, project):
-    return (film and str(e.get("film", "")).casefold() == str(film).casefold()) or (project and e.get("project") == project)
+@contextlib.contextmanager
+def _locked():
+    """Exclusive flock on a sibling lock file: one read-modify-write of the catalogue at a time."""
+    p = catalogue_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p.with_name(p.name + ".lock"), "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lk, fcntl.LOCK_UN)
+
+
+def production_id(art):
+    """A stable id the production carries in its art direction (`production_id`), if any."""
+    v = art.get("production_id") if isinstance(art, dict) else None
+    return v.strip() if isinstance(v, str) and v.strip() else None
+
+
+def _same(e, film, project, pid=None):
+    """The same production: by production id when both sides have one (a renamed or moved film is still itself),
+    else by name or path (catalogue lines written before ids stay readable)."""
+    if pid and e.get("production_id"):
+        return e["production_id"] == pid
+    return bool((film and str(e.get("film", "")).casefold() == str(film).casefold())
+                or (project and e.get("project") == project))
 
 
 def record(project, film):
@@ -293,7 +330,8 @@ def record(project, film):
     if fp is None:
         raise SystemExit(f"{Path(project) / 'editing' / 'art-direction.json'} is missing or unreadable; nothing to record")
     fp["source"] = "record"
-    _write([e for e in load() if not _same(e, fp["film"], fp["project"])] + [fp])
+    with _locked():
+        _write([e for e in load() if not _same(e, fp["film"], fp["project"], fp.get("production_id"))] + [fp])
     return fp
 
 
@@ -333,6 +371,11 @@ def _film_date(prod):
 def backfill(roots=None):
     """Catalogue previous productions without writing anything in them. Returns {added, skipped, notes}."""
     cands, notes = _candidate_roots(roots)
+    with _locked():
+        return _backfill(cands, notes)
+
+
+def _backfill(cands, notes):
     entries = load()
     added, skipped, seen = [], [], set()
     for root in cands:
@@ -346,7 +389,8 @@ def backfill(roots=None):
             if key in seen:
                 continue
             seen.add(key)
-            if any(_same(e, prod.name, key) for e in entries):
+            pid = production_id(_read_json(prod / "editing" / "art-direction.json"))
+            if any(_same(e, prod.name, key, pid) for e in entries):
                 skipped.append(prod.name)
                 continue
             try:
@@ -515,17 +559,27 @@ def _show(v):
     return str(v)
 
 
-def approvals(project):
-    """{(facet, film casefold)} from editing/creative-direction.md; ("*", film) for a whole approved look."""
+def approvals(project, names=()):
+    """{(facet, film casefold)} from editing/creative-direction.md; ("*", film) for a whole approved look.
+    `names` are the catalogued film names: a film whose name contains colons is matched whole (the longest name
+    wins), else the name ends at the first ": " and a reason is required."""
     p = Path(project) / "editing" / "creative-direction.md"
     try:
         text = re.sub(r"<!--.*?-->", "", p.read_text(encoding="utf-8"), flags=re.S)
     except OSError:
         return set()
     out = set()
-    for facet, film, _reason in REUSE_RE.findall(text):
+    known = sorted({str(n).strip().casefold() for n in names if str(n).strip()}, key=len, reverse=True)
+    for facet, rest in REUSE_RE.findall(text):
         f = facet.lower()
-        out.add((ALIASES.get(f, f), film.strip().strip("\"'`").casefold()))
+        rest = rest.strip().strip("\"'`").casefold()
+        film = next((n for n in known if rest.startswith(n + ":") and rest[len(n) + 1:].strip()), None)
+        if film is None:
+            m = re.match(r"(.+?)\s*:\s+(\S.*)$", rest) or re.match(r"([^:]+?)\s*:\s*(\S.*)$", rest)
+            if not m:
+                continue                                  # no reason: not an approval
+            film = m.group(1).strip().strip("\"'`")
+        out.add((ALIASES.get(f, f), film))
     for film in SAME_RE.findall(text):
         out.add(("*", film.strip().strip("\"'`").casefold()))
     return out
@@ -556,10 +610,11 @@ def check(project, window=WINDOW, history=None, film=None, pixels=True):
         return {"ok": True, "film": film or project.name, "facets": {}, "repeats": [], "monotony": [], "suggestions": {},
                 "compared": [], "recent": [], "window": window,
                 "note": "no art direction, render manifests, exports or rendered graphics: nothing to read"}
-    hist = [e for e in (load() if history is None else history) if not _same(e, fp["film"], fp["project"])]
+    hist = [e for e in (load() if history is None else history)
+            if not _same(e, fp["film"], fp["project"], fp.get("production_id"))]
     recent = hist[-window:] if window > 0 else []
     recent_ids = {id(e) for e in recent}
-    ok_reuse = approvals(project)
+    ok_reuse = approvals(project, [str(e.get("film", "")) for e in hist])
     facets = {}
     for facet in FACETS:
         best = None
@@ -568,12 +623,16 @@ def check(project, window=WINDOW, history=None, film=None, pixels=True):
             r = compare_facet(facet, fp["facets"].get(key) or {}, (e.get("facets") or {}).get(key) or {})
             if r is None:
                 continue
-            rank = ({"repeat": 2, "close": 1, "distinct": 0}[r[1]], id(e) in recent_ids, r[0])
+            ename = str(e.get("film", "?")).casefold()
+            ok = any((f, ename) in ok_reuse for f in (facet, PIXEL_BASE.get(facet), "*"))
+            # an unapproved recent repeat outranks everything: approving film A must never hide an identical repeat of B
+            gate = r[1] == "repeat" and id(e) in recent_ids and not ok
+            rank = (gate, {"repeat": 2, "close": 1, "distinct": 0}[r[1]], id(e) in recent_ids, r[0])
             if best is None or rank > best[0]:
                 best = (rank, r, e)
         if best is None:
             continue
-        (_, _, _), (score, verdict, ev), e = best
+        (_, _, _, _), (score, verdict, ev), e = best
         name = str(e.get("film", "?"))
         approved = any((f, name.casefold()) in ok_reuse for f in (facet, PIXEL_BASE.get(facet), "*"))
         facets[facet] = {"verdict": verdict, "score": score, "film": name, "recent": id(e) in recent_ids,
@@ -589,7 +648,7 @@ def check(project, window=WINDOW, history=None, film=None, pixels=True):
             f["verdict"] = "repeat"
             f["recent"] = True
             f["evidence"] = f"photo push {mine:.0%} on every card as in {len(same)} previous films ({', '.join(same)})"
-            f["approved"] = any((("photos", s.casefold()) in ok_reuse or ("*", s.casefold()) in ok_reuse) for s in same)
+            f["approved"] = all((("photos", s.casefold()) in ok_reuse or ("*", s.casefold()) in ok_reuse) for s in same)
     repeats = [dict(facet=k, **v) for k, v in facets.items() if v["verdict"] == "repeat" and v["recent"] and not v["approved"]]
     mono = monotony(fp)
     rep = {"film": fp["film"], "compared": [str(e.get("film")) for e in hist], "recent": [str(e.get("film")) for e in recent],

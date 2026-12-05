@@ -46,9 +46,12 @@ every photograph, the same map look or title treatment.
   < 8 close; palette roles averaging ΔE00 < 5 repeat, < 10 close; categorical facets repeat when 80 % of at least
   three attributes match, close at 60 %. Transitions and sound (small vocabularies) are close at most. The same push
   on every card, as in two recent films, is a repeat habit.
-- A deliberate reuse is written in `editing/creative-direction.md`: `Reuse <facet> from <film>: <reason>` (facets:
-  ground, palette, typography, motion, photos, maps, titles, transitions, style, sound), or
-  `Same look as <film>: approved by director` for everything.
+- A deliberate reuse is written in `editing/creative-direction.md`, on a line of its own (a list bullet is fine; a
+  sentence that merely contains the words, or negates them, does not count): `Reuse <facet> from <film>: <reason>`
+  (facets: ground, palette, typography, motion, photos, maps, titles, transitions, style, sound), or
+  `Same look as <film>: approved by director` for everything. It covers only the film named: approving one film
+  never hides a repeat of another. A film name may contain colons. A production that carries a `production_id` in
+  its art direction is matched by it, so a renamed or moved film never counts as repeating itself.
 - Pixels, for any tool (`scripts/identity_pixels.py`): looks built in After Effects, Photoshop or HTML leave no
   manifest, and archived films may have only their exports. Up to 60 frames per film (the newest export per
   orientation and rendered graphics stills and movies under `graphics/`, 64 px wide, cached per file in

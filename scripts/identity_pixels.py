@@ -38,6 +38,12 @@ IMAGE = {".png", ".jpg", ".jpeg"}
 UNIFORM_DE, CARD_DE = 10.0, 14.0
 BLACK_L = 10.0
 WALK_CAP = 5000
+PROBE_TIMEOUT = 30                               # seconds; a hung ffprobe / ffmpeg must not hang the gate
+GRAB_TIMEOUT = 60
+
+
+class MediaTimeout(RuntimeError):
+    """ffprobe or ffmpeg did not answer in time for one file; reported as a problem, never a traceback."""
 
 
 def available():
@@ -73,8 +79,11 @@ def _median(vals):
 # ---------------------------------------------------------------- media
 
 def probe(path):
-    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration",
-                        "-of", "json", str(path)], capture_output=True, text=True)
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration",
+                        "-of", "json", str(path)], capture_output=True, text=True, timeout=PROBE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise MediaTimeout(f"ffprobe timed out after {PROBE_TIMEOUT}s on {path}") from None
     try:
         d = json.loads(r.stdout)
         st = d["streams"][0]
@@ -93,7 +102,10 @@ def grab(path, size, t=None):
              f"[b]crop=w='min(iw,{WIDTH})':h='min(ih,{hh})':x=0:y=0,scale={WIDTH}:{hh}:flags=neighbor[c];[s][c]vstack")
     cmd = ["ffmpeg", "-v", "error", "-nostdin"] + (["-ss", f"{t:.3f}"] if t else []) + \
           ["-i", str(path), "-frames:v", "1", "-filter_complex", graph, "-f", "rawvideo", "-pix_fmt", "rgba", "-"]
-    r = subprocess.run(cmd, capture_output=True)
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=GRAB_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise MediaTimeout(f"ffmpeg timed out after {GRAB_TIMEOUT}s on {path}") from None
     n = WIDTH * hh * 4
     if r.returncode or len(r.stdout) < 2 * n:
         return None
@@ -155,7 +167,10 @@ def cache_dir():
 def frames_of(path, nframes, kind):
     """Analysed frames of one file, from the cache when the file is unchanged."""
     path = Path(path)
-    key = _file_key(path, nframes)
+    try:
+        key = _file_key(path, nframes)
+    except OSError:                                       # dangling symlink, vanished or unreadable file: skip it
+        return []
     cp = cache_dir() / f"{key}.json"
     try:
         return json.loads(cp.read_text())["frames"]
@@ -201,9 +216,20 @@ def _videos(folder, depth=1):
     return out
 
 
+def _with_mtime(paths):
+    out = []
+    for p in paths:
+        try:
+            out.append((p.stat().st_mtime, p))
+        except OSError:
+            continue
+    return out
+
+
 def exports(project):
     """The newest export per orientation (horizontal, vertical, square)."""
-    cands = sorted(_videos(Path(project) / "exports"), key=lambda p: p.stat().st_mtime, reverse=True)[:40]
+    cands = sorted(_with_mtime(_videos(Path(project) / "exports")), key=lambda t: t[0], reverse=True)[:40]
+    cands = [p for _, p in cands]
     chosen = {}
     for p in cands:
         info = probe(p)
@@ -216,15 +242,18 @@ def exports(project):
 
 
 def graphics_files(project):
-    out, seen = [], 0
+    out, seen, capped = [], 0, False
     for dp, dns, fns in os.walk(Path(project) / "graphics"):
         dns[:] = sorted(d for d in dns if not d.startswith("."))
         for fn in sorted(fns):
             seen += 1
             if seen > WALK_CAP:
+                capped = True
                 break
             if not fn.startswith(".") and Path(fn).suffix.lower() in VIDEO | IMAGE:
                 out.append(Path(dp) / fn)
+        if capped:                                        # the cap ends the whole walk, not just this folder
+            break
     if len(out) > GRAPHIC_FILES:                          # evenly spread, deterministic
         out = [out[int(i * len(out) / GRAPHIC_FILES)] for i in range(GRAPHIC_FILES)]
     return out
