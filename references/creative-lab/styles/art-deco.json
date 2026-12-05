@@ -1,0 +1,226 @@
+{
+ "id": "art-deco",
+ "name": "Art Deco",
+ "category": "graphic & type",
+ "summary": "gold keylines on warm lacquer black, one vertical axis, things unfold from the centre and lights switch on in order",
+ "suits": {
+  "film_types": [
+   "family",
+   "music",
+   "reel"
+  ],
+  "tones": [
+   "nostalgic",
+   "energetic"
+  ],
+  "intents": [
+   "introduce",
+   "reveal"
+  ]
+ },
+ "needs": [],
+ "avoid": "Rough, everyday travel and handheld footage: the glamour reads as costume on it. Not for sorrowful material. Never imitate a real building, poster or title sequence; ornament is generic geometry.",
+ "visual": {
+  "principles": [
+   "gold line on warm black, ivory for type and light",
+   "one vertical axis: compositions are symmetrical, transitions open or close along it",
+   "ornament is structure: sunbursts as backgrounds, stepped arches as frames, a dial as progress",
+   "one saturated accent reserved for the protagonist or the one object the story follows"
+  ],
+  "composition": [
+   "centred titles under a stepped bar with a double rule",
+   "photographs framed in thin keylines, fanned symmetrically about the axis like a sunburst, or in symmetrical rows",
+   "counted reveals: lights, numbers, doors splitting on the seam"
+  ],
+  "texture": [
+   "a soft vignette like lamp light on lacquer",
+   "fine grain; no paper"
+  ]
+ },
+ "typography": {
+  "rules": [
+   "geometric display in widely tracked capitals",
+   "a high-contrast didone for taglines and numerals",
+   "titles are architecture: centred, symmetrical, drawn on from the centre"
+  ],
+  "roles": {
+   "display": "geometric tracked caps",
+   "editorial": "didone italic"
+  }
+ },
+ "palette": {
+  "logic": "three constants (warm black, gold, ivory) plus one accent and an optional cooler jewel tone that never competes in area",
+  "sets": [
+   {
+    "ground": "#15110C",
+    "ink": "#F2E8D2",
+    "subject": "#C9A24A",
+    "accent": "#D4AF5A",
+    "muted": "#B39C6C",
+    "counter": "#2E8B6E"
+   },
+   {
+    "ground": "#0F1A17",
+    "ink": "#F0E6CF",
+    "subject": "#D9B25C",
+    "accent": "#D9B25C",
+    "muted": "#A9B39E",
+    "counter": "#C8524A"
+   },
+   {
+    "ground": "#F1E8D6",
+    "ink": "#1A1510",
+    "subject": "#8A6420",
+    "accent": "#8A6420",
+    "muted": "#7E705A",
+    "counter": "#1F4F7A"
+   }
+  ]
+ },
+ "motion": {
+  "grammar": [
+   "mechanical and symmetrical: things unfold from the centre",
+   "lights and ornaments switch on in counted order",
+   "gold lines draw themselves, then a sheen sweeps across"
+  ],
+  "tone": "nostalgic",
+  "exits": "close back to the axis, like doors meeting on the seam"
+ },
+ "transitions": {
+  "prefer": [
+   "match-graphic",
+   "dissolve",
+   "directional-wipe",
+   "dip"
+  ],
+  "avoid": [
+   "whip",
+   "smash",
+   "jump"
+  ]
+ },
+ "maps": {
+  "treatment": "documentary",
+  "rules": [
+   "a dark map with one gold route",
+   "a compass rose or sunburst may frame it, never invented places"
+  ]
+ },
+ "photos": {
+  "layouts": [
+   "fan",
+   "row"
+  ],
+  "rules": [
+   "photographs keep their colour inside thin gold keylines",
+   "black and white family photographs may stay monochrome; never gild faces"
+  ]
+ },
+ "footage": {
+  "rules": [
+   "footage opens from the centre axis inside a stepped frame, then takes the full screen",
+   "authentic sound continues under the cue"
+  ]
+ },
+ "sound": {
+  "palette": "paper",
+  "character": "an original small-band jazz cue (licensed or composed), relay clicks as lights switch on, a soft chime on reveals",
+  "events": [
+   "bulb on as a relay click",
+   "title draw as a rising shimmer",
+   "door split as a soft mechanical slide"
+  ]
+ },
+ "formats": {
+  "horizontal": "a centred stage with symmetrical wings",
+  "vertical": "the native deco proportion: a tall axis, stepped arches stacked"
+ },
+ "backends": {
+  "kit": "centred title with double ornament, lower_third rule, photo_stack row with keyline frames, warm dark grounds",
+  "web": "gold keyline and airbrush volume page: planned",
+  "adobe": "After Effects gold gradient strokes and symmetrical shape layers: planned"
+ },
+ "params": {
+  "triad": {
+   "choices": [
+    0,
+    1,
+    2
+   ],
+   "maps_to": "palette set"
+  },
+  "sheen_s": {
+   "default": 1.2,
+   "range": [
+    0.6,
+    2.4
+   ]
+  }
+ },
+ "art": {
+  "base_family": "night-atlas",
+  "type": {
+   "display": {
+    "font": "Futura-Medium",
+    "case": "upper",
+    "tracking": 16
+   },
+   "label": {
+    "font": "Futura-Medium",
+    "case": "upper",
+    "tracking": 10
+   },
+   "editorial": {
+    "font": "Didot-Italic",
+    "tracking": 0
+   }
+  },
+  "motion": {
+   "enter": "bezier(0.45,0,0.2,1)",
+   "exit": "bezier(0.6,0,0.55,1)",
+   "settle": "outCubic",
+   "tempo": 1.15,
+   "step": 0,
+   "handheld": 0
+  },
+  "texture": {
+   "paper": 0.0,
+   "grain": 0.08,
+   "vignette": 0.45
+  },
+  "photo": {
+   "frame": "print",
+   "border": 6,
+   "shadow": 0.4,
+   "tilt": 0
+  },
+  "kit": {
+   "title_align": "center",
+   "title_reveal": "tracking",
+   "title_ornament": "double",
+   "title_sub_case": "upper",
+   "lower_third": "rule",
+   "location_style": "inline-rule",
+   "photo_from": [
+    "fade-up"
+   ],
+   "stack_layout": "fan",
+   "marker": "dot-ring",
+   "route_style": "double"
+  },
+  "sound": {
+   "palette": "paper"
+  }
+ },
+ "provenance": {
+  "kind": "adapted-mit",
+  "source": "https://github.com/lemomo-ai/lemo-opuscar/blob/8814b84/styles/art-deco/STYLE.md",
+  "commit": "8814b84",
+  "licence": "MIT",
+  "notice": "Adapted from Lemo-Opuscar by Lemomo (LemoLab), MIT (commit 8814b84, before v2.0.0); see LICENSES/THIRD-PARTY.md",
+  "changed": "condensed; no reference posters, buildings or title sequences named; photographs keep their colour; kit approximation without gold gradients, airbrush volumes or sunbursts"
+ },
+ "resources": "light (kit renderer); gold gradient lines and sunbursts planned for the optional web backend",
+ "validation": "compose and kit specs tested; style frames reviewed; gold metal gradients, sheen sweeps and ornament motifs are not rendered yet",
+ "status": "experimental"
+}

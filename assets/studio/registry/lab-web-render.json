@@ -1,0 +1,26 @@
+{
+  "id": "lab-web-render",
+  "section": "motion",
+  "app": "none",
+  "status": "working",
+  "title": "Procedural web graphics (optional backend: node + playwright-core + local Chrome)",
+  "summary": "**Achieves:** an HTML page that draws any time t deterministically (window.render(t)) rendered frame by frame into ProRes 4444 with alpha (transparent ground) or ProRes 422 HQ, with a manifest, its timed events as a shared audiovisual timeline (window.EV -> av_timeline) and a native_build package in the same shape as motion kit graphics; `readcheck` applies the one reading-time rule (motion_lifecycle.reading_time) to window.TEXTS(t) and reports text outside the frame or the title-safe area. Two original demonstrations: Swiss-grid kinetic typography and a CRT / scanline overlay for footage. **Use when:** a procedural look (generative type, texture overlays, data-driven motion) is easier as code than as a kit spec or an After Effects project. **Not when:** the motion kit or After Effects already does it; the machine has no Chrome or Node (the backend is optional and nothing else depends on it). **Customise:** page query parameters, size, fps, alpha.",
+  "requires": [
+    "node >= 20 (optional)",
+    "playwright-core 1.65.1 (npm ci --prefix scripts/web; optional)",
+    "Google Chrome or an existing Playwright Chromium (never downloaded)",
+    "ffmpeg"
+  ],
+  "command": "python3 scripts/web_render.py check && python3 scripts/web_render.py render assets/web/crt-overlay --alpha --q 'dur=6&glitch=2.5' --out graphics/crt_overlay_v01",
+  "evidence": "K: tests/test_web_render.py on this Mac (Chrome 158, playwright-core 1.65.1): identical pixels for the same t from fresh pages and in any drawing order, ProRes 4444 with real alpha (see-through and opaque samples), ProRes 422 HQ opaque, events exported as a valid timeline, readcheck catching a too-short and an off-frame text; both demonstration pages rendered (640x360) and frames looked at, the overlay composited over a gradient. Skips cleanly without node / playwright-core / a browser (CI). Not used in a production; no Premiere import of a web render recorded yet.",
+  "preview": {
+    "kind": "none"
+  },
+  "editable_source": "the page (index.html) and its query string",
+  "provenance": {
+    "code": "original SPLICE 87 code (MIT): scripts/web_render.py, scripts/web/render.mjs, scripts/av_timeline.py, assets/web/kinetic-swiss, assets/web/crt-overlay",
+    "inspiration": "the page contract (READY, render(t), DUR, EV, TEXTS) follows the public idea of lemo-opuscar's core/render (MIT code, SecondFirst Pty Ltd t/a LemoLab), inspected at commit 439b98a; no code, text, prompts, fonts, music or other assets were copied",
+    "dependencies": "playwright-core (Apache-2.0), installed on demand and not committed; Google Chrome is the user's own installation",
+    "assets": "none: system fonts (Helvetica Neue, Menlo) and generated pixels only"
+  }
+}

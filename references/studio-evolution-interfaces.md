@@ -33,5 +33,5 @@ of the other's registry or review.
    plan does not show; choosing how to deliver it is Creative Lab's.
 5. **Known overlap, to reconcile once both land.** `story_review.py qa` checks that a title has an entrance, an exit
    and enough reading time (`--min-dwell-wps`). `motion_lifecycle.py audit` owns the authoritative reading-time rule
-   (1.0 s + 0.3 s per word) and graphic variety. Until they are merged, the QA check is a plan-level backstop with a
-   configurable rate; after, it should call the lifecycle module's rule instead of keeping its own.
+   (1.0 s + 0.3 s per word) and graphic variety. Reconciled: `story_review.py qa` now applies `motion_lifecycle.reading_time` to the readable hold
+   (time on screen minus entrance and exit); `--min-dwell-wps` remains as an explicit override.

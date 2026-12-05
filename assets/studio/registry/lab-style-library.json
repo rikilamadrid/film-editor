@@ -1,0 +1,18 @@
+{
+  "id": "lab-style-library",
+  "section": "families",
+  "app": "none",
+  "status": "working",
+  "title": "Style library: compose a film's visual language",
+  "summary": "**Achieves:** a film's art direction composed from a style (Swiss motion, risograph, archive light table, ...) with facets borrowed from others (typography, palette, motion, texture, photos, maps, sound, layout), readable contrast enforced, provenance recorded, and four style frames rendered before a production commits. **Use when:** stage 1, choosing the look. **Not when:** the director has already fixed the art direction. **Customise:** style, borrowings, palette set, base family, seed.",
+  "requires": [
+    "swiftc",
+    "ffmpeg (frames)"
+  ],
+  "command": "python3 scripts/creative_styles.py suggest --film-type family --tone nostalgic --has archive,photos",
+  "evidence": "K: tests/test_creative_styles.py (check, suggest, compose, borrowing, creative-direction keys; style frames rendered on macOS). Riso halftone and the light-table loupe are not rendered yet. No production use.",
+  "preview": {
+    "kind": "none"
+  },
+  "editable_source": "editing/art-direction.json"
+}

@@ -41,8 +41,16 @@ def codes(p):
 
 
 class PlanQa(unittest.TestCase):
+    def test_reading_time_is_the_lifecycle_rule(self):
+        # 4 words need 1.0 + 4 x 0.3 = 2.2 s readable; 2 s on screen minus 0.8 s of entrance and exit is too short
+        short = plan([picture("a", 0, 4), title("t", 1, 3, anchor="a")])
+        self.assertIn("title-dwell", codes(short))
+        ok = plan([picture("a", 0, 4), title("t", 1, 4, anchor="a")])
+        self.assertNotIn("title-dwell", codes(ok))
+        self.assertEqual(sr.lifecycle.reading_time(4), 2.2)
+
     def test_a_clean_plan_has_no_findings(self):
-        p = plan([picture("a", 0, 4, details=[{"label": "face", "rect": [0.45, 0.3, 0.1, 0.2]}]), title("t", 1, 3, anchor="a")])
+        p = plan([picture("a", 0, 4, details=[{"label": "face", "rect": [0.45, 0.3, 0.1, 0.2]}]), title("t", 1, 4, anchor="a")])
         self.assertEqual(codes(p), [])
 
     def test_a_story_detail_outside_the_visible_crop_is_flagged(self):

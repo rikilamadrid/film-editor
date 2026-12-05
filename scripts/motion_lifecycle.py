@@ -7,6 +7,7 @@ Standard library only. motion_kit.py imports it; the CLI explains and audits.
   motion_lifecycle.py choose --enter rise [--tone calm] [--role title] [--index 0] [--words 4] [--hold-s 3] [--json]
   motion_lifecycle.py audit SPEC.json [--fps 30] [--json]     reading time, dangling layers, exits that overrun
   motion_lifecycle.py variety PLAN.json [--json]              repeated enter/exit pairs across a film's graphics
+  motion_lifecycle.py variety --photos FILE... [--json]       repeated photo treatments (lists or render manifests)
 
 THE LIFECYCLE. Every text layer has three phases. ENTRANCE is the kit's reveal (rise, fade, words, tracking, type,
 sweep, none). HOLD is what it does while it is read: still, breathe (a 1-2 % scale over the hold) or widen (tracking
@@ -27,6 +28,13 @@ The film's tone comes from its creative direction (art-direction.json motion.ton
 
 READING TIME. A hold shorter than 1.0 s + 0.3 s per word (about 200 words a minute) is reported: viewers must be able
 to read a title before it leaves.
+
+PHOTOGRAPHS. Photo cards and stacks have the same three phases. A card's exit answers its entrance by the same
+relations (drop -> lift-away or fall, slide -> slide-back or slide-through, develop -> fade-to-paper, tape -> peel,
+fade-up -> sink, scale -> recede, swing -> swing-back or swing-out). Cards of one stack leave one after another
+(mirror and soft: last in first out; pass-through: first in first out), a focused card always last, and every card is
+gone by the graphic's last frame. A film's photo treatments (component, layout, entrance, exit, border, background)
+are checked for monotony with `variety --photos`.
 
 VARIETY. A film's graphics should not all share one enter/exit pair; `variety` reports any pair used by more than 40 %
 of the graphics (and at least three) and two consecutive graphics with the same pair and the same role.
@@ -88,6 +96,7 @@ TONES = {
 RELATION_FOR = {"mirror": MIRROR, "pass-through": PASS}
 SMALL_ROLES = {"label", "counter", "meta", "role", "caption", "eyebrow"}
 READ_BASE_S, READ_PER_WORD_S = 1.0, 0.3
+WORD_MIN_S = 0.3                                   # a word of a phrase (readGroup) stays at least this long after it arrives
 
 
 class LifecycleError(ValueError):
@@ -356,7 +365,11 @@ def audit(spec):
     fps = float(spec.get("fps", 30))
     frames = int(spec.get("frames", 0))
     out = []
+    groups = {}                                 # readGroup: words shown one by one as they are said, read as one phrase
     for i, L in enumerate(spec.get("layers", [])):
+        if L.get("type") == "photo":
+            out += _audit_photo(L, f"layer {i}", frames)
+            continue
         if L.get("type") != "text" or float(L.get("opacity", 1) or 0) < 0.2:
             continue                            # ghost and texture type is decoration, not something to read
         lid = L.get("id") or f"layer {i}"
@@ -372,11 +385,39 @@ def audit(spec):
         a = L.get("animate") or {}
         x0 = min([k["f"] for p in ("exitY", "exitOpacity", "fade") for k in (a.get(p) or [])[:1]] or [gone])
         held = (x0 - arrived) / fps
-        if held + 1e-6 < reading_time(words) and words:
+        if L.get("readGroup"):
+            g = groups.setdefault(L["readGroup"], {"arrived": arrived, "x0": x0, "words": 0})
+            g["arrived"], g["x0"], g["words"] = min(g["arrived"], arrived), min(g["x0"], x0), g["words"] + words
+            if held + 1e-6 < WORD_MIN_S and words:       # each word of a phrase is still seen for itself
+                out.append({"layer": lid, "kind": "short-hold",
+                            "detail": f"word readable for {held:.2f} s after it arrives; at least {WORD_MIN_S:.1f} s"})
+        elif held + 1e-6 < reading_time(words) and words:
             out.append({"layer": lid, "kind": "short-hold",
                         "detail": f"readable for {held:.1f} s; {words} words need {reading_time(words):.1f} s"})
         if x0 < arrived:
             out.append({"layer": lid, "kind": "exit-before-arrival", "detail": "starts leaving before it has fully arrived"})
+    for gid, g in groups.items():               # the phrase is held from its first word until its first word leaves
+        held = (g["x0"] - g["arrived"]) / fps
+        if held + 1e-6 < reading_time(g["words"]):
+            out.append({"layer": gid, "kind": "short-hold",
+                        "detail": f"phrase readable for {held:.1f} s; {g['words']} words need {reading_time(g['words']):.1f} s"})
+    return out
+
+
+def _audit_photo(L, default_id, frames):
+    lid = L.get("id") or default_id
+    a = L.get("animate") or {}
+    ks = a.get("opacity") or []
+    if ks and max(k["v"] for k in ks) <= 0 and float(L.get("opacity", 1) or 0) > 0:
+        return []                                # never shown
+    gone = _gone_frame(L)
+    if gone is None:
+        return [{"layer": lid, "kind": "no-exit", "detail": "photograph still on screen at the last frame"}] if frames else []
+    out = []
+    if gone > frames > 0:
+        out.append({"layer": lid, "kind": "overrun", "detail": f"leaves at frame {gone}, after the graphic ends ({frames})"})
+    if isinstance(L.get("exitFrom"), (int, float)) and L["exitFrom"] < L.get("arrivedAt", 0):
+        out.append({"layer": lid, "kind": "exit-before-arrival", "detail": "starts leaving before it has landed"})
     return out
 
 
@@ -393,6 +434,225 @@ def variety(graphics):
     for a, b in zip(graphics, graphics[1:]):
         if (a.get("enter"), a.get("exit"), a.get("role")) == (b.get("enter"), b.get("exit"), b.get("role")):
             out.append({"kind": "consecutive", "detail": f"{a.get('id', '?')} and {b.get('id', '?')} move identically"})
+    return out
+
+
+# ---------------------------------------------------------------- photographs
+PHOTO_ENTRANCES = {
+    "drop": "falls in from above, tilting, and settles",
+    "slide": "slides in from a side, leaning into the move",
+    "fade-up": "a short rise with opacity",
+    "tape": "appears in place; a strip of tape lands on it",
+    "develop": "a polaroid whose picture comes up out of a warm wash",
+    "scale": "grows in place from about 90 %",
+    "swing": "swings in on a pivot below the frame (fan)",
+    "none": "already there",
+}
+PHOTO_EXITS = {
+    "lift-away": ("the card is picked back up: it rises and tilts out of the top of the frame", "mirror"),
+    "fall": ("the card keeps falling out of the bottom of the frame", "pass-through"),
+    "slide-back": ("the card slides back out of the side it came from", "mirror"),
+    "slide-through": ("the card carries on across and out of the opposite side", "pass-through"),
+    "sink": ("the card sinks a little while it fades", "mirror"),
+    "peel": ("the tape comes off first, then the card lifts at a corner and fades", "mirror"),
+    "fade-to-paper": ("the warm wash rises back over the picture, then the print fades into the ground", "mirror"),
+    "recede": ("the card shrinks back towards 90 % and fades in place", "mirror"),
+    "swing-back": ("the card swings back on the fan's pivot the way it came", "mirror"),
+    "swing-out": ("the card swings on past the far side of the fan", "pass-through"),
+    "fade": ("the card fades out in place", "soft"),
+    "cut": ("gone on one frame", "hard"),
+}
+PHOTO_MIRROR = {"drop": "lift-away", "slide": "slide-back", "fade-up": "sink", "tape": "peel", "develop": "fade-to-paper",
+                "scale": "recede", "swing": "swing-back", "none": "fade"}
+PHOTO_PASS = {"drop": "fall", "slide": "slide-through", "fade-up": "lift-away", "tape": "peel", "develop": "fade-to-paper",
+              "scale": "recede", "swing": "swing-out", "none": "fade"}
+PHOTO_EXIT_MULT, PHOTO_EXIT_MAX_S = 1.35, 1.4     # a print weighs more than a word; never a long, lazy exit
+PHOTO_SPREAD_MAX_S = 1.2                           # a whole stack is gone within this after its first card leaves
+
+
+def photo_exit_for(entrance, relation):
+    if entrance not in PHOTO_ENTRANCES:
+        raise LifecycleError(f"unknown photo entrance {entrance!r} ({', '.join(PHOTO_ENTRANCES)})")
+    if relation == "soft":
+        return "fade"
+    if relation == "hard":
+        return "cut"
+    if relation not in ("mirror", "pass-through"):
+        raise LifecycleError(f"unknown relation {relation!r} (mirror, pass-through, soft, hard)")
+    return (PHOTO_MIRROR if relation == "mirror" else PHOTO_PASS)[entrance]
+
+
+def choose_photo(entrance, tone="neutral", index=0, prefer=None):
+    """A photo card's exit: {enter, exit, relation, exit_s, ease, gap_s, reasons}. prefer: a photo exit name, a
+    relation or None (the tone decides; a hard cut is never chosen for a photograph unless asked)."""
+    if tone not in TONES:
+        raise LifecycleError(f"unknown tone {tone!r} ({', '.join(TONES)})")
+    t = TONES[tone]
+    reasons = []
+    if prefer in PHOTO_EXITS:
+        relation, ex = PHOTO_EXITS[prefer][1], prefer
+        if entrance not in PHOTO_ENTRANCES:
+            raise LifecycleError(f"unknown photo entrance {entrance!r}")
+        reasons.append(f"exit {ex} requested")
+    else:
+        if prefer:
+            if prefer not in ("mirror", "pass-through", "soft", "hard"):
+                raise LifecycleError(f"unknown photo exit or relation {prefer!r} ({', '.join(PHOTO_EXITS)})")
+            relation = prefer
+            reasons.append(f"relation {relation} requested")
+        else:
+            rels = [r for r in t["relations"] if r != "hard"] or ["mirror"]
+            if len(rels) == 1:
+                rels.append("mirror" if rels[0] != "mirror" else "soft")
+            relation = rels[1] if index % 3 == 2 else rels[0]
+            reasons.append(f"{tone} tone favours {relation}" if relation == rels[0]
+                           else f"every third graphic takes the tone's second choice, {relation}, for variety")
+        ex = photo_exit_for(entrance, relation)
+    exit_s = 1.0 / 30 if ex == "cut" else min(PHOTO_EXIT_MAX_S, t["exit_s"] * PHOTO_EXIT_MULT)
+    return {"enter": entrance, "exit": ex, "relation": relation, "exit_s": round(exit_s, 3), "ease": t["ease"],
+            "gap_s": round(t["stagger"] * 0.05, 3), "reasons": reasons}
+
+
+def photo_spread_s(life_, n):
+    """Seconds between the first and last card of a stack starting to leave."""
+    if n <= 1 or life_["exit"] == "cut":
+        return 0.0
+    return min(life_["gap_s"] * (n - 1), PHOTO_SPREAD_MAX_S)
+
+
+def apply_photo_exit(layer, life_, f_end, geom, fps=30):
+    """Write a photo layer's exit so it is completely gone at frame f_end. geom (units, 1080 short side): cx, cy, w, h
+    where the card is seen as it starts to leave, wu, hu, rot, side (-1 entered from the left, +1 from the right), pivot and radius for a fan. Returns the exit's
+    first frame."""
+    a = layer.setdefault("animate", {})
+    ex = life_["exit"]
+    exit_f = max(2, int(round(life_["exit_s"] * fps)))
+    f0 = f_end - exit_f
+    ease = life_.get("ease") or "inCubic"
+    cx, cy, w, h = geom["cx"], geom["cy"], geom["w"], geom["h"]
+    wu, hu = geom["wu"], geom["hu"]
+    rot = _value_at(a.get("rot"), f0, layer.get("rotation", 0) or 0)
+    side = -1 if geom.get("side", -1) < 0 else 1
+    off = 60 + max(w, h) * 0.2                       # far enough that the shadow and the tilted corner are out too
+
+    def move(prop, by, base=0.0, e=ease, scale=False):
+        cur = _value_at(a.get(prop), f0, base)     # relative to where the card is now (a lifted card is already moved)
+        _append(a, prop, [{"f": f0, "v": round(cur, 3)}, {"f": f_end, "v": round(cur * by if scale else cur + by, 3), "ease": e}])
+
+    def fade(start=f0, e="linear"):
+        _append(a, "opacity", [{"f": start, "v": 1}, {"f": f_end, "v": 0, "ease": e}])
+
+    def gone():
+        _append(a, "opacity", [{"f": f_end - 1, "v": 1}, {"f": f_end, "v": 0}])
+
+    lean = 1 if rot >= 0 else -1
+    if ex == "lift-away":
+        move("cardY", -(cy + h / 2 + off))
+        move("rot", 9 * lean, rot)
+        gone()
+    elif ex == "fall":
+        move("cardY", hu - cy + h / 2 + off)
+        move("rot", -7 * lean, rot)
+        gone()
+    elif ex in ("slide-back", "slide-through"):
+        s = side if ex == "slide-back" else -side
+        move("cardX", -(cx + w / 2 + off) if s < 0 else (wu - cx + w / 2 + off))
+        move("rot", 5 * s, rot)
+        gone()
+    elif ex == "sink":
+        move("cardY", 60, e="outCubic")
+        fade(e="outCubic")
+    elif ex == "peel":
+        move("rot", 7 * lean, rot, "inOutCubic")
+        move("cardScale", 1.05, 1.0, "inOutCubic", True)
+        move("cardY", -36, 0.0, "inOutCubic")
+        fade(f0 + exit_f // 3)
+    elif ex == "fade-to-paper":
+        move("cardScale", 0.985, 1.0, "inOutCubic", True)
+        fade(f0 + int(exit_f * 0.55), "inCubic")      # the wash (written by the kit) covers the picture first
+    elif ex == "recede":
+        move("cardScale", 0.9, 1.0, "outCubic", True)
+        fade(e="outCubic")
+    elif ex in ("swing-back", "swing-out"):
+        if not geom.get("pivot") or not geom.get("radius"):
+            raise LifecycleError(f"{ex} needs a fan pivot and radius in geom")
+        pv, R = geom["pivot"], geom["radius"]
+        th = -48.0 if ex == "swing-back" else 48.0
+        tx, ty = pv[0] + R * math.sin(math.radians(th)), pv[1] - R * math.cos(math.radians(th))
+        move("cardX", tx - cx)
+        move("cardY", ty - cy)
+        move("rot", th - rot, rot)
+        fade(f0 + exit_f // 2)
+    elif ex == "fade":
+        fade(e="inOutCubic")
+    elif ex == "cut":
+        gone()
+        f0 = f_end - 1
+    else:
+        raise LifecycleError(f"unknown photo exit {ex!r} ({', '.join(PHOTO_EXITS)})")
+    return f0
+
+
+def choreograph_photos(entries, f_end, fps=30):
+    """entries: [{layer, t (arrival seconds), life, geom, last?: bool}] of one graphic, all gone at f_end. Mirror and
+    soft exits leave last-in first-out, pass-through first-in first-out; entries marked last (a focused card) leave
+    after every other card. Returns [(entry, exit_start_f, gone_f)] in leaving order."""
+    if not entries:
+        return []
+    lead = entries[0]["life"]
+    rel = lead["relation"]
+    rest = sorted([e for e in entries if not e.get("last")], key=lambda e: e["t"], reverse=(rel != "pass-through"))
+    order = rest + [e for e in entries if e.get("last")]
+    n = len(order)
+    gap = int(round(photo_spread_s(lead, n) * fps / (n - 1))) if n > 1 else 0
+    out = []
+    for rank, e in enumerate(order):
+        end_i = f_end - gap * (n - 1 - rank)
+        e["layer"]["arrivedAt"] = e.get("arrived_f", 0)
+        f0 = apply_photo_exit(e["layer"], e["life"], end_i, e["geom"], fps)
+        e["layer"]["exitFrom"] = f0               # the audit's exit start (the renderer ignores both)
+        out.append((e, f0, end_i))
+    return out
+
+
+def photo_variety(treatments):
+    """treatments: [{id?, component, layout, entrance, exit, border, background}] in film order. Reports consecutive
+    identical treatments and any treatment used by more than 40 % of the photo graphics (and at least three)."""
+    keys = ("component", "layout", "entrance", "exit", "border", "background")
+
+    def key(t):
+        return tuple(str(t.get(k, "")) for k in keys)
+
+    def name(kt):
+        return " / ".join(v for v in kt if v)
+    out = []
+    n = len(treatments)
+    counts = {}
+    for t in treatments:
+        counts[key(t)] = counts.get(key(t), 0) + 1
+    for kt, c in sorted(counts.items(), key=lambda kv: -kv[1]):
+        if n >= 3 and c >= 3 and c / n > 0.4:
+            out.append({"kind": "repeated-treatment", "detail": f"{name(kt)} used by {c} of {n} photo graphics"})
+    for i, (a, b) in enumerate(zip(treatments, treatments[1:])):
+        if key(a) == key(b):
+            out.append({"kind": "consecutive-treatment",
+                        "detail": f"{a.get('id', i)} and {b.get('id', i + 1)} share one treatment ({name(key(a))})"})
+    return out
+
+
+def load_treatments(paths):
+    """Photo treatments from JSON files: a list, {"photos": [...]}, or render manifests (their "treatment")."""
+    out = []
+    for p in paths:
+        d = json.loads(Path(p).read_text(encoding="utf-8"))
+        if isinstance(d, dict) and isinstance(d.get("treatment"), dict):
+            out.append(dict(d["treatment"], id=d.get("name", Path(p).parent.name)))
+        elif isinstance(d, dict) and isinstance(d.get("photos"), list):
+            out += d["photos"]
+        elif isinstance(d, list):
+            out += d
+        else:
+            raise LifecycleError(f"{p}: neither a treatment list nor a render manifest with a treatment")
     return out
 
 
@@ -427,12 +687,15 @@ def main(argv=None):
     a.add_argument("spec")
     a.add_argument("--json", action="store_true")
     w = sub.add_parser("variety")
-    w.add_argument("plan")
+    w.add_argument("plan", nargs="+", help="a plan JSON; with --photos, treatment lists or render manifest.json files")
+    w.add_argument("--photos", action="store_true", help="check photo treatments instead of enter/exit pairs")
     w.add_argument("--json", action="store_true")
     ns = ap.parse_args(argv)
     try:
         if ns.cmd == "vocabulary":
             voc = {"entrances": ENTRANCES, "holds": HOLDS, "exits": {k: {"does": d, "relation": r} for k, (d, r) in EXITS.items()},
+                   "photo_entrances": PHOTO_ENTRANCES,
+                   "photo_exits": {k: {"does": d, "relation": r} for k, (d, r) in PHOTO_EXITS.items()},
                    "tones": {k: {"exit_s": t["exit_s"], "relations": t["relations"], "hold": t["hold"]} for k, t in TONES.items()}}
             if ns.json:
                 _print(voc, True)
@@ -449,7 +712,11 @@ def main(argv=None):
             res = audit(json.loads(Path(ns.spec).read_text(encoding="utf-8")))
             _print(res, ns.json) if res else print("lifecycle: OK")
             return 2 if res else 0
-        plan = json.loads(Path(ns.plan).read_text(encoding="utf-8"))
+        if ns.photos:
+            res = photo_variety(load_treatments(ns.plan))
+            _print(res, ns.json) if res else print("photo variety: OK")
+            return 2 if res else 0
+        plan = json.loads(Path(ns.plan[0]).read_text(encoding="utf-8"))
         res = variety(plan.get("graphics", plan) if isinstance(plan, dict) else plan)
         _print(res, ns.json) if res else print("variety: OK")
         return 2 if res else 0

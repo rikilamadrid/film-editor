@@ -17,13 +17,17 @@ when choosing techniques for a film; do not load the recipe index whole.
    `editing/joins.json`; measure motion, brightness and colour with
    `python3 scripts/transition_select.py features CLIP --side out|in --at S`; then
    `python3 scripts/transition_select.py plan editing/joins.json`. A cut wins unless something is clearly better;
-   each result carries its native route and how the sound should behave.
+   each result carries its native route and how the sound should behave. Render the chosen joins with
+   `python3 scripts/transition_render.py render JOIN.json --out DIR` (refused when the conditions do not hold) and
+   collect their cues with `transition_select.py plan editing/joins.json --cues editing/transition.cues.json`.
 4. **Plan sound with anchors.** `python3 scripts/sound_plan.py from-events editing/events.json --tone <t>` proposes a
    small, motivated plan; edit it, then `sound_plan.py check` (unplaced cues are dropped with a reason) and
    `sound_plan.py render` (designed stem plus an editable native audio fragment that keeps location audio separate).
 5. **Graphics leave on purpose.** Every kit title, lower third, chapter and location card has a lifecycle chosen by
    tone and graphic index (`references/motion-kit.md`, Lifecycle). `motion_lifecycle.py variety` on the film's
    graphics list catches monotony before review.
+   Photographs vary too: compositions (editorial, split, scrapbook, polaroid-row) and entrance-matched photo exits;
+   `motion_lifecycle.py variety --photos` on the film's photo treatments catches a slideshow.
 
 ## What is here
 
@@ -31,8 +35,18 @@ when choosing techniques for a film; do not load the recipe index whole.
 |---|---|---|
 | Recipe index (progressive disclosure) | `references/creative-lab/recipes.json`, `scripts/creative_recipes.py` | working (K) |
 | Title lifecycle | `scripts/motion_lifecycle.py`, renderer exit properties | working (K) |
+| Photo compositions and photo lifecycle | `photo_stack` layouts, `motion_lifecycle.py` photo exits and `variety --photos` | working (K) |
+| Footage inside photo slots (`photo.footage-in-frame`) | `{"video": ...}` slots in `photo_card` / `photo_stack`, renderer photo `frames` | working (K; synthetic clips) |
+| Kinetic words timed to speech (`type.kinetic-words`) | `motion_kit.py render kinetic_words`, word times from the transcribe.py cache | working (K; whisper.cpp times approximate) |
 | Transition selection | `scripts/transition_select.py` | working (K) |
+| Transition rendering (source-gated) and their sound cues | `scripts/transition_render.py`, [transitions.md](transitions.md) | working (K; independent ffmpeg render, not native) |
 | Sound cue planning | `scripts/sound_plan.py` | experimental (synthetic tests) |
+| Subject cut-out, type behind the subject, 2.5D depth | `scripts/subject_mask.py`, kit `type_behind` / `cutout_depth` | working (K; Vision on generated figures only) |
+| Map treatments (chosen per film, Natural Earth only) | `scripts/map_treatments.py`, `motion_kit.py treatments` | working (K); topographic experimental |
+| Style library (compose, borrow facets, style frames) | `references/creative-lab/styles/`, `scripts/creative_styles.py` | working (K); riso and light table experimental |
+| Shared audiovisual timeline (merge, to-cues, verify placement) | `scripts/av_timeline.py`, `references/creative-lab/timeline.md` | experimental (synthetic tests) |
+| Procedural web backend (optional: node + playwright-core + local Chrome) | `scripts/web_render.py`, `scripts/web/render.mjs`, `references/creative-lab/web-backend.md` | working (rendered on this Mac; skipped without the backend) |
+| Swiss-grid kinetic type, CRT / scanline overlay (web demonstrations) | `assets/web/kinetic-swiss/`, `assets/web/crt-overlay/` | working (rendered on this Mac) |
 | Research record | `references/research/creative-lab-2026-12.md` | — |
 
 Status words follow the recipe index: **verified** (native or production evidence), **working** (implemented and

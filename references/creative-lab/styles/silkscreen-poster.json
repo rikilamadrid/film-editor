@@ -1,0 +1,240 @@
+{
+ "id": "silkscreen-poster",
+ "name": "Silkscreen travel poster",
+ "category": "print & texture",
+ "summary": "opaque flat inks pulled one at a time, stepped bands instead of gradients, a printed information band",
+ "suits": {
+  "film_types": [
+   "travel",
+   "reel",
+   "documentary"
+  ],
+  "tones": [
+   "calm",
+   "nostalgic",
+   "neutral"
+  ],
+  "intents": [
+   "introduce",
+   "place-change"
+  ]
+ },
+ "needs": [],
+ "avoid": "Intimate family moments and interviews: a poster is public and declarative. Never print a place name, date or statistic the media does not support (the info band is a fact panel). Do not regrade family photographs into poster inks.",
+ "visual": {
+  "principles": [
+   "four to six opaque inks, later inks covering earlier ones completely",
+   "no gradients: skies and haze become stepped bands",
+   "values step from far (light) to near (dark); depth is value, never blur",
+   "unprinted paper is the brightest thing: water, snow, a beam of light"
+  ],
+  "composition": [
+   "a portrait sheet or full-bleed print with the place name printed into the sky",
+   "a dark information band at the foot: name, date, a rule, a row of real facts",
+   "one bright accent: the sun, the route, the key number"
+  ],
+  "texture": [
+   "cream stock with fibre and pinholes visible only on ink",
+   "a 1-3 px registration slip that leaves paper slivers"
+  ]
+ },
+ "typography": {
+  "rules": [
+   "condensed display for names and values, tracked out across the sky",
+   "a geometric sans for letter-spaced labels",
+   "text ink chosen by contrast against the ink underneath, never by a fixed colour"
+  ],
+  "roles": {
+   "display": "condensed sans",
+   "label": "geometric sans caps"
+  }
+ },
+ "palette": {
+  "logic": "one palette per poster, at most six inks by role (light sky, deep sky, far, mid, near and info band, one accent); a series keeps the template and re-inks it per place or time of day",
+  "sets": [
+   {
+    "ground": "#E8F0F2",
+    "ink": "#173247",
+    "subject": "#D84A33",
+    "accent": "#D84A33",
+    "muted": "#6B7F8C",
+    "counter": "#2F6E8E",
+    "land": "#D9C7A3",
+    "water": "#7FB3C8"
+   },
+   {
+    "ground": "#F6E3C4",
+    "ink": "#1E3B3F",
+    "subject": "#B0412A",
+    "accent": "#B0412A",
+    "muted": "#7E7466",
+    "counter": "#3E7079",
+    "land": "#E9C99A",
+    "water": "#3E7079"
+   },
+   {
+    "ground": "#1F2A3C",
+    "ink": "#EEF1F4",
+    "subject": "#F2B134",
+    "accent": "#F2B134",
+    "muted": "#8B9BB0",
+    "counter": "#B8C9D9",
+    "land": "#4A5D78",
+    "water": "#16202E"
+   }
+  ]
+ },
+ "motion": {
+  "grammar": [
+   "information arrives the way the print is made: one layer, one beat",
+   "pulls are linear and steady (a squeegee does not ease); there is no fade anywhere",
+   "info items print left to right on subdivisions of the beat"
+  ],
+  "tone": "calm",
+  "exits": "layers lift in reverse print order, or the next poster is printed over this one"
+ },
+ "transitions": {
+  "prefer": [
+   "directional-wipe",
+   "match-graphic",
+   "map",
+   "cut"
+  ],
+  "avoid": [
+   "dissolve",
+   "whip",
+   "speed-ramp"
+  ]
+ },
+ "maps": {
+  "treatment": "topographic",
+  "rules": [
+   "relief stepped into bands in the poster's inks",
+   "one route in the accent ink; labels printed into the land"
+  ]
+ },
+ "photos": {
+  "layouts": [
+   "stack",
+   "editorial"
+  ],
+  "rules": [
+   "photographs print inside a paper border as the poster's image, keeping their own colour",
+   "a poster-ink duotone only for illustrative scenery, never for people"
+  ]
+ },
+ "footage": {
+  "rules": [
+   "footage opens as the poster's picture area; the info band stays printed and steady over it",
+   "keep footage photographic: the print lives in the frame, bands and type"
+  ]
+ },
+ "sound": {
+  "palette": "paper",
+  "character": "squeegee pulls, screen frame lifts, paper set down, the place's own ambience underneath",
+  "events": [
+   "layer pull as a long scrape",
+   "info item as a soft print tick",
+   "screen lift as a wooden knock"
+  ]
+ },
+ "formats": {
+  "horizontal": "full-bleed print: name in the sky, info panel printed last",
+  "vertical": "the native portrait sheet: art area and info band at the foot"
+ },
+ "backends": {
+  "kit": "title, location block and plate, photo_stack stack/editorial with flat palettes and topographic maps",
+  "web": "squeegee pull and stepped-band page: planned",
+  "adobe": "Illustrator flat layers stepped into bands, After Effects linear wipes: planned"
+ },
+ "params": {
+  "palette": {
+   "choices": [
+    0,
+    1,
+    2
+   ],
+   "maps_to": "palette set"
+  },
+  "inks": {
+   "default": 5,
+   "range": [
+    4,
+    6
+   ]
+  },
+  "registration_px": {
+   "default": 2,
+   "range": [
+    0,
+    3
+   ]
+  }
+ },
+ "art": {
+  "base_family": "sand-relief",
+  "type": {
+   "display": {
+    "font": "DINCondensed-Bold",
+    "case": "upper",
+    "tracking": 10
+   },
+   "label": {
+    "font": "Futura-Bold",
+    "case": "upper",
+    "tracking": 7
+   },
+   "editorial": {
+    "font": "GillSans",
+    "tracking": 0
+   }
+  },
+  "motion": {
+   "enter": "linear",
+   "exit": "linear",
+   "settle": "outCubic",
+   "tempo": 1.0,
+   "step": 0,
+   "handheld": 0
+  },
+  "texture": {
+   "paper": 0.18,
+   "grain": 0.05,
+   "vignette": 0.0
+  },
+  "photo": {
+   "frame": "print",
+   "border": 26,
+   "shadow": 0.08,
+   "tilt": 0
+  },
+  "kit": {
+   "title_align": "center",
+   "title_reveal": "tracking",
+   "title_ornament": "double",
+   "title_sub_case": "upper",
+   "lower_third": "plate",
+   "location_style": "plate",
+   "photo_from": [
+    "slide"
+   ],
+   "stack_layout": "stack",
+   "marker": "dot-ring",
+   "route_style": "solid"
+  },
+  "sound": {
+   "palette": "paper"
+  }
+ },
+ "provenance": {
+  "kind": "adapted-mit",
+  "source": "https://github.com/lemomo-ai/lemo-opuscar/blob/8814b84/styles/silkscreen-poster/STYLE.md",
+  "commit": "8814b84",
+  "licence": "MIT",
+  "notice": "Adapted from Lemo-Opuscar by Lemomo (LemoLab), MIT (commit 8814b84, before v2.0.0); see LICENSES/THIRD-PARTY.md",
+  "changed": "condensed; info band bound to verified facts; family photographs keep their colour; kit approximation without stepped bands or a pull reveal"
+ },
+ "resources": "light (kit renderer); the pull reveal and band rendering are planned for the optional web backend",
+ "validation": "compose and kit specs tested; style frames reviewed; stepped bands, registration slip and the squeegee pull are not rendered yet",
+ "status": "experimental"
+}

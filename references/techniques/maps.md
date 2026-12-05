@@ -29,6 +29,8 @@ captioned if the difference matters).
 
 Built from the style's `map` block (`relief` raster graded with `rasterAdjust`, `glow`, `pitch`, `graticule`, label
 style).
+A separate map **treatment** (minimal-editorial, analogue-atlas, topographic, documentary, vintage-postcard,
+contemporary-infographic) can be chosen per film from family, film type, tone and purpose: `references/motion-kit.md`, Map treatments.
 
 ## MP3 · Reveal order on a map
 - **The order:** base, then ghost outline or highlight, then markers, then fills, then connectors and routes, then
