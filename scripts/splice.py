@@ -432,7 +432,9 @@ def doctor(deep=False):
         missing.append({"what": "storage", "meaning": MEANING["storage"]})
     blockers = [f"{app} is held by another session ({row['held_by']}): work read-only on it until it is released"
                 for app, row in adobe.items() if row["lease"] == "held"]
-    return {"first_run": first_run(), "host": {"name": host, "basis": basis, "commands": syntax(host)},
+    stale = [f"the {app} lease was left by a session that is gone; startup takes it over by itself "
+             f"(`session.py recover` shows why)" for app, row in adobe.items() if row["lease"] == "stale"]
+    return {"first_run": first_run(), "host": {"name": host, "basis": basis, "commands": syntax(host)}, "stale_leases": stale,
             "skill": install_report(), "tools": tools, "adobe": adobe, "backends": {"web_render": web},
             "storage": store, "missing": missing, "blockers": blockers}
 
@@ -467,6 +469,8 @@ def cmd_doctor(a):
             print(f"  proposal: keep productions in {p['production_root']} ({p['why']}); {p['how']}")
         for m in rep["missing"]:
             print(f"- {m['meaning']}")
+        for n in rep.get("stale_leases", []):
+            print(f"note: {n}")
         for b in rep["blockers"]:
             print(f"BLOCKED: {b}")
         if not rep["missing"] and not rep["blockers"]:
@@ -1017,6 +1021,40 @@ def retention_of(root):
             "command": f"python3 scripts/storage_plan.py retention {root} --report"}
 
 
+def leases_of(root):
+    """Read-only lease picture of a production for status, resume and doctor: [{lease, verdict, ...}] from
+    session.diagnose (process state, identity, start time, heartbeat, unconfirmed native operations). A holder that is
+    an exited zombie, a vanished process or a reused pid is `recoverable`: startup takes it over by itself, nothing is
+    stopped. A live holder is `blocked`. Never writes."""
+    try:
+        import session
+        anc = session.harness_ancestor(os.getppid())
+        env = {"pid": anc[0] if anc else None, "pid_started": anc[1] if anc else None, "thread_id": None}
+        rows = [session.diagnose("project lease", session.lease_path(root), env, root)]
+        if (session.PREMIERE_LEASE).is_file():
+            rows.append(session.diagnose("premiere lease", session.PREMIERE_LEASE, env, root))
+        return [r for r in rows if r["verdict"] != "free"]
+    except Exception as e:                                   # noqa: BLE001
+        return [{"lease": "leases", "verdict": "unreadable", "detail": f"{e.__class__.__name__}: {e}"}]
+
+
+def lease_advice(rows, root):
+    """(blockers, notes, next_step) from leases_of."""
+    blockers, notes, nxt = [], [], None
+    for r in rows:
+        if r["verdict"] == "blocked":
+            blockers.append(f"the {r['lease']} is held by a live session ({r.get('holder')}): nothing is taken from it and "
+                            f"no process is stopped; `{py('session.py', 'recover', '--project', str(root))}` explains it")
+        elif r["verdict"] == "recoverable":
+            flight = r.get("inflight") or []
+            notes.append(f"the {r['lease']} was left by a session that is gone ({r['why']}); startup takes it over by itself"
+                         + (f"; {len(flight)} native operation(s) were left unconfirmed" if flight else ""))
+            if flight and not nxt:
+                nxt = ("resume the interrupted native build after startup: native_build.py --resume (it reads Premiere's "
+                       "real state before sending anything)")
+    return blockers, notes, nxt
+
+
 def dashboard(root):
     root = Path(root).resolve()
     if not is_production(root):
@@ -1034,6 +1072,9 @@ def dashboard(root):
     gaps = [p for p in phases[:last_done] if not p[2]]
     if res["blocks"]:
         blockers.append(f"storage is {res['tier']}: {res['advice']}")
+    leases = leases_of(root)
+    lease_blockers, lease_notes, lease_next = lease_advice(leases, root)
+    blockers += lease_blockers
     if blockers:
         nxt = blockers[0]
     elif doc is None:
@@ -1045,6 +1086,8 @@ def dashboard(root):
                else "") + pending[4]
     else:
         nxt = "every phase has its evidence: approve and archive (splice.py archive explains how)"
+    if lease_next and not blockers:
+        nxt = lease_next
     tasks_running = []
     try:
         import session
@@ -1059,7 +1102,7 @@ def dashboard(root):
             "to_confirm": [p[1] for p in gaps],
             "tasks_running": tasks_running, "exports": exports_of(root),
             "decisions": open_decisions(doc) if doc else [], "resources": res, "retention": retention_of(root),
-            "blockers": blockers, "next": nxt}
+            "leases": leases, "lease_notes": lease_notes, "blockers": blockers, "next": nxt}
 
 
 def cmd_status(a):
@@ -1088,6 +1131,8 @@ def cmd_status(a):
               "approval or at a validated checkpoint in autopilot)")
     elif ret.get("blockers"):
         print("retention: kept everything (" + "; ".join(ret["blockers"][:2]) + ")")
+    for n in d.get("lease_notes", []):
+        print(f"note: {n}")
     for b in d["blockers"]:
         print(f"BLOCKED: {b}")
     print(f"Next: {d['next']}")
@@ -1116,6 +1161,8 @@ def cmd_resume(a):
     for p in d["phases"]:
         if p["note"]:
             print(f"  note: {p['note']}")
+    for n in d.get("lease_notes", []):
+        print(f"note: {n}")
     for b in d["blockers"]:
         print(f"BLOCKED: {b}")
     print(f"Next: {d['next']}")

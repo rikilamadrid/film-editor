@@ -391,6 +391,60 @@ class StatusResume(Base):
         self.assertTrue(rep["blockers"])
 
 
+class StaleLeases(Base):
+    """Status, resume and doctor see a lease left by a gone session (an exited zombie) as recoverable, never as a live
+    owner, and a live holder as a blocker that names `session.py recover`. Synthetic leases in the test's own folders."""
+
+    def write_lease(self, path, holder):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"holder": holder, "project": str(self.proj), "claimed_at": "2026-12-01T10:00:00+01:00",
+                                    "generation": 2}))
+
+    def test_a_zombie_holder_is_recoverable_in_status_resume_and_doctor(self):
+        from test_lease_recovery import Zombie, started
+        self.run_splice("start", "a", "trip")
+        with Zombie() as z:
+            holder = {"pid": z.pid, "pid_started": started(z.pid), "harness": "codex", "config_dir": "~/.codex"}
+            self.write_lease(self.proj / ".film-editor" / "lease.json", holder)
+            self.write_lease(self.data / "premiere-lease.json", holder)
+            d = json.loads(self.run_splice("status", "--json"))
+            self.assertEqual({r["verdict"] for r in d["leases"]}, {"recoverable"})
+            self.assertFalse([b for b in d["blockers"] if "lease" in b], d["blockers"])
+            self.assertTrue(d["lease_notes"])
+            self.assertIn("startup takes it over by itself", self.run_splice("status"))
+            self.assertIn("note:", self.run_splice("resume"))
+            rep = json.loads(self.run_splice("doctor", "--json", project=False))
+            self.assertEqual(rep["adobe"]["premiere"]["lease"], "stale")
+            self.assertTrue(rep["stale_leases"])
+            self.assertFalse([b for b in rep["blockers"] if "premiere" in b])
+
+    def test_an_unconfirmed_native_operation_makes_resume_point_at_the_native_resume(self):
+        from test_lease_recovery import Zombie, started
+        self.run_splice("start", "a", "trip")
+        (self.proj / ".film-editor" / "builds").mkdir(parents=True, exist_ok=True)
+        (self.proj / ".film-editor" / "builds" / "Film v01.jsonl").write_text(
+            json.dumps({"ev": "intent", "key": "p:b", "t": "2026-12-01T10:02:00"}) + "\n")
+        with Zombie() as z:
+            self.write_lease(self.proj / ".film-editor" / "lease.json",
+                             {"pid": z.pid, "pid_started": started(z.pid), "harness": "codex"})
+            d = json.loads(self.run_splice("status", "--json"))
+            self.assertIn("native_build.py --resume", d["next"])
+
+    def test_a_live_holder_blocks_and_status_names_recover_without_stopping_anything(self):
+        import time
+        from test_lease_recovery import started
+        self.run_splice("start", "a", "trip")
+        p = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (p.kill(), p.wait()))
+        time.sleep(0.2)
+        self.write_lease(self.proj / ".film-editor" / "lease.json",
+                         {"pid": p.pid, "pid_started": started(p.pid), "harness": "claude-code"})
+        d = json.loads(self.run_splice("status", "--json"))
+        self.assertEqual([r["verdict"] for r in d["leases"]], ["blocked"])
+        self.assertTrue(any("session.py recover" in b for b in d["blockers"]), d["blockers"])
+        self.assertIsNone(p.poll(), "the holder was left running")
+
+
 class Robustness(Base):
     def test_the_skill_checkout_is_never_a_production(self):
         for verb in ("start", "status", "answer"):
