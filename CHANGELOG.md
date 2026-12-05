@@ -8,6 +8,10 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+### Added (increment 03, story, picture and review evidence)
+
+- `scripts/story_review.py`: plan QA for cropped story details, titles that cover a detail or leave the phone safe area, small type, missing entrance or exit, reading time, dangling graphics, flash shots, static holds, monotone pacing and missing or misordered story beats; creative reviews as dated records bound to the export's sha256 (story, framing, pacing, title lifecycle and sound, evidenced passes, independent reviewer), evidence carry-over for unchanged spans, and bounded reusable listening extracts. `delivery.py check` validates a `creative_review.record` against the final master.
+
 ### Added
 
 - Host memory gate for native builds (`scripts/host_memory.py`, issue #47 P0). Between items and before every import batch, `native_build.py` reads system memory pressure, swap use and growth, and the Premiere process's resident size (read-only), and pauses with exit 8 when the host is unsafe. Bounded runs (`--max-ops`), verified periodic checkpoints (`--checkpoint-every`, saved only under `--save`), a resume that refuses a timeline older than the last checkpoint, and a recycle-preconditions verifier that never touches an application.
