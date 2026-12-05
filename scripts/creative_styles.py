@@ -276,6 +276,8 @@ def check(styles):
         for st in s["palette"].get("sets", []):
             if "ink" in st and "ground" in st and mk.contrast(st["ink"], st["ground"]) < 4.5:
                 probs.append(f"{sid}: a palette set's ink on ground is under 4.5:1")
+            if "muted" in st and "ground" in st and mk.contrast(st["muted"], st["ground"]) < 3.0:
+                probs.append(f"{sid}: a palette set's muted (subtitles, notes) on ground is under 3:1")
             if "accent" in st and "ground" in st and mk.contrast(st["accent"], st["ground"]) < 3.0:
                 probs.append(f"{sid}: a palette set's accent on ground is under 3:1 (stamps and rules in it would not read)")
         try:

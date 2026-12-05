@@ -60,7 +60,7 @@
     "ink": "#1F3F7A",
     "subject": "#FF48B0",
     "accent": "#0078BF",
-    "muted": "#7F8BA6",
+    "muted": "#758099",
     "counter": "#0078BF"
    },
    {
@@ -68,7 +68,7 @@
     "ink": "#00585D",
     "subject": "#FF7477",
     "accent": "#00838A",
-    "muted": "#6E9C9E",
+    "muted": "#5d8485",
     "counter": "#FF7477"
    },
    {
@@ -76,7 +76,7 @@
     "ink": "#2E406B",
     "subject": "#FF665E",
     "accent": "#3D5588",
-    "muted": "#7F8AA3",
+    "muted": "#757f96",
     "counter": "#3D5588"
    }
   ]

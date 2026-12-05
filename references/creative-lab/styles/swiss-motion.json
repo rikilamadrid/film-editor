@@ -61,7 +61,7 @@
     "ink": "#111111",
     "subject": "#E30613",
     "accent": "#E30613",
-    "muted": "#8A8A86",
+    "muted": "#7f7f7b",
     "counter": "#111111"
    },
    {
@@ -77,7 +77,7 @@
     "ink": "#0B0B0B",
     "subject": "#1F3FFF",
     "accent": "#1F3FFF",
-    "muted": "#868B90",
+    "muted": "#7b8084",
     "counter": "#0B0B0B"
    }
   ]
