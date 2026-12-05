@@ -77,3 +77,12 @@ HTTP: about 85 REST calls (project import/open, reads, 9 export requests plus po
 - Collage cards in H overlap neighbours by a few pixels at the edges (edit-list geometry); the tram card plays at 0.71 speed.
 - `pop` uses FableCut's backOut, not exactly the 8% overshoot; no frame-level check of the 4 intro graphic-in frames beyond the contact sheet.
 - Render is not bit-reproducible (Wave 02 finding); I did not run the second-run reproducibility check.
+
+## Recovered adapter preparation: isolated API revision
+
+`fablecut_driver.py roundtrip GENERATED.json --app LOCAL_APP --out NEW_DIR --title CLIP_ID 'Revision text'`
+imports into a new loopback-only data directory, writes the title with the native identity and next revision, and
+restarts the owned server before verifying the resulting project. Verified on the existing landscape and portrait
+synthetic projects. Each reopened with 138 clips and the changed text at revision 2. All four transient loopback
+listeners stopped. This exercises the real FableCut API and persisted project, with media playback and the browser UI
+outside this check.

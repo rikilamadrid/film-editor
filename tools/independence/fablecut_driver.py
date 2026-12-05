@@ -7,19 +7,33 @@
   fablecut_driver.py compare  GENERATED.json SAVED.json                       semantic compare (every generated key must survive)
   fablecut_driver.py api      METHOD PATH [--body FILE] [--base URL]          one REST call (counted in --log)
   fablecut_driver.py export   --base URL [--range in-out] [--name N] [--delivery JSON]   headless export job, polls to the end
+  fablecut_driver.py roundtrip PROJECT.json --app DIR --out NEW_DIR [--title ID TEXT]  isolated save and reopen
 
 Every REST and CDP call is appended to the call log (default $FC_CALLLOG or ./fablecut_calls.jsonl) so the run can be counted.
 """
-import argparse, json, os, subprocess, sys, tempfile, time, urllib.request, urllib.error, urllib.parse
+import argparse
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from contextlib import contextmanager, suppress
+from pathlib import Path
 
 LOG = os.environ.get("FC_CALLLOG", "fablecut_calls.jsonl")
 
 
-def log(kind, **kw):
-    with open(LOG, "a") as f: f.write(json.dumps({"t": round(time.time(), 2), "kind": kind, **kw}) + "\n")
+def log(kind, *, log_path=None, **kw):
+    with open(log_path or LOG, "a") as f: f.write(json.dumps({"t": round(time.time(), 2), "kind": kind, **kw}) + "\n")
 
 
-def rest(method, url, body=None, headers=None, *, timeout=600):
+def rest(method, url, body=None, headers=None, *, timeout=600, log_path=None):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json", **(headers or {})})
     try:
@@ -27,7 +41,7 @@ def rest(method, url, body=None, headers=None, *, timeout=600):
             txt = r.read(); st = r.status
     except urllib.error.HTTPError as e:
         txt = e.read(); st = e.code
-    log("rest", method=method, url=url.split("127.0.0.1:")[-1], status=st)
+    log("rest", log_path=log_path, method=method, url=url.split("127.0.0.1:")[-1], status=st)
     try: return st, json.loads(txt)
     except Exception: return st, txt
 
@@ -202,6 +216,99 @@ def export_job(base, options, *, timeout=1500):
             raise ExportError(f"could not read back export {job_id} ({status})")
 
 
+class ProjectError(RuntimeError):
+    pass
+
+
+@contextmanager
+def local_server(app, data, log_path, timeout=15):
+    """Run the pinned local app against a disposable data folder and own its process group."""
+    app, data = Path(app).resolve(), Path(data).resolve()
+    if not (app / "server.js").is_file() or data.is_relative_to(app):
+        raise ProjectError("set a FableCut app directory and a separate data directory")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    env = {**os.environ, "HOST": "127.0.0.1", "PORT": str(port), "FABLECUT_DATA_DIR": str(data),
+           "FABLECUT_ALLOWED_HOSTS": ""}
+    with Path(log_path).open("wb") as stream:
+        process = subprocess.Popen(["node", str(app / "server.js")], cwd=app, env=env,
+                                   stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            ready = f"http://localhost:{port}".encode()
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline and process.poll() is None:
+                # Check this child's startup log instead of trusting an already-listening service.
+                if ready in Path(log_path).read_bytes():
+                    yield f"http://127.0.0.1:{port}"
+                    return
+                time.sleep(0.05)
+            raise ProjectError(f"FableCut failed to start (exit {process.poll()}); see {log_path}")
+        finally:
+            if process.poll() is None:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
+
+
+def roundtrip(app, out, document, title=None):
+    """Save a project to a new folder and verify it after restarting the server."""
+    out = Path(out)
+    if out.resolve().is_relative_to(Path(app).resolve()):
+        raise ProjectError("choose a new output directory outside the FableCut app directory")
+    out.mkdir()
+    data = out / "editor"
+    options = {"timeout": 15, "log_path": out / "calls.jsonl"}
+    expected = document
+    revision = None
+    with local_server(app, data, out / "save.log") as base:
+        status, imported = rest("POST", base + "/api/projects",
+                                {"action": "import", "project": document, "open": True}, **options)
+        if status != 200 or not isinstance(imported, dict) or not imported.get("id"):
+            raise ProjectError(f"FableCut import failed ({status}): {imported}")
+        project = imported["id"]
+        if title:
+            status, expected = rest("GET", base + "/api/project", **options)
+            if status != 200 or not isinstance(expected, dict) or compare_projects(document, expected):
+                raise ProjectError("the imported project differs from the intended project")
+            clip = next((clip for clip in expected["clips"] if clip["id"] == title[0] and clip["kind"] == "text"), None)
+            if clip is None:
+                raise ProjectError(f"{title[0]} is not an editable text clip")
+            clip["props"]["text"] = title[1]
+            revision = expected["revision"] + 1
+            expected["revision"] = revision
+            status, saved = rest("PUT", base + "/api/project", expected, {"X-FableCut-Project": project}, **options)
+            if status != 200 or not isinstance(saved, dict) or saved.get("revision") != revision:
+                raise ProjectError(f"FableCut title save failed ({status}): {saved}")
+    with local_server(app, data, out / "reopen.log") as base:
+        status, reopened = rest("POST", base + "/api/projects",
+                                {"action": "open", "id": project}, **options)
+        if status != 200 or not isinstance(reopened, dict) or reopened.get("id") != project:
+            raise ProjectError(f"FableCut reopen failed ({status}): {reopened}")
+        status, actual = rest("GET", base + "/api/project", **options)
+        if status != 200 or not isinstance(actual, dict) or (revision is not None and actual.get("revision") != revision):
+            raise ProjectError(f"FableCut readback failed ({status})")
+    (out / "reopened.json").write_text(json.dumps(actual, indent=2) + "\n")
+    mismatches = compare_projects(expected, actual)
+    if mismatches:
+        raise ProjectError(f"FableCut reopened project drift: {mismatches[:5]}")
+    return {"project": project, "clips": len(actual.get("clips", [])), "revision": actual.get("revision")}
+
+
+def cmd_roundtrip(a):
+    try:
+        result = roundtrip(a.app, a.out, json.loads(Path(a.project).read_text()), a.title)
+    except (OSError, ValueError, ProjectError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    print(json.dumps(result))
+
+
 def cmd_export(a):
     body = {"where": "headless"}
     if a.range: body["range"] = a.range
@@ -228,6 +335,12 @@ def main():
     c = sp.add_parser("compare"); c.add_argument("generated"); c.add_argument("saved"); c.add_argument("--allow-extra-markers", action="store_true"); c.set_defaults(f=cmd_compare)
     r = sp.add_parser("api"); r.add_argument("method"); r.add_argument("path"); r.add_argument("--body"); r.add_argument("--base", default="http://127.0.0.1:7788"); r.set_defaults(f=cmd_api)
     e = sp.add_parser("export"); e.add_argument("--base", default="http://127.0.0.1:7788"); e.add_argument("--range"); e.add_argument("--name"); e.add_argument("--delivery"); e.add_argument("--profile"); e.set_defaults(f=cmd_export)
+    rt = sp.add_parser("roundtrip")
+    rt.add_argument("project")
+    rt.add_argument("--app", required=True)
+    rt.add_argument("--out", required=True)
+    rt.add_argument("--title", nargs=2, metavar=("ID", "TEXT"))
+    rt.set_defaults(f=cmd_roundtrip)
     a = ap.parse_args()
     return a.f(a)
 
