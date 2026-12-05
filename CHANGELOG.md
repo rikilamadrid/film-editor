@@ -6,13 +6,21 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
-## 1.17.0 — 2026-12-05
+## Unreleased
 
 ### Added (Creative Lab)
 
 - Photographs are no longer a slideshow: `photo_stack` gains four compositions, `editorial` (an asymmetric hero and two borderless supporting crops on a flat ground), `split` (then and now), `scrapbook` (taped prints at slight angles and a handwritten note) and `polaroid-row` (polaroids with typed caption cards); every crop keeps an image's `focus` box whole (`fit_focus`) and scrapbook cards are moved off each other's subjects. Photo cards and stacks leave by entrance-matched exits chosen by tone (drop → lift-away or fall, slide → slide-back or slide-through, develop → fade-to-paper, tape → peel, fan → swing), in choreographed order with a focused card last, gone by the last frame and recorded in the manifest (`lifecycle`, `treatment`). `motion_lifecycle.py variety --photos` reports consecutive or dominant photo treatments; four recipes are registered (`photo.editorial`, `photo.then-now`, `photo.scrapbook`, `photo.polaroid-row`); `tests/test_photo_compositions.py`.
 - Subject-aware photographs, independent of Adobe: `scripts/subject_mask.py` + `scripts/subject_mask.swift` (Apple Vision foreground instance matte, person segmentation fallback, registered RGBA cut-out, coverage/box/faces/edge-ratio report, refusal of no or implausible subjects, content-hash cache) and the motion kit's `type_behind` (title between a photograph and its cut-out, face-avoiding placement, at least 35 % readable or refused) and `cutout_depth` (2.5D parallax pinned at the face). Recipes `photo.cutout-depth` (now working through this route) and `type.behind-subject`; Studio registry `lab-subject-mask`; `tests/test_subject_mask.py`.
 - Map treatments (`scripts/map_treatments.py`): minimal-editorial, analogue-atlas, topographic, documentary, vintage-postcard and contemporary-infographic, chosen separately from the identity family (`map.treatment` in the style, `"treatment"` per graphic, or `auto`); `motion_kit.py treatments` lists them and explains a motivated default from family, film type, tone and purpose. One treatment per film with per-graphic variants, vertical composed on its own, geography unchanged under every treatment, Natural Earth attribution in the manifest; topographic is stepped hillshade derived with ffmpeg, declared as not elevation. No urban treatment (no city-scale data in Natural Earth). Tests: `tests/test_map_treatments.py`.
+
+### Fixed (Creative Lab)
+
+- Map badges are readable: 64 px discs with 40 px display digits at 4.5:1 contrast or better, drawn above the route line (a dash used to cut through the number).
+- `story_review.py qa` applies `motion_lifecycle.reading_time` to the readable hold (on screen minus entrance and exit), so plan QA and the kit share one reading-time rule; `--min-dwell-wps` remains as an override.
+- Second research record (`references/research/creative-lab-2026-12-pass2.md`): Johnny Harris's own map workflow read from transcripts; sound-envelope, visual-lead and build-order techniques from accessible generic sources; what remains unverifiable stated plainly.
+
+## 1.17.0 — 2026-12-05
 
 ### Added (media presence, command status, creative approval and brief compliance)
 
