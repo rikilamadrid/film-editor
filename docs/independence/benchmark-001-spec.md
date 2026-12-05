@@ -129,3 +129,20 @@ Rule: an element counts as native only if it can be selected and changed in the 
 - Fonts are Apple system faces; backends without them substitute (record in the statement). Kdenlive's Wave 02 run already substituted Bebas Neue.
 - Kit-rendered map and titles are not used as sources; the three reference overlays are optional. The route is illustrative, no road data used.
 - `x_whip` contradicts the style's "avoid whip" advice by design of the brief.
+
+## 11. v2 fields (wave 06, `fixtures/benchmark001_edit_v2.json`; v1 stays as is)
+All additive; every field keeps its v1 fallback (explicit `start`, `duration`, `pos` are still written). Shared semantics live in `tools/independence/edit_v2.py`, imported by both generators. `version: 2` switches them on.
+| Field | Meaning |
+|---|---|
+| `beat {i, off}` (on any object with `start`), `end_beat` | start = `audio/beat_grid.json` `beats_s[i] + off * 0.5 s`; `end_beat` sets `duration`. The generator overwrites a written `start` that disagrees and reports it. |
+| title/card `motion {preset, rest_rot, in{d,keys[]}, out{d,keys[]}}` | paper-object lifecycle. Key = `{t, dx, dy, rot, scale, opacity, lift, ease}`; `dx,dy` frame fractions, `rot` deg clockwise relative to `rest_rot`, `lift` 0 (on the paper) to 1 (high: shadow offset x3, alpha x0.6). `in` runs from clip start, `out` ends at clip end; a channel not named keeps its value, after `in` it rests. Eases: linear, inSine, outSine, inOutSine. Both backends sample it every frame. Presets used: `slide_settle` (intro names), `tilt_up` (roles), `drop_settle` (map), `slide_tilt` (action, mirrored), `toss_land` (cards), `stand_up` (closing), `rise` (cut-outs). |
+| `plate.full_width` | plate runs off both edges on purpose (paper tape under the map attribution) |
+| title `anchor {marker, side, gap_px}` | plate placed beside the marker, flips side at the 4 % margin; `anchored_to_map` / `pinned` choose push-with-map or screen-fixed |
+| title `counter.sync {shape}`; shape `draw.ease` | the number is `round(from + (to-from) * route progress)` with one shared progress function (linear) |
+| `cameras{name:{keys[{t,scale,x,y,ease}]}}`, clip `camera` | board camera about the frame centre: screen = C + scale*(P-C) + (x*W, y*H); clips with that name follow it |
+| clip `layout.h` | total polaroid height (frame included) in both backends; clip `z` = stacking lane |
+| shape `kind: cutout` (`size_frac`, `fill`, `opacity`, `anchor_to`, `motion`) | flat ellipse glued to the transform of another clip |
+| `music.automation[{t,db}]`, `silence[{start,duration,dip_db,attack,release,targets}]` | music level curve (dB <= 0, relative) and true dip regions; SFX inside a region are cut. `release` 0 = hard return |
+| `media[].generate {kind: riso_overlay \| alpha_from_luma}` | helper plates built by `edit_v2.build_assets` into the media dir (never into `sources/`) |
+| transition `mask_mode: alpha`, `mask` | alpha matte plate, no colour key |
+Maps: `attribution.native` names the title that carries the attribution for the whole section.

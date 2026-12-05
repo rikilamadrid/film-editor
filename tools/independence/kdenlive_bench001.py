@@ -16,6 +16,7 @@ import argparse, json, math, subprocess, sys, uuid, tempfile, os
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kdenlive_project import prop, esc, tc, probe  # noqa: E402
+import edit_v2 as V2  # noqa: E402  (v2 fields: beats, motion, counters, silence, helper plates)
 
 EASE = {"linear": lambda u: u, "outSine": lambda u: math.sin(u * math.pi / 2),
         "inSine": lambda u: 1 - math.cos(u * math.pi / 2),
@@ -79,6 +80,11 @@ def measure(items, cache):
 
 # ---------------------------------------------------------------------------------------------- generator
 def generate(edit, variant, media_dir, kver="26.08.3", mver="7.43.0", gain_db=0.0, report=None):
+    v2 = edit.get("version", 1) >= 2
+    if v2:
+        V2.build_assets(edit, media_dir)
+        fixes = V2.resolve_beats(edit, media_dir)
+        if report is not None: report["beat_corrections"] = fixes
     v = edit["variants"]["v9x16"] if variant == "v9x16" else edit
     W = v.get("width", edit["width"]) if variant == "v9x16" else edit["width"]
     H = v.get("height", edit["height"]) if variant == "v9x16" else edit["height"]
@@ -227,6 +233,7 @@ def generate(edit, variant, media_dir, kver="26.08.3", mver="7.43.0", gain_db=0.
         if cid in ("c_tr_d",): pool = "mask"
         if m["kind"] == "image" and m.get("alpha"): pool = "B"   # scarf swoosh overlay
         if cid.startswith("c_intro_"): pool = "second"
+        if v2 and c.get("role", "").startswith("texture"): pool = "T"
         mop = lambda t: 1.0
         if cid == "c_tr_b":   # x_scarf incoming crossfade 0.4 s; x_whip outgoing slide left
             d_in = start_to[cid]["duration"]; d_out = trans["x_whip"]["duration"]
@@ -262,26 +269,105 @@ def generate(edit, variant, media_dir, kver="26.08.3", mver="7.43.0", gain_db=0.
         return kfv(msc, t, 1.0)
     anchored = set(edit["maps"][0]["native_elements"]) - {"t_map_dist"}
 
-    # ---- polaroid cards: cream frame (color clip + drop shadow) under the photo/clip, same rotation
-    cream = color_producer("polaroid cream", (0xFB, 0xF6, 0xEC), F(9))
-    for c in v["clips"]:
-        if not c["id"].startswith("c_card_"): continue
-        mid = c["media"]; i = info[mid]; L = c["layout"]; fr = c["frame"]
-        dur = c["duration"]; n = F(c["start"] + dur) - F(c["start"]); in_f = F(c.get("in", 0))
-        b, bb = fr["border_px"], fr["bottom_border_px"]
-        Hc = L["h"] * H; ph = Hc - b - bb; pw = ph * i["iw"] / i["ih"]; Wc = pw + 2 * b
-        cx, cy = W / 2 + L["x"] * W, H / 2 + L["y"] * H
-        rot = L["rot"]; th = math.radians(rot); off = (b - bb) / 2
-        pcx, pcy = cx - math.sin(th) * off, cy + math.cos(th) * off
-        sm, op, sy, ebps, ewins = window_motion(dur, c.get("entrance"), None)
-        def ffn(t, sm=sm, op=op):
-            m_ = sm(t); return cx, cy, Wc * m_, Hc * m_, op(t), rot
-        def pfn(t, sm=sm, op=op):
-            m_ = sm(t); return cx + (pcx - cx) * m_, cy + (pcy - cy) * m_, pw * m_, ph * m_, op(t), rot
-        shadow = ('<filter mlt_service="dropshadow">' + prop("kdenlive_id", "dropshadow") + prop("color", "#66000000")
-                  + prop("radius", 6) + prop("x", 5) + prop("y", 7) + "</filter>")
-        add("A", c["start"], dur, cream, [qtblend(ffn, ebps, ewins, n, 0, distort=1), shadow], c["id"] + "/frame", "card-frame", tag=c["id"])
-        add("B", c["start"], dur, i["bin"], [qtblend(pfn, ebps, ewins, n, in_f)], c["id"], "card-photo", in_f=in_f, tag=c["id"])
+    # ---- v2 transform of a full-frame or centred layer: anchor (map / closing plate push), camera, motion, rest rotation
+    def anchor_fn(cid):
+        """(scale, (tx, ty)) of the clip a layer is anchored to, at absolute time: scale about the frame centre, then pan_y."""
+        c_ = clips[cid]; kf_ = c_.get("keyframes", {})
+        def fn(tabs):
+            t = min(max(tabs - c_["start"], 0), c_["duration"])
+            return kfv(kf_.get("scale"), t, 1.0), (kfv(kf_.get("pan_x"), t, 0.0) * W, kfv(kf_.get("pan_y"), t, 0.0) * H)
+        return fn
+
+    def camera_fn(name):
+        keys = (v.get("cameras") or edit.get("cameras", {}))[name]["keys"]
+        def fn(tabs):
+            return (V2.channel_value(keys, "scale", tabs) if False else _chv(keys, "scale", tabs), (_chv(keys, "x", tabs) * W, _chv(keys, "y", tabs) * H))
+        return fn
+
+    def _chv(keys, ch, t):
+        pts = [k for k in keys if ch in k]
+        if t <= pts[0]["t"]: return pts[0][ch]
+        for a_, b_ in zip(pts, pts[1:]):
+            if t <= b_["t"]:
+                u = 1.0 if b_["t"] == a_["t"] else (t - a_["t"]) / (b_["t"] - a_["t"])
+                return a_[ch] + (b_[ch] - a_[ch]) * EASE[b_.get("ease", "linear")](u)
+        return pts[-1][ch]
+
+    def xf(Q, motion, dur, anch=None, t_off=0.0, abs_start=0.0, shadow=False, rot0=0.0, alpha=1.0, rect_wh=None):
+        """layer function: the point Q (frame px) of a layer follows anchor -> motion (dx dy rot scale opacity lift) about itself.
+        rect_wh=None: the layer is full frame (titles, cut-outs); else a centred rect (w,h) at Q (cards)."""
+        q = (Q[0] - C[0], Q[1] - C[1])
+        def fn(tt):
+            a = tt + t_off
+            S, T = (1.0, (0.0, 0.0)) if anch is None else anch(abs_start + a)
+            st = V2.motion_state(motion, a, dur) if motion else dict(V2.REST)
+            sc = S * st["scale"]
+            Qp = (C[0] + S * q[0] + T[0], C[1] + S * q[1] + T[1])
+            off = (st["dx"] * W, st["dy"] * H)
+            op = st["opacity"] * alpha
+            if shadow:
+                sx, sy, sa = V2.shadow_params(st["lift"]); off = (off[0] + sx, off[1] + sy); op = st["opacity"] * sa
+            r = rot0 + st["rot"]; th = math.radians(r)
+            rq = (q[0] * math.cos(th) - q[1] * math.sin(th), q[0] * math.sin(th) + q[1] * math.cos(th))
+            if rect_wh is None:
+                P = (Qp[0] + off[0] - sc * rq[0], Qp[1] + off[1] - sc * rq[1])
+                return P[0], P[1], W * sc, H * sc, op, r
+            return Qp[0] + off[0], Qp[1] + off[1], rect_wh[0] * sc, rect_wh[1] * sc, op, r
+        return fn
+
+    def mwins(motion, dur, cont=False):
+        return motion_w(motion, dur) + ([(0, dur)] if cont else [])
+    motion_w = V2.motion_windows
+
+    if v2:
+        cream = color_producer("polaroid cream", (0xFB, 0xF6, 0xEC), F(9))
+        for c in v["clips"]:
+            if not c["id"].startswith("c_card_"): continue
+            mid = c["media"]; i = info[mid]; L = c["layout"]; fr = c["frame"]
+            dur = c["duration"]; n = F(c["start"] + dur) - F(c["start"]); in_f = F(c.get("in", 0))
+            b, bb = fr["border_px"], fr["bottom_border_px"]
+            Hc = L["h"] * H; ph = Hc - b - bb; pw = ph * i["iw"] / i["ih"]; Wc = pw + 2 * b
+            cx, cy = W / 2 + L["x"] * W, H / 2 + L["y"] * H
+            rot = L["rot"]; th0 = math.radians(rot); off = (b - bb) / 2
+            mo = c.get("motion"); lane = int(c.get("z", 0)) % 8
+            cam = camera_fn(c["camera"]) if c.get("camera") else None
+            def combo(S0=None):
+                return None
+            anch = (lambda tabs, cam=cam: cam(tabs)) if cam else None
+            ffn_ = xf((cx, cy), mo, dur, anch, 0.0, c["start"], rot0=rot, rect_wh=(Wc, Hc))
+            # photo centre is offset inside the frame, along the card's own (rotating) axis
+            def pfn(tt, ffn_=ffn_, mo=mo, dur=dur, anch=anch, start=c["start"]):
+                fcx, fcy, fw_, fh_, op_, r_ = ffn_(tt)
+                S, T = (1.0, (0, 0)) if anch is None else anch(start + tt)
+                st = V2.motion_state(mo, tt, dur) if mo else dict(V2.REST)
+                sc = S * st["scale"]; th = math.radians(r_)
+                return fcx - math.sin(th) * off * sc, fcy + math.cos(th) * off * sc, pw * sc, ph * sc, op_, r_
+            shadow = ('<filter mlt_service="dropshadow">' + prop("kdenlive_id", "dropshadow") + prop("color", "#66000000")
+                      + prop("radius", 6) + prop("x", 5) + prop("y", 7) + "</filter>")
+            bp = V2.motion_breakpoints(mo, dur); wn = mwins(mo, dur, bool(cam))
+            add(f"F{lane}", c["start"], dur, cream, [qtblend(ffn_, bp, wn, n, 0, distort=1), shadow], c["id"] + "/frame", "card-frame", tag=c["id"])
+            add(f"P{lane}", c["start"], dur, i["bin"], [qtblend(pfn, bp, wn, n, in_f)], c["id"], "card-photo", in_f=in_f, tag=c["id"])
+    else:
+        # ---- polaroid cards: cream frame (color clip + drop shadow) under the photo/clip, same rotation
+        cream = color_producer("polaroid cream", (0xFB, 0xF6, 0xEC), F(9))
+        for c in v["clips"]:
+            if not c["id"].startswith("c_card_"): continue
+            mid = c["media"]; i = info[mid]; L = c["layout"]; fr = c["frame"]
+            dur = c["duration"]; n = F(c["start"] + dur) - F(c["start"]); in_f = F(c.get("in", 0))
+            b, bb = fr["border_px"], fr["bottom_border_px"]
+            Hc = L["h"] * H; ph = Hc - b - bb; pw = ph * i["iw"] / i["ih"]; Wc = pw + 2 * b
+            cx, cy = W / 2 + L["x"] * W, H / 2 + L["y"] * H
+            rot = L["rot"]; th = math.radians(rot); off = (b - bb) / 2
+            pcx, pcy = cx - math.sin(th) * off, cy + math.cos(th) * off
+            sm, op, sy, ebps, ewins = window_motion(dur, c.get("entrance"), None)
+            def ffn(t, sm=sm, op=op):
+                m_ = sm(t); return cx, cy, Wc * m_, Hc * m_, op(t), rot
+            def pfn(t, sm=sm, op=op):
+                m_ = sm(t); return cx + (pcx - cx) * m_, cy + (pcy - cy) * m_, pw * m_, ph * m_, op(t), rot
+            shadow = ('<filter mlt_service="dropshadow">' + prop("kdenlive_id", "dropshadow") + prop("color", "#66000000")
+                      + prop("radius", 6) + prop("x", 5) + prop("y", 7) + "</filter>")
+            add("A", c["start"], dur, cream, [qtblend(ffn, ebps, ewins, n, 0, distort=1), shadow], c["id"] + "/frame", "card-frame", tag=c["id"])
+            add("B", c["start"], dur, i["bin"], [qtblend(pfn, ebps, ewins, n, in_f)], c["id"], "card-photo", in_f=in_f, tag=c["id"])
 
     # ---- titles (native kdenlivetitle), plates, counter
     mcache_path = Path(tempfile.gettempdir()) / "kdl_bench001_textmetrics.json"
@@ -302,6 +388,7 @@ def generate(edit, variant, media_dir, kver="26.08.3", mver="7.43.0", gain_db=0.
         items = []; z = 0
         if t.get("plate") and plate_on:
             p = t["plate"]; pad = p["padding_px"]; pwd = tw + 2 * pad; phh = th_ + 2 * pad
+            if p.get("full_width"): pwd = W + 24
             px0, py0 = cx - pwd / 2, cy - phh / 2
             if p.get("shadow"):
                 items.append(f'<item type="QGraphicsRectItem" z-index="{z}"><position x="{px0 + 7:.0f}" y="{py0 + 9:.0f}"><transform>1,0,0,0,1,0,0,0,1</transform></position>'
@@ -339,38 +426,96 @@ def generate(edit, variant, media_dir, kver="26.08.3", mver="7.43.0", gain_db=0.
             return cx, cy, W * s * m_, H * s * m_, op(tt), 0.0
         return fn
 
+    def shadow_xml(t, met, plate_text_w=None):
+        """plate-shaped solid in the shadow colour (the lifting shadow is its own layer so its offset can be keyed)"""
+        size = t["size"]; lines = t["text"].count("\n") + 1
+        tw = plate_text_w if plate_text_w is not None else met["w"]
+        th_ = met["lh"] * lines; pad = t["plate"]["padding_px"]
+        pwd, phh = tw + 2 * pad, th_ + 2 * pad
+        if t["plate"].get("full_width"): pwd = W + 24
+        cx = W / 2 + t["pos"]["x"] * W; cy = H / 2 + t["pos"]["y"] * H
+        xml = (f'<kdenlivetitle LC_NUMERIC="C" width="{W}" height="{H}" out="{{OUT}}"><item type="QGraphicsRectItem" z-index="0">'
+               f'<position x="{cx - pwd / 2:.0f}" y="{cy - phh / 2:.0f}"><transform>1,0,0,0,1,0,0,0,1</transform></position>'
+               f'<content brushcolor="58,35,48,255" pencolor="0,0,0,0" penwidth="0" rect="0,0,{pwd:.0f},{phh:.0f}"></content></item>'
+               f'<startviewport rect="0,0,{W},{H}"/><endviewport rect="0,0,{W},{H}"/><background color="0,0,0,0"/></kdenlivetitle>')
+        return xml, (cx, cy), (pwd, phh)
+
+    marker_by_id = {s_["id"]: s_ for s_ in v["shapes"] if s_["kind"] == "ellipse"}
+    plate_notes = []
     for t, met in zip(v["titles"], mets):
+        if v2 and t.get("plate"):                       # safe area: a plated title spans at most 84 % of the frame width
+            room = 0.84 * W - 2 * t["plate"]["padding_px"]
+            if met["w"] > room:
+                f_ = room / met["w"]
+                plate_notes.append(f'{t["id"]}: font size {t["size"]} -> {int(t["size"] * f_)} (plate would be {met["w"] + 2 * t["plate"]["padding_px"]:.0f}px of {W}px)')
+                t = {**t, "size": int(t["size"] * f_)}; met = {**met, "w": met["w"] * f_, "lh": met["lh"] * f_}
+        if v2 and t.get("anchor"):                      # label plate beside its marker, never on it
+            lines_ = t["text"].count("\n") + 1
+            pw0 = met["w"] + 2 * t["plate"]["padding_px"]; ph0 = met["lh"] * lines_ + 2 * t["plate"]["padding_px"]
+            pos, side = V2.place_label(t["anchor"], marker_by_id[t["anchor"]["marker"]], W, H, pw0, ph0)
+            t = {**t, "pos": pos}; plate_notes.append(f'{t["id"]}: plate {pw0:.0f}x{ph0:.0f} placed {side} of {t["anchor"]["marker"]} ({pos})')
         fonts_used[t["font"]] = met["used"]
         dur = t["duration"]; n = F(t["start"] + dur) - F(t["start"])
+        mo = t.get("motion") if v2 else None
         sm, op, sy, bps, wins = window_motion(dur, t.get("entrance"), t.get("exit"))
-        anch = t["id"] in anchored
-        if anch: wins = wins + [(0, dur)]
+        anch = t["id"] in anchored or (v2 and t.get("anchored_to_map"))
+        if v2 and t.get("pinned"): anch = False
+        anchf = (lambda tabs: (push(tabs), (0.0, 0.0))) if anch else None
+        if mo:
+            bps = list(V2.motion_breakpoints(mo, dur)); wins = mwins(mo, dur, bool(anch))
+            rest = mo.get("rest_rot", 0.0)
         if t.get("counter"):
             ctr = t["counter"]; cstart, cend = ctr["start"], ctr["end"]
-            # plate only (static text-less), then stepped numbers as text-only title clips
             xml, c0 = title_xml(t, met, t["text"], plate_on=True, text_on=False)
             pid = title_producer(t["id"] + " (plate)", xml, n)
-            add("C", t["start"], dur, pid, [qtblend(layer_fn(t, c0, dur, t["start"], False, sm, op, sy), bps, wins, n, 0)],
-                t["id"] + "/plate", "title", tag=t["id"])
-            steps = 12; edges = [cstart + (cend - cstart) * j / steps for j in range(steps)] + [cend]
-            for j in range(steps + 1):
-                u = j / steps; val = round(ctr["from"] + (ctr["to"] - ctr["from"]) * EASE["inOutSine"](u))
+            if mo:
+                sxml, _, _ = shadow_xml(t, met)
+                add("S", t["start"], dur, title_producer(t["id"] + " (shadow)", sxml, n),
+                    [qtblend(xf(c0, mo, dur, anchf, 0.0, t["start"], shadow=True, rot0=rest), bps, wins, n, 0)], t["id"] + "/shadow", "title", tag=t["id"])
+                add("C", t["start"], dur, pid, [qtblend(xf(c0, mo, dur, anchf, 0.0, t["start"], rot0=rest), bps, wins, n, 0)],
+                    t["id"] + "/plate", "title", tag=t["id"])
+            else:
+                add("C", t["start"], dur, pid, [qtblend(layer_fn(t, c0, dur, t["start"], False, sm, op, sy), bps, wins, n, 0)],
+                    t["id"] + "/plate", "title", tag=t["id"])
+            route_ = next((x for x in v["shapes"] if x["kind"] == "polyline"), None)
+            if v2 and ctr.get("sync") and route_:
+                rows = V2.counter_schedule(ctr, route_, fps, t["start"], t["start"] + dur)
+            else:
+                steps = 12; edges = [cstart + (cend - cstart) * j / steps for j in range(steps)] + [cend]
+                rows = []
+                for j in range(steps + 1):
+                    u = j / steps; val = round(ctr["from"] + (ctr["to"] - ctr["from"]) * EASE["inOutSine"](u))
+                    s0 = edges[j] if j < steps else cend; e0 = edges[j + 1] if j < steps else t["start"] + dur
+                    rows.append((s0, e0, val))
+            for j, (s0, e0, val) in enumerate(rows):
                 txt = f'{val}{ctr["suffix"]}'
-                s0 = edges[j] if j < steps else cend; e0 = edges[j + 1] if j < steps else t["start"] + dur
-                if j == steps: txt = t["text"]
+                if (not v2 or not ctr.get("sync")) and j == len(rows) - 1: txt = t["text"]
                 nn = F(e0) - F(s0)
                 if nn <= 0: continue
                 tt = dict(t); tt["plate"] = None
                 xml2, c2 = title_xml(tt, met, txt, plate_on=False, text_on=True, plate_text_w=met["w"])
                 p2 = title_producer(f'{t["id"]} step {val}', xml2, nn)
-                # steps ride inside the plate's entrance/exit: fade with the plate at the ends
+                rel = s0 - t["start"]
+                if mo:
+                    fn2 = xf(c0, mo, dur, anchf, rel, t["start"], rot0=rest)
+                    sbps = [b - rel for b in bps if 0 <= b - rel <= e0 - s0]
+                    swins = [(max(a_, rel) - rel, min(b_, rel + (e0 - s0)) - rel) for a_, b_ in wins if b_ > rel and a_ < rel + (e0 - s0)]
+                    add("C", s0, e0 - s0, p2, [qtblend(fn2, sbps, swins, nn, 0)], f'{t["id"]}/step{j}', "title", tag=t["id"])
+                    continue
                 def sfn(ttl, base=s0):
                     a = base - t["start"] + ttl
                     return W / 2, H / 2, W, H, (op(a) if a >= 0 else 0.0), 0.0
-                rel = s0 - t["start"]
                 sbps = [b - rel for b in bps if 0 <= b - rel <= e0 - s0]
                 swins = [(max(a_, rel) - rel, min(b_, rel + (e0 - s0)) - rel) for a_, b_ in wins if b_ > rel and a_ < rel + (e0 - s0)]
                 add("C", s0, e0 - s0, p2, [qtblend(sfn, sbps, swins, nn, 0)], f'{t["id"]}/step{j}', "title", tag=t["id"])
+            continue
+        if mo and t.get("plate"):
+            xml, ctr_ = title_xml({**t, "plate": {**t["plate"], "shadow": False}}, met, t["text"])
+            sxml, _, _ = shadow_xml(t, met)
+            add("S", t["start"], dur, title_producer(t["id"] + " (shadow)", sxml, n),
+                [qtblend(xf(ctr_, mo, dur, anchf, 0.0, t["start"], shadow=True, rot0=rest), bps, wins, n, 0)], t["id"] + "/shadow", "title", tag=t["id"])
+            pid = title_producer(t["id"], xml, n)
+            add("C", t["start"], dur, pid, [qtblend(xf(ctr_, mo, dur, anchf, 0.0, t["start"], rot0=rest), bps, wins, n, 0)], t["id"], "title", tag=t["id"])
             continue
         xml, ctr = title_xml(t, met, t["text"])
         pid = title_producer(t["id"], xml, n)
@@ -387,6 +532,7 @@ def generate(edit, variant, media_dir, kver="26.08.3", mver="7.43.0", gain_db=0.
     d0, d1 = route["draw"]["start"], route["draw"]["end"]
     red = color_producer("route red", hexrgb(route["stroke"]), F(7) + 20)
     def prog(tabs):
+        if v2: return V2.route_progress(route, tabs) * Ltot       # one definition shared with the counter and FableCut
         u = min(max((tabs - d0) / (d1 - d0), 0), 1); return EASE["inOutSine"](u) * Ltot
     cum = 0
     for li, (S0, E0) in enumerate(legs):
@@ -426,6 +572,21 @@ def generate(edit, variant, media_dir, kver="26.08.3", mver="7.43.0", gain_db=0.
         fn = layer_fn(s, (cx, cy), dur, s["start"], True, sm, op, sy)
         add("C", s["start"], dur, pid, [qtblend(fn, bps, wins + [(0, dur)], n, 0)], s["id"], "shape", tag=s["id"])
 
+    # ---- v2 paper cut-outs (dunes, mist): flat ellipses glued to the transform of the clip they are anchored to
+    for sh in (x for x in v["shapes"] if x.get("kind") == "cutout"):
+        dur = sh["duration"]; n = F(sh["start"] + dur) - F(sh["start"])
+        w_, h_ = sh["size_frac"]["w"] * W, sh["size_frac"]["h"] * H
+        cx = W / 2 + sh["pos"]["x"] * W; cy = H / 2 + sh["pos"]["y"] * H
+        rgb = ",".join(str(x_) for x_ in hexrgb(sh["fill"])) + ",255"
+        xml = (f'<kdenlivetitle LC_NUMERIC="C" width="{W}" height="{H}" out="{{OUT}}"><item type="QGraphicsEllipseItem" z-index="0">'
+               f'<position x="{cx - w_ / 2:.0f}" y="{cy - h_ / 2:.0f}"><transform>1,0,0,0,1,0,0,0,1</transform></position>'
+               f'<content brushcolor="{rgb}" pencolor="0,0,0,0" penwidth="0" rect="0,0,{w_:.0f},{h_:.0f}"></content></item>'
+               f'<startviewport rect="0,0,{W},{H}"/><endviewport rect="0,0,{W},{H}"/><background color="0,0,0,0"/></kdenlivetitle>')
+        pid = title_producer(sh["id"], xml, n)
+        mo = sh.get("motion")
+        fn = xf((cx, cy), mo, dur, anchor_fn(sh["anchor_to"]), 0.0, sh["start"], alpha=sh.get("opacity", 1.0))
+        add("A", sh["start"], dur, pid, [qtblend(fn, list(V2.motion_breakpoints(mo, dur)), [(0, dur)], n, 0)], sh["id"], "shape", tag=sh["id"])
+
     # ---- audio items
     music = edit["music"]; mi = info[music["media"]]
     dur_m = music["duration"]
@@ -436,6 +597,20 @@ def generate(edit, variant, media_dir, kver="26.08.3", mver="7.43.0", gain_db=0.
     lvl.append((dur_m - fo, music.get("gain_db", 0) + gain_db))
     if fo: lvl.append((dur_m, -60.0))
     else: lvl.append((dur_m, music.get("gain_db", 0) + gain_db))
+    if v2 and (music.get("automation") or edit.get("silence")):
+        base = music.get("gain_db", 0) + gain_db
+        curve = V2.music_db_curve(edit)
+        lvl = [(t, base + db) for t, db in curve]
+        lvl.append((dur_m - fo, base + curve[-1][1]))
+        lvl.append((dur_m, -60.0))
+        fr = []                                       # (frame, dB); two keys on one frame (a hard return) become frame-1 / frame
+        for t, d_ in lvl:
+            f_ = F(t)
+            if fr and fr[-1][0] >= f_: fr[-1] = (f_ - 1, fr[-1][1]) if fr[-1][0] == f_ else fr[-1]
+            if fr and fr[-1][0] >= f_: fr.pop()
+            fr.append((f_, d_))
+        lvl = [(f_ / fps, d_) for f_, d_ in fr]
+        if report is not None: report["music_level_curve_db"] = [(round(t, 3), round(d_, 2)) for t, d_ in lvl]
     mflt = ('<filter mlt_service="volume" in="0" out="%d">' % (F(dur_m) - 1) + prop("kdenlive_id", "volume")
             + prop("level", ";".join(f"{F(t)}={d:.2f}" for t, d in lvl)) + prop("kdenlive:collapsed", 0) + "</filter>")
     add("A1", music["start"], dur_m, mi["bin"], [mflt], music["id"], "music", in_f=F(music.get("in", 0)), tag=music["id"])
@@ -454,7 +629,8 @@ def generate(edit, variant, media_dir, kver="26.08.3", mver="7.43.0", gain_db=0.
 
     pools = {}
     for p in ("A1", "A"): pools[p] = []
-    for p in ("base", "second", "mask", "A", "B", "C"): pools["v" + p] = []
+    VPOOLS = ["base", "second", "mask", "A"] + [f"{k}{i}" for i in range(8) for k in "FP"] + ["B", "S", "C", "T"]
+    for p in VPOOLS: pools["v" + p] = []
     for it in sorted(items, key=lambda x: (x["start"], x["z"])):
         if it["pool"] == "A1": first_fit(pools["A1"], "A", it, None)
         elif it["pool"] == "A" and it["kind"] == "sfx": first_fit(pools["A"], "A", it, None)
@@ -462,7 +638,7 @@ def generate(edit, variant, media_dir, kver="26.08.3", mver="7.43.0", gain_db=0.
     a_tracks = pools["A1"] + pools["A"]
     for i, t in enumerate(a_tracks): t["name"] = f"A{i + 1}"
     v_tracks = []
-    for p in ("base", "second", "mask", "A", "B", "C"): v_tracks += pools["v" + p]
+    for p in VPOOLS: v_tracks += pools["v" + p]
     for i, t in enumerate(v_tracks): t["name"] = f"V{i + 1}"
     for t in a_tracks: t["audio"] = True
     for t in v_tracks: t["audio"] = False
@@ -507,6 +683,7 @@ def generate(edit, variant, media_dir, kver="26.08.3", mver="7.43.0", gain_db=0.
                     .replace("</filter>", "</filter>"))
             colorkey = ('<filter mlt_service="avfilter.colorkey">' + prop("av.color", "black") + prop("av.similarity", 0.3)
                         + prop("av.blend", 0.05) + "</filter>")
+            if mk.get("mask_mode") == "alpha": colorkey = ""      # alpha matte plate: nothing to key, hard paper-cut edge
             pl_xml[-1] = (f'<playlist id="{names[1]}">' + (f'<blank length="{s["start"]}"/>' if s["start"] else "")
                           + f'<entry in="0" out="{mdur - 1}" producer="{info[mmid]["bin"]}">' + prop("kdenlive:id", newid())
                           + prop("kdenlive:clipname", mk["id"] + " (matte plate)") + colorkey + mflt + "</entry></playlist>")
@@ -564,6 +741,7 @@ def generate(edit, variant, media_dir, kver="26.08.3", mver="7.43.0", gain_db=0.
            f'<mlt LC_NUMERIC="C" version="{mver}" title="{esc(edit.get("name", "project"))} ({variant})" producer="tractor_project">\n'
            + "\n".join([profile, black] + defs + pl_xml + tr_xml + [seq, binpl, ptr]) + "\n</mlt>\n")
     if report is not None:
+        report["notes"] = plate_notes
         report.update(dict(variant=variant, tracks=dict(audio=[t["name"] for t in a_tracks], video=[t["name"] for t in v_tracks]),
                            fonts=fonts_used, items=[dict(name=i["name"], kind=i["kind"], tag=i["tag"], start=i["start"], n=i["n"]) for i in items]))
     return doc
