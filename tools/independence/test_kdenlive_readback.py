@@ -1,7 +1,9 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from kdenlive_project import generate
 from kdenlive_readback import readback
 
 
@@ -11,7 +13,7 @@ PROJECT = """<mlt producer="project">
   <chain id="video"><property name="resource">media/a.mov</property></chain>
   <playlist id="lane">
     <blank length="6"/>
-    <entry producer="video" in="4" out="9"/>
+    <entry producer="video" in="4" out="9"><filter mlt_service="volume"/></entry>
     <entry producer="video" in="13" out="13"/>
   </playlist>
   <playlist id="alternate"/>
@@ -52,6 +54,7 @@ class Readback(unittest.TestCase):
         self.assertEqual([(e["start_frame"], e["source_in_frame"], e["duration_frames"]) for e in entries],
                          [(6, 4, 6), (12, 13, 1)])
         self.assertEqual(entries[0]["properties"]["resource"], "media/a.mov")
+        self.assertEqual(entries[0]["entry_filters"][0]["mlt_service"], "volume")
         self.assertEqual(project["transitions"][0]["properties"]["mlt_service"], "qtblend")
 
     def test_reversed_range_and_non_frame_time_are_rejected(self):
@@ -70,6 +73,20 @@ class Readback(unittest.TestCase):
         self.path.write_text(PROJECT.replace('producer="video"', 'producer="missing"'))
         with self.assertRaises(KeyError):
             readback(self.path)
+
+    @patch("kdenlive_project.probe", return_value=(True, True, 2))
+    def test_legacy_recipe_builds_camera_clip_without_music_or_titles(self, probe):
+        source = self.path.with_name("source.mp4")
+        source.touch()
+        edit = {"width": 640, "height": 360, "fps": 30,
+                "media": [{"id": "m", "file": source.name, "kind": "video"}],
+                "clips": [{"id": "c", "media": "m", "track": "V1", "start": 0, "in": 0.5,
+                           "duration": 1, "audio": True}]}
+        self.path.write_text(generate(edit, self.path.parent, "26.08.3", "7.43.0"))
+        sequence = readback(self.path)
+        self.assertEqual(sequence["duration_frames"], 30)
+        video = next(t for t in sequence["tracks"] if t["name"] == "V1")
+        self.assertEqual(video["lanes"][0]["entries"][0]["source_in_frame"], 15)
 
 
 if __name__ == "__main__":

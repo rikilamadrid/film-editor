@@ -122,8 +122,8 @@ def generate(edit, media_dir, kver, mver):
 
     clips = {c["id"]: c for c in edit["clips"]}
     clip_ranges = {c["id"]: (c["start"], c["start"] + c["duration"]) for c in edit["clips"]}
-    total = max(max(e for _, e in clip_ranges.values()),
-                max(t["start"] + t["duration"] for t in edit.get("titles", [])),
+    total = max(max((e for _, e in clip_ranges.values()), default=0),
+                max((t["start"] + t["duration"] for t in edit.get("titles", [])), default=0),
                 edit["music"]["start"] + edit["music"]["duration"] if edit.get("music") else 0)
     total_f = F(total)
 
@@ -214,14 +214,15 @@ def generate(edit, media_dir, kver, mver):
         add_seg(4 if t["track"] == "V2" else 3, 0, F(t["start"]), 0, n, pid, [flt])
 
     # music
-    m = edit["music"]; mi = info[m["media"]]
-    mn, ms = F(m["duration"]), F(m["start"])
-    mprod = inst(m["media"], "a", m["id"])
-    pts = music_curve(m, m["duration"], clip_ranges)
-    lvl = ";".join(f"{F(t)}={v:.2f}" for t, v in pts)
-    mf = (f'<filter mlt_service="volume" in="{F(m.get("in", 0))}" out="{F(m.get("in", 0)) + mn - 1}">' + prop("kdenlive_id", "volume")
-          + prop("level", lvl) + prop("kdenlive:collapsed", 0) + "</filter>")
-    add_seg(1, 0, ms, F(m.get("in", 0)), mn, mprod, [mf])
+    m = edit.get("music")
+    if m:
+        mn, ms = F(m["duration"]), F(m["start"])
+        mprod = inst(m["media"], "a", m["id"])
+        pts = music_curve(m, m["duration"], clip_ranges)
+        lvl = ";".join(f"{F(t)}={v:.2f}" for t, v in pts)
+        mf = (f'<filter mlt_service="volume" in="{F(m.get("in", 0))}" out="{F(m.get("in", 0)) + mn - 1}">'
+              + prop("kdenlive_id", "volume") + prop("level", lvl) + prop("kdenlive:collapsed", 0) + "</filter>")
+        add_seg(1, 0, ms, F(m.get("in", 0)), mn, mprod, [mf])
 
     # ---- playlists + track tractors ----
     pl_xml, tr_xml, seq_tracks, seq_trans = [], [], [], []

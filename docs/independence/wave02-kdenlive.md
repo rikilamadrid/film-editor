@@ -53,7 +53,7 @@ Not done: nudging a clip by hand and re-saving; checking A2/A1 visually.
 - `melt file.kdenlive` plays the LAST producer/tractor in the file, not the `producer=` attribute: put `main_bin` before the project tractor, otherwise it plays the bin (52 s here).
 - Offscreen Qt titles work under `melt` on macOS with no env vars; missing fonts only log a warning.
 - Kdenlive's loader is strict about ids: timeline producer = bin producer id, entry carries `kdenlive:id`; `kdenlive_id` as property; effect ids come from `Resources/effects/*.xml` and `transitions/*.xml` (`dissolve`, `mix`, `qtblend`, `volume`, `audiopan`).
-- Stale instance trap: a force-killed Kdenlive may survive SIGTERM; a second launch then hands the file to the old instance. Use `pkill -9` before launching.
+- Single-instance handoff can send a new file to an already-running Kdenlive. Confirm the disposable test owns its process and session before continuing. Leave any unowned instance alone and defer the GUI check until it can run in isolation.
 
 ## 6. Verdict: PARTIAL
 - PASS: install and verify, one-write generator, headless melt render with all required features (except the audible duck check).

@@ -39,7 +39,9 @@ def read_playlist(playlist, objects):
                 "source_in_frame": source_in,
                 "duration_frames": duration,
                 "properties": properties(source),
+                "entry_properties": properties(row),
                 "filters": describe_effects(source, "filter"),
+                "entry_filters": describe_effects(row, "filter"),
                 "transitions": describe_effects(source, "transition"),
             })
             at += duration
