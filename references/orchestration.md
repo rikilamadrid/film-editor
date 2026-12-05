@@ -10,6 +10,10 @@ Every brief carries one resource rule: intermediates (simulation renders, test s
 
 Start work as dependencies clear. While the Premiere owner edits or exports, workers can prepare the next assets, review permitted material or verify an earlier export. Begin review of each completed export as soon as it is available and eligible for review under the media permissions. An independent reviewer checks the actual export against the brief and delivery spec. Feed actionable findings to the Premiere owner promptly. Use the worker’s evidence at integration; repeat a check only when the task requires independent QA, the evidence is missing, or the result has changed. Avoid extra handoffs and duplicate reasoning.
 
+## Plan the delegation first (default)
+
+Before delegating, run `python3 scripts/orchestrate_plan.py plan TASKS.json` (and `limits` for the workstation alone). It chooses for each task, from its signals and the host's memory pressure, swap and CPUs: inline or a worker, the routine tier at medium effort (the complex tier only for genuinely complex work, low effort for mechanical work), the dependency waves, and at most three workers at once (fewer under memory pressure, none beyond the orchestrator when it is critical). It drops duplicated work (same `key`, or an output already current for its inputs), gives each worker a bounded context and a conclusion-only return, and says not to poll: wait for completion notifications, with a heartbeat of at least 1200 s as a fallback. Premiere work is always the lease holder's, inline. Record each delegated worker with `session.py task` so an orphan is found and reclaimed. The plan is advice about method; it never spawns anything.
+
 ## Standard production workstreams
 
 For a complete film, plan these as separate workstreams (one agent may hold more than one; record which). Give each named outputs and an acceptance check. Sound has the same weight as picture.

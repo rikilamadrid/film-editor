@@ -6,6 +6,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Added (increment 06, intelligent orchestration)
+
+- `scripts/orchestrate_plan.py`: plans delegation from task signals and workstation resources (specialist or inline, model tier and effort, dependency waves, at most three workers and fewer under memory pressure or swap, deduplication, bounded worker context, no polling). Premiere work stays with the lease holder. Documented as the default first step in `references/orchestration.md`.
+
 ## 1.17.0 — 2026-12-05
 
 ### Added (factual integrity as a production gate)
