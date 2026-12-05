@@ -8,6 +8,8 @@
 #              Legacy name: ~/.agents/skills/film-editor and ~/.claude/skills/film-editor -> compat/film-editor,
 #              a stub that defers to SKILL.md here, so /film-editor keeps working. An existing film-editor link
 #              that resolves to this repository (an install made before the rename) is migrated to the stub.
+#              Commands: ~/.agents/skills/splice and ~/.claude/skills/splice -> compat/splice, a stub that runs
+#              scripts/splice.py, so /splice <verb> (Claude Code) and $splice <verb> (Codex) work.
 #   update     git pull --ff-only in this repository, then re-check the links
 #   uninstall  remove only links that resolve to this repository or to its compat stub; nothing else is touched
 #   status     show each target and what it points to
@@ -23,6 +25,7 @@
 #                        Use it for extra profiles, e.g. --claude-dir ~/.claude --claude-dir ~/.claude-personal
 #   --no-claude          do not link into any Claude Code folder
 #   --no-legacy          do not create or migrate the legacy film-editor links
+#   --no-alias           do not create the splice command alias links
 #   --agents-dir DIR     the shared Agent Skills folder (default ~/.agents/skills)
 #   --replace-existing   if a target is a real folder or a link to somewhere else, move it aside to
 #                        <data home>/backups/ (FILM_EDITOR_HOME, SPLICE87_HOME, ~/.splice87 or ~/.film-editor)
@@ -37,6 +40,9 @@ NAME=splice87
 LEGACY=film-editor
 COMPAT="$REPO/compat/$LEGACY"
 NO_LEGACY=0
+ALIAS=splice
+ALIAS_DIR="$REPO/compat/$ALIAS"
+NO_ALIAS=0
 ACTION=install
 AGENTS_DIR="$HOME/.agents/skills"
 CLAUDE_DIRS=""
@@ -58,10 +64,11 @@ while [ $# -gt 0 ]; do
 $2"; shift 2 ;;
     --no-claude) NO_CLAUDE=1; shift ;;
     --no-legacy) NO_LEGACY=1; shift ;;
+    --no-alias) NO_ALIAS=1; shift ;;
     --agents-dir) AGENTS_DIR=$2; shift 2 ;;
     --replace-existing) REPLACE=1; shift ;;
     --dry-run) DRY=1; shift ;;
-    -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -70,12 +77,14 @@ done
 
 [ -f "$REPO/SKILL.md" ] || { echo "no SKILL.md next to install.sh" >&2; exit 1; }
 [ "$NO_LEGACY" = 1 ] || [ -f "$COMPAT/SKILL.md" ] || { echo "no compat/$LEGACY/SKILL.md (use --no-legacy)" >&2; exit 1; }
+[ "$NO_ALIAS" = 1 ] || [ -f "$ALIAS_DIR/SKILL.md" ] || { echo "no compat/$ALIAS/SKILL.md (use --no-alias)" >&2; exit 1; }
 
 run() { if [ "$DRY" = 1 ]; then echo "would: $*"; else "$@"; fi; }
 real() { (cd "$1" 2>/dev/null && pwd -P) || echo ""; }    # resolved folder, or empty
 
 PRIMARY="$AGENTS_DIR/$NAME"
 LEGACY_PRIMARY="$AGENTS_DIR/$LEGACY"
+ALIAS_PRIMARY="$AGENTS_DIR/$ALIAS"
 RC=0
 
 # link TARGET SOURCE EXPECT [migrate]: make TARGET a symlink to SOURCE, unless it already resolves to EXPECT.
@@ -109,10 +118,10 @@ link() {
   echo "linked    $target -> $source"
 }
 
-# unlink TARGET: remove TARGET only if it is a symlink that resolves to this repository or its compat stub
+# unlink TARGET: remove TARGET only if it is a symlink that resolves to this repository or one of its compat stubs
 unlink_ours() {
-  target=$1
-  if [ -L "$target" ] && { [ "$(real "$target")" = "$REPO" ] || [ "$(real "$target")" = "$COMPAT" ]; }; then
+  target=$1; r=$(real "$target")
+  if [ -L "$target" ] && { [ "$r" = "$REPO" ] || [ "$r" = "$COMPAT" ] || [ "$r" = "$ALIAS_DIR" ]; }; then
     run rm "$target"; echo "removed   $target"
   elif [ -L "$target" ] || [ -e "$target" ]; then echo "left      $target (not a link to this repository)"
   else echo "absent    $target"; fi
@@ -123,6 +132,7 @@ status_of() {
   if [ -L "$target" ]; then
     r=$(real "$target"); mark="other"
     [ "$r" = "$REPO" ] && mark="ours"; [ "$r" = "$COMPAT" ] && mark="ours (legacy stub)"
+    [ "$r" = "$ALIAS_DIR" ] && mark="ours (command alias)"
     echo "$mark      $target -> $(readlink "$target")${r:+ (resolves to $r)}"
   elif [ -e "$target" ]; then echo "real dir  $target (not managed by this installer)"
   else echo "absent    $target"; fi
@@ -141,6 +151,7 @@ for_claude() {    # for_claude FUNCTION SKILL-NAME: no pipe, link() must set RC 
 
 link_claude() { link "$1" "$PRIMARY" "$REPO"; }                           # Claude Code goes through the shared folder
 link_claude_legacy() { link "$1" "$LEGACY_PRIMARY" "$COMPAT" migrate; }
+link_claude_alias() { link "$1" "$ALIAS_PRIMARY" "$ALIAS_DIR"; }
 
 case "$ACTION" in
   install|update)
@@ -151,8 +162,14 @@ case "$ACTION" in
       link "$LEGACY_PRIMARY" "$COMPAT" "$COMPAT" migrate
       for_claude link_claude_legacy "$LEGACY"
     fi
+    if [ "$NO_ALIAS" != 1 ]; then
+      link "$ALIAS_PRIMARY" "$ALIAS_DIR" "$ALIAS_DIR"
+      for_claude link_claude_alias "$ALIAS"
+    fi
     ;;
   uninstall)
+    for_claude unlink_ours "$ALIAS"
+    unlink_ours "$ALIAS_PRIMARY"
     for_claude unlink_ours "$LEGACY"
     for_claude unlink_ours "$NAME"
     unlink_ours "$LEGACY_PRIMARY"
@@ -191,6 +208,8 @@ case "$ACTION" in
     for_claude status_of "$NAME"
     status_of "$LEGACY_PRIMARY"
     for_claude status_of "$LEGACY"
+    status_of "$ALIAS_PRIMARY"
+    for_claude status_of "$ALIAS"
     if [ -L "$OLD_HOME" ] && [ "$(real "$OLD_HOME")" = "$(real "$NEW_HOME")" ]; then echo "data home $NEW_HOME ($OLD_HOME links to it)"
     else echo "data home $DATA_HOME"; fi
     ;;

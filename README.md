@@ -49,6 +49,18 @@ Open your agent in the folder that holds your material and describe what you wan
 
 SPLICE 87 catalogues the material without touching the originals, proposes an art direction and a structure, and asks before it cuts. It then builds the edit in Premiere, with maps, titles and graphics in a style chosen for this film, music cut on phrases and designed sound, and verifies the export.
 
+Or use the commands. "Start" asks a few plain questions (what, whose, which moments, what to leave out) and keeps the answers as the film's brief; skip any of them and it chooses for you. Pick autopilot, director or expert for how often it stops to ask; the safety and fact checks stay the same.
+
+| Claude Code | Codex | Plain language |
+|---|---|---|
+| `/splice start` | `$splice start` | "Start a new film" |
+| `/splice status` | `$splice status` | "Where are we?" |
+| `/splice resume` | `$splice resume` | "Resume" |
+| `/splice doctor` | `$splice doctor` | "Check my setup" |
+| `/splice help` | `$splice help` | "What can you do?" |
+
+`/splice87 <verb>` and `$splice87 <verb>` work too. Details: [Studio Experience](references/studio-experience.md).
+
 ## Revise it
 
 Talk about the film, not the software:

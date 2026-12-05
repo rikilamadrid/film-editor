@@ -106,6 +106,8 @@ def spec_official_validator_if_installed():
         rc, out = run(exe, "validate", copy)
         assert rc == 0, out
         rc, out = run(exe, "validate", copy / "compat" / "film-editor")
+        assert rc == 0, out
+        rc, out = run(exe, "validate", copy / "compat" / "splice")
     assert rc == 0, out
 
 
@@ -118,6 +120,10 @@ def compat_stub_defers_to_the_root_skill():
     body = text.split("---\n", 2)[2]
     assert "../../SKILL.md" in body and len(body.splitlines()) < 25, "the stub must stay a pointer"
     assert (ROOT / "compat" / "film-editor" / ".." / ".." / "SKILL.md").resolve() == ROOT / "SKILL.md"
+    alias = (ROOT / "compat" / "splice" / "SKILL.md").read_text()
+    assert re.search(r"^name: splice$", alias.split("---\n", 2)[1], re.M), "the /splice command alias"
+    body = alias.split("---\n", 2)[2]
+    assert "scripts/splice.py" in body and "../../SKILL.md" in body and len(body.splitlines()) < 25
 
 
 # ---------------------------------------------------------------- references and progressive disclosure
@@ -382,7 +388,9 @@ def install_reinstall_uninstall_roundtrip():
         assert (lclaude / ".." / ".." / "SKILL.md").resolve() != (lclaude / "SKILL.md").resolve()
         rc, out = install(home)
         statuses = [line.split(maxsplit=1)[0] for line in out.splitlines() if line.strip()]
-        assert rc == 0 and statuses == ["ok"] * 4, out
+        assert rc == 0 and statuses == ["ok"] * 6, out
+        alias = home / ".claude/skills/splice"
+        assert alias.resolve() == ROOT / "compat" / "splice" and (home / ".agents/skills/splice").resolve() == alias.resolve()
         alt = home / ".claude-alt/skills"
         rc, out = install(home, "--claude-dir", home / ".claude-alt")
         assert rc == 0 and (alt / "splice87").resolve() == ROOT and (alt / "film-editor").resolve() == COMPAT, out
@@ -390,7 +398,8 @@ def install_reinstall_uninstall_roundtrip():
         assert "splice87" in out and "film-editor" in out, out
         rc, out = install(home, "uninstall", "--claude-dir", home / ".claude", "--claude-dir", home / ".claude-alt")
         assert rc == 0, out
-        assert not any(p.exists() or p.is_symlink() for p in (agents, claude, lagents, lclaude, alt / "splice87", alt / "film-editor"))
+        assert not any(p.exists() or p.is_symlink() for p in (agents, claude, lagents, lclaude, alt / "splice87", alt / "film-editor",
+                                                              alias, alt / "splice"))
 
 
 @case
