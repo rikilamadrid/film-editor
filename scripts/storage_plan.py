@@ -998,8 +998,6 @@ def main():
     p = sub.add_parser('report'); p.add_argument('production')
     p = sub.add_parser('retention'); p.add_argument('production'); p.add_argument('--keep', type=int, default=2)
     p.add_argument('--report', action='store_true', help='include retained files, digest evidence and blockers')
-    p = sub.add_parser('hold'); p.add_argument('--holding', required=True); p.add_argument('paths', nargs='+')
-    p = sub.add_parser('restore'); p.add_argument('holding')
     sub.add_parser('volumes')
     a = parser.parse_args()
     try:
@@ -1011,10 +1009,6 @@ def main():
             out = report(a.production)
         elif a.cmd == 'retention':
             out = (retention_report if a.report else retention_plan)(a.production, a.keep)
-        elif a.cmd == 'hold':
-            out = hold(a.paths, a.holding)
-        elif a.cmd == 'restore':
-            out = restore(a.holding)
         else:
             out = volumes()
     except (ValueError, OSError) as exc:
