@@ -3,7 +3,7 @@
 
 Standard library only (ffmpeg only for `extracts`). Two halves:
 
-  story_review.py qa PLAN [--pkg SPEC ...] [--min-dwell-wps 3.0] [--json]
+  story_review.py qa PLAN [--pkg SPEC ...] [--min-dwell-wps WPS] [--json]   reading time: motion_lifecycle.py rule
       Deterministic checks on the native plan: story details cropped out of frame, titles that cover a story detail
       or sit outside the mobile safe area, titles too small for a phone, titles without an entrance and exit,
       graphics that outlive or never had a picture, pacing extremes and monotony, narrative beats missing or out of
@@ -35,6 +35,9 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import motion_lifecycle as lifecycle  # noqa: E402  the one reading-time rule
 
 CATEGORIES = ("story", "framing", "pacing", "title_lifecycle", "sound")
 STATUSES = ("pass", "fail", "note")
@@ -115,7 +118,7 @@ def load(plan_path, pkgs=()):
     return plan, pictures, graphics
 
 
-def qa(plan, pictures, graphics, wps=3.0):
+def qa(plan, pictures, graphics, wps=None):
     W, H = plan["size"]
     vertical = H > W
     out = []
@@ -176,9 +179,16 @@ def qa(plan, pictures, graphics, wps=3.0):
                     out.append(finding("title-lifecycle", "fail", f"title has no {'entrance' if key == 'in' else 'exit'} "
                                        "animation: it pops on or off", gid, g["t0"]))
             words = g.get("words")
-            if words and g["t1"] - g["t0"] < max(MIN_DWELL_FLOOR, words / wps):
-                out.append(finding("title-dwell", "fail", f"{words} words need {max(MIN_DWELL_FLOOR, words / wps):.1f}s, "
-                                   f"on screen {g['t1'] - g['t0']:.1f}s", gid, g["t0"]))
+            if words and wps:            # explicit rate: whole time on screen, the older backstop
+                if g["t1"] - g["t0"] < max(MIN_DWELL_FLOOR, words / wps):
+                    out.append(finding("title-dwell", "fail", f"{words} words need {max(MIN_DWELL_FLOOR, words / wps):.1f}s, "
+                                       f"on screen {g['t1'] - g['t0']:.1f}s", gid, g["t0"]))
+            elif words:                  # the lifecycle rule (motion_lifecycle.py): readable hold between entrance and exit
+                held = g["t1"] - g["t0"] - float(g.get("in") or 0) - float(g.get("out") or 0)
+                need = lifecycle.reading_time(words)
+                if held + 1e-6 < need:
+                    out.append(finding("title-dwell", "fail", f"{words} words need {need:.1f}s readable, held "
+                                       f"{max(0.0, held):.1f}s between entrance and exit", gid, g["t0"]))
             if g.get("in") and g.get("out") and g["in"] + g["out"] > g["t1"] - g["t0"] + EDGE:
                 out.append(finding("title-lifecycle", "fail", "entrance and exit are longer than the title", gid, g["t0"]))
         anchor = g.get("anchor")
@@ -348,7 +358,8 @@ def main(argv=None):
     q = sub.add_parser("qa")
     q.add_argument("plan")
     q.add_argument("--pkg", action="append", default=[])
-    q.add_argument("--min-dwell-wps", type=float, default=3.0)
+    q.add_argument("--min-dwell-wps", type=float, default=None,
+                   help="override: words per second over the whole time on screen (default: motion_lifecycle reading time)")
     q.add_argument("--json", action="store_true")
     i = sub.add_parser("review-init")
     i.add_argument("--export", required=True)
