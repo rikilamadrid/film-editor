@@ -6,6 +6,7 @@ status, resume and doctor. Temporary FILM_EDITOR_HOME, HOME and project roots; n
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,13 +20,26 @@ from fe_testkit import ModuleEnv, permissive_storage_policy  # noqa: E402
 import splice  # noqa: E402
 
 ENV = ModuleEnv.temp_home(prefix="fe-studio-experience-home-", SPLICE87_OFFLINE="1", SPLICE87_APP_BOUNDARY="fake")
-ENV.install(globals())
+
+
+def setUpModule():
+    ENV.apply()
+
+
+def tearDownModule():
+    home = ENV["FILM_EDITOR_HOME"]
+    ENV.restore()
+    shutil.rmtree(home, ignore_errors=True)
+
+
 SCRIPT = SKILL / "scripts" / "splice.py"
 
 
 class Base(unittest.TestCase):
     def setUp(self):
         t = Path(tempfile.mkdtemp(prefix="fe-sx-"))
+        self.addCleanup(shutil.rmtree, t, ignore_errors=True)
+        self.tmp = t
         self.home, self.data, self.proj = t / "home", t / "data", t / "Summer Film"
         for d in (self.home, self.data, self.proj, t / "apps", t / "volumes"):
             d.mkdir(parents=True, exist_ok=True)
@@ -35,12 +49,18 @@ class Base(unittest.TestCase):
                     "SPLICE_WEB_NODE": str(t / "no-node"), "FILM_EDITOR_STORAGE_POLICY": permissive_storage_policy()}
         self.env.pop("CLAUDE_CONFIG_DIR", None)
 
-    def run_splice(self, *args, host=None, project=True):
+    def run_splice(self, *args, host=None, project=True, rc=0):
         env = dict(self.env, **({"SPLICE87_HOST": host} if host else {}))
         argv = [sys.executable, str(SCRIPT), *args] + (["--project", str(self.proj)] if project else [])
         p = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=120)
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        return p.stdout
+        self.assertEqual(p.returncode, rc, p.stdout + p.stderr)
+        return p.stdout + (p.stderr if rc else "")
+
+    def link(self, folder, name, target):
+        path = self.home / folder / "skills" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(target)
+        return path
 
     def media(self):
         (self.proj / "footage").mkdir()
@@ -86,33 +106,69 @@ class Host(Base):
         self.assertIn("unknown host: use plain language", out)
         self.assertNotIn("/splice", out)
         self.assertNotIn("$splice", out)
+        for host in ("claude-code", "codex"):                # nothing linked in this HOME: plain language only
+            out = self.run_splice("help", host=host, project=False)
+            self.assertIn("use plain language", out)
+            self.assertNotIn("/splice", out)
+            self.assertNotIn("$splice", out)
+        self.link(".agents", "splice87", SKILL)
         out = self.run_splice("help", host="codex", project=False)
         self.assertIn("$splice87 start", out)
         self.assertNotIn("/splice", out)
+        self.link(".claude", "splice87", SKILL)
         out = self.run_splice("help", host="claude-code", project=False)
         self.assertIn("/splice87 start", out)
         self.assertNotIn("/splice start", out)               # the alias is not installed in this HOME
         self.assertNotIn("$splice", out)
-        alias = self.home / ".claude" / "skills" / "splice"
-        alias.parent.mkdir(parents=True)
-        alias.symlink_to(SKILL / "compat" / "splice")
+        self.assertEqual(splice.syntax("unknown", alias=True, primary=True), [])
+
+    def test_a_foreign_splice_skill_is_never_advertised(self):
+        foreign = self.tmp / "other" / "splice"
+        foreign.mkdir(parents=True)
+        (foreign / "SKILL.md").write_text("---\nname: splice\n---\n")
+        self.link(".claude", "splice87", SKILL)
+        self.link(".claude", "splice", foreign)
+        self.assertNotIn("/splice start", self.run_splice("help", host="claude-code", project=False))
+        (self.home / ".claude" / "skills" / "splice").unlink()
+        self.link(".claude", "splice", SKILL / "compat" / "splice")
         self.assertIn("/splice start", self.run_splice("help", host="claude-code", project=False))
-        self.assertEqual(splice.syntax("unknown", alias=True), [])
+
+    def test_install_skips_the_claude_alias_when_the_shared_one_is_foreign(self):
+        foreign = self.tmp / "other" / "splice"
+        foreign.mkdir(parents=True)
+        self.link(".agents", "splice", foreign)
+        p = subprocess.run(["sh", str(SKILL / "install.sh")], capture_output=True, text=True,
+                           env={**self.env, "HOME": str(self.home)})
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("IN THE WAY", p.stderr)
+        claude_alias = self.home / ".claude" / "skills" / "splice"
+        self.assertFalse(claude_alias.exists() or claude_alias.is_symlink(), "linked to a foreign skill")
+        self.assertEqual((self.home / ".claude" / "skills" / "splice87").resolve(), SKILL)
 
 
 class FirstRun(Base):
-    def test_marker_written_once_setup_has_run(self):
+    def test_marker_written_by_start_and_doctor_only_reads(self):
         self.assertIn("first time", self.run_splice("help", project=False))
         rep = json.loads(self.run_splice("doctor", "--json", project=False))
         self.assertTrue(rep["first_run"])
+        self.assertFalse((self.data / splice.MARKER).exists())        # doctor is read-only
+        self.run_splice("start")
         self.assertTrue((self.data / splice.MARKER).is_file())
         self.assertNotIn("first time", self.run_splice("help", project=False))
         self.assertFalse(json.loads(self.run_splice("doctor", "--json", project=False))["first_run"])
+
+    def test_volume_probes_are_bounded(self):
+        import time
+        self.assertEqual(splice.bounded(lambda: 7, 1), (7, None))
+        value, err = splice.bounded(lambda: time.sleep(5), 0.2)
+        self.assertIsNone(value)
+        self.assertIn("no answer within", err)
 
 
 class Onboarding(Base):
     def test_interview_state_machine_and_resume(self):
         self.media()
+        (self.home / "Pictures" / "Private.photoslibrary").mkdir(parents=True)
         out = self.run_splice("start")
         self.assertIn("Question 1 of", out)
         self.assertIn("What would you like to make", out)
@@ -124,6 +180,7 @@ class Onboarding(Base):
         out = self.run_splice("answer", "what", "a film of our summer trip for the family")
         self.assertIn("How involved", out)
         self.run_splice("answer", "mode", "director")
+        self.assertNotIn("Private", (self.proj / "editing" / "brief.json").read_text())   # libraries never listed
         out = self.run_splice("start")                       # interrupted: a new process continues, it does not restart
         self.assertIn("Where are the photos and videos", out)
         self.assertIn("I found: footage/ (2 videos); photos/ (2 photos)", out)
@@ -240,35 +297,63 @@ class StatusResume(Base):
             self.assertIn(key, d)
         self.assertIn("brief", d["next"])
 
-    def test_resume_skips_completed_phases(self):
+    def complete_autopilot_brief(self):
         self.run_splice("start", "--mode", "autopilot", "a", "trip")
         self.run_splice("skip", "sources")
         self.run_splice("skip", "exclusions")
+
+    def next_line(self, out):
+        return [line for line in out.splitlines() if line.startswith("Next:")][0]
+
+    def test_resume_skips_completed_phases_and_never_infers_earlier_ones(self):
+        self.complete_autopilot_brief()
         (self.proj / ".film-editor" / "analysis").mkdir(parents=True)
-        (self.proj / ".film-editor" / "analysis" / "catalogue.md").write_text("| clip |\n")
-        (self.proj / "editing" / "paper-edit.md").write_text("# Paper edit\n")
+        (self.proj / ".film-editor" / "analysis" / "catalogue.md").write_text("| clip |\n|---|\n| a.mov |\n")
+        (self.proj / "editing" / "paper-edit.md").write_text("# Paper edit\n\n1. Harbour at dawn, 0:00-0:12\n")
         (self.proj / "exports").mkdir()
         (self.proj / "exports" / "Summer rough v01.mp4").write_bytes(b"0")
         out = self.run_splice("resume")
         self.assertIn("Already done, not repeated", out)
         self.assertIn("Discovery and analysis (.film-editor/analysis/catalogue.md)", out)
         self.assertIn("Story plan (paper edit) (editing/paper-edit.md)", out)
-        self.assertIn("Creative direction: no record, but later work exists, so it is not redone", out)
-        nxt = [line for line in out.splitlines() if line.startswith("Next:")][0]
-        self.assertIn("session.py startup", nxt)
-        self.assertNotIn("analyze_footage", nxt)
+        self.assertIn("To confirm", out)                     # a gap is work to confirm, not assumed done
+        nxt = self.next_line(out)
+        self.assertIn("confirm creative direction", nxt)
+        self.assertIn("creative_direction.py check", nxt)
+        self.assertNotIn("analyze_footage", nxt)             # discovery has evidence: never repeated
         self.assertIn("Summer rough v01.mp4", self.run_splice("status"))
 
+    def test_templates_are_not_evidence(self):
+        self.complete_autopilot_brief()
+        subprocess.run([sys.executable, str(SKILL / "scripts" / "creative_direction.py"), "init", "--project",
+                        str(self.proj), "--film-type", "travel"], capture_output=True, env=self.env, check=True)
+        tpl = SKILL / "assets" / "templates"
+        shutil.copy(tpl / "handover.md", self.proj / "editing" / "handover.md")
+        shutil.copy(tpl / "review-notes.md", self.proj / "editing" / "review-notes.md")
+        (self.proj / "editing" / "paper-edit.md").write_text(
+            (tpl / "paper-edit.md").read_text().replace("{PROJECT}", "Summer Film"))
+        (self.proj / "editing" / "footage-catalogue.md").write_text(
+            (tpl / "footage-catalogue.md").read_text().replace("{PROJECT}", "Summer Film"))
+        p = subprocess.run([sys.executable, str(SKILL / "scripts" / "delivery.py"), "template", "--project",
+                            str(self.proj)], capture_output=True, text=True, env=self.env, check=True)
+        (self.proj / "exports").mkdir()
+        (self.proj / "exports" / "delivery.json").write_text(p.stdout)
+        d = json.loads(self.run_splice("status", "--json"))
+        self.assertEqual([x["key"] for x in d["phases"] if x["done"]], ["brief"])
+        self.assertEqual(d["to_confirm"], [])
+        self.assertIn("analyze_footage", d["next"])
+        notes = " ".join(x["note"] or "" for x in d["phases"])
+        self.assertIn("not READY", notes)
+        self.assertIn("delivery.json is not complete", notes)
+
     def test_task_ledger_counts_as_evidence(self):
-        self.run_splice("start", "--mode", "autopilot", "a", "trip")
-        self.run_splice("skip", "sources")
-        self.run_splice("skip", "exclusions")
+        self.complete_autopilot_brief()
         (self.proj / ".film-editor").mkdir()
         (self.proj / ".film-editor" / "tasks.json").write_text(json.dumps(
             {"tasks": {"discovery": {"id": "discovery", "status": "done"}}}))
         out = self.run_splice("resume")
         self.assertIn("task ledger: discovery done", out)
-        self.assertIn("creative_direction.py init", [line for line in out.splitlines() if line.startswith("Next:")][0])
+        self.assertIn("creative_direction.py", self.next_line(out))
 
     def test_a_lease_held_elsewhere_is_the_blocker_and_the_next_action(self):
         import session
@@ -282,6 +367,77 @@ class StatusResume(Base):
         rep = json.loads(self.run_splice("doctor", "--json", project=False))
         self.assertEqual(rep["adobe"]["premiere"]["lease"], "held")
         self.assertTrue(rep["blockers"])
+
+
+class Robustness(Base):
+    def test_the_skill_checkout_is_never_a_production(self):
+        for verb in ("start", "status", "answer"):
+            args = [verb] + (["what", "x"] if verb == "answer" else [])
+            out = self.run_splice(*args, "--project", str(SKILL), project=False, rc=1)
+            self.assertIn("skill checkout", out)
+        self.assertFalse((SKILL / "editing").exists())
+
+    def test_an_unreadable_brief_blocks_and_is_never_overwritten(self):
+        (self.proj / "editing").mkdir()
+        bp = self.proj / "editing" / "brief.json"
+        for bad in ("{broken", "[]", json.dumps({"schema": 1, "kind": "splice87/production-brief", "answers": []})):
+            bp.write_text(bad)
+            out = self.run_splice("status")                  # informational: exit 0
+            self.assertIn("BLOCKED: brief unreadable", out)
+            self.assertIn("Next: brief unreadable", out)
+            self.run_splice("resume")
+            out = self.run_splice("start", rc=1)
+            self.assertIn("Nothing was overwritten", out)
+            self.assertEqual(bp.read_text(), bad)
+            self.assertTrue(list(bp.parent.glob("brief.json.unreadable-*")))
+
+    def test_skip_never_replaces_the_directors_own_answer(self):
+        self.run_splice("start", "--mode", "autopilot")
+        out = self.run_splice("skip", "mode", rc=1)
+        self.assertIn("director's own answer", out)
+        self.assertEqual(self.brief()["mode"], "autopilot")
+        self.run_splice("skip", "mode", "--force")
+        self.assertEqual(self.brief()["answers"]["mode"]["source"], "default")
+
+    def test_exclusions_keep_labels_commas_and_any_script(self):
+        self.run_splice("start", "trip")
+        self.run_splice("answer", "exclusions", "the hospital, room 4; 病院; Ünïcode café")
+        b = self.brief()
+        self.assertEqual([x["label"] for x in b["exclusions"]], ["the hospital, room 4", "病院", "Ünïcode café"])
+        ids = [x["id"] for x in b["exclusions"]]
+        self.assertEqual(len(set(ids)), 3)
+        self.assertNotIn("item", ids)
+        self.assertEqual(b["experiences"]["exclude"], ids)
+        self.assertTrue(splice.slug("!!!").startswith("item-"))
+
+    def test_answers_starting_with_a_dash(self):
+        self.run_splice("start")
+        self.run_splice("answer", "what", "--project", str(self.proj), "--", "-30 seconds of the race", project=False)
+        self.assertEqual(self.brief()["answers"]["what"]["value"], "-30 seconds of the race")
+
+    def test_autopilot_resurfaces_defaulted_exclusions_and_found_sources(self):
+        self.media()
+        self.run_splice("start", "--mode", "autopilot", "trip")
+        self.run_splice("skip", "exclusions")
+        d = json.loads(self.run_splice("status", "--json"))
+        joined = " ".join(d["decisions"])
+        self.assertIn("exclusions: default in use", joined)
+        self.assertIn("sources: using the material found", joined)
+
+    def test_updates_are_locked_and_revision_checked(self):
+        self.run_splice("start", "trip")
+        rev = self.brief()["revision"]
+
+        def sneaky(doc):                                     # a writer that bypassed the lock
+            other = dict(self.brief(), revision=rev + 5)
+            (self.proj / "editing" / "brief.json").write_text(json.dumps(other))
+        with self.assertRaises(SystemExit) as cm:
+            splice.update_brief(self.proj, sneaky)
+        self.assertIn("changed while it was being updated", str(cm.exception))
+        self.assertEqual(self.brief()["revision"], rev + 5)
+        self.assertFalse((self.proj / "editing" / "brief.json.lock").exists())
+        splice.update_brief(self.proj, lambda doc: None)
+        self.assertEqual(self.brief()["revision"], rev + 6)
 
 
 class Doctor(Base):

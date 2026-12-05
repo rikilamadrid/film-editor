@@ -164,7 +164,12 @@ case "$ACTION" in
     fi
     if [ "$NO_ALIAS" != 1 ]; then
       link "$ALIAS_PRIMARY" "$ALIAS_DIR" "$ALIAS_DIR"
-      for_claude link_claude_alias "$ALIAS"
+      # Claude Code links go through the shared folder: only when it really holds our alias (never a foreign splice)
+      if [ "$(real "$ALIAS_PRIMARY")" = "$ALIAS_DIR" ] || { [ "$DRY" = 1 ] && [ ! -e "$ALIAS_PRIMARY" ] && [ ! -L "$ALIAS_PRIMARY" ]; }; then
+        for_claude link_claude_alias "$ALIAS"
+      else
+        echo "skipped   Claude Code splice links: $ALIAS_PRIMARY is not this repository's alias" >&2
+      fi
     fi
     ;;
   uninstall)
