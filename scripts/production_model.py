@@ -8,6 +8,7 @@ Standard library only. It never touches an editing application. It reads the sam
   production_model.py ops      PLAN.json [--json]                which capabilities (ops) does each element need?
   production_model.py digest   PLAN.json [--fps RATE] [--json]   one content digest and one frame placement per element
   production_model.py diff     OLD.json NEW.json [--fps RATE] [--json]
+                                                                 (readback(plan, actual) in Python: intended vs re-read)
                                                                  the incremental change set, by element id
 
 Time is exact: the rate is a Fraction (29.97 -> 30000/1001), every plan time is mapped to a frame number, and a time
@@ -270,6 +271,26 @@ def diff(old, new, r_old=None, r_new=None):
             out["moved"].append(key)
         else:
             out["unchanged"].append(key)
+    return out
+
+
+def readback(plan, actual, r=None, compare_content=True):
+    """Intended vs actual, for any backend. `actual` is the backend's re-read project in plan shape: a dict with
+    video[] / audio[] items carrying the same ids (fields a backend cannot read back may be omitted only if
+    compare_content is False). Returns {ok, missing, unexpected, misplaced, content}: lists of keys (misplaced and
+    content with details). Matching is by element key, so items without ids match by position only."""
+    r = r or rate(plan.get("fps") or 30)
+    want = {e["key"]: e for e in elements(plan, r)}
+    got = {e["key"]: e for e in elements(actual, r)}
+    out = {"missing": sorted(set(want) - set(got)), "unexpected": sorted(set(got) - set(want)),
+           "misplaced": [], "content": []}
+    for key in sorted(set(want) & set(got)):
+        w, g = want[key], got[key]
+        if (w["f0"], w["f1"]) != (g["f0"], g["f1"]):
+            out["misplaced"].append({"key": key, "want": [w["f0"], w["f1"]], "got": [g["f0"], g["f1"]]})
+        if compare_content and w["digest"] != g["digest"]:
+            out["content"].append({"key": key, "want": w["digest"], "got": g["digest"]})
+    out["ok"] = not any(out[k] for k in ("missing", "unexpected", "misplaced", "content"))
     return out
 
 

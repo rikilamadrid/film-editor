@@ -148,6 +148,30 @@ class Diff(unittest.TestCase):
         self.assertNotEqual(pm.content_digest(a), pm.content_digest(dict(a, sourceIn=2)))
 
 
+class Readback(unittest.TestCase):
+    def test_exact_rebuild_is_ok(self):
+        self.assertTrue(pm.readback(PLAN, copy.deepcopy(PLAN))["ok"])
+
+    def test_every_kind_of_drift(self):
+        actual = copy.deepcopy(PLAN)
+        actual["video"][0]["t1"] = 2.1                            # misplaced: 3 frames long
+        actual["video"][1]["keyframes"] = []                       # content: keyframe lost
+        del actual["video"][2]                                      # missing
+        actual["audio"].append({"id": "ghost", "src": "x.wav", "t0": 0, "t1": 1})   # unexpected
+        rb = pm.readback(PLAN, actual)
+        self.assertFalse(rb["ok"])
+        self.assertEqual(rb["missing"], ["video:c"])
+        self.assertEqual(rb["unexpected"], ["audio:ghost"])
+        self.assertEqual(rb["misplaced"], [{"key": "video:a", "want": [0, 60], "got": [0, 63]}])
+        self.assertEqual([c["key"] for c in rb["content"]], ["video:b"])
+
+    def test_placement_only_readback(self):
+        actual = {"video": [{"id": v["id"], "src": v["src"], "t0": v["t0"], "t1": v["t1"]} for v in PLAN["video"]],
+                  "audio": [{"id": "m", "src": "music.wav", "t0": 0, "t1": 5}]}
+        self.assertFalse(pm.readback(PLAN, actual)["ok"])
+        self.assertTrue(pm.readback(PLAN, actual, compare_content=False)["ok"])
+
+
 class Cli(unittest.TestCase):
     def run_cli(self, *args):
         return subprocess.run([sys.executable, str(SKILL / "scripts" / "production_model.py"), *args],
