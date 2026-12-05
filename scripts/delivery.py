@@ -25,6 +25,8 @@ Package (exports/delivery.json, paths relative to the project root):
                        "record": "editing/review-record.json",     (bound to the master's sha256: story_review.py)
                        "plan": "editing/plan.json",                (optional: also checks the plan hash at review)
                        "exception": {"reason": "...", "approved_by": "...", "at": "YYYY-MM-DD"}},   (instead of a record)
+   "factual_integrity": {"plan": "editing/plan.json", "inventory": "editing/facts-inventory.json"},
+                                          (or {"not_applicable": {"reason", "approved_by", "at"}}; fact_check.py)
    "stage": "definitive"}                                          ("review" for an intermediate review export)
 
 A DEFINITIVE delivery (the default, and what lifecycle approval runs) needs a valid creative review record bound to
@@ -376,6 +378,7 @@ def template(root):
             "premiere_project": f"{name}.prproj",
             "creative_review": {"file": "editing/review-notes.md", "reviewer": "", "author": "",
                                 "record": "editing/review-record.json"},
+            "factual_integrity": {"plan": "editing/plan.json", "inventory": "editing/facts-inventory.json"},
             "stage": "definitive"}
 
 
@@ -590,6 +593,36 @@ def check(root, package=None):
                 problems += [f"creative review record: {x}" for x in found]
                 if not found:
                     verified.append("creative review record bound to the final master (sha256)")
+    # factual integrity: what the film claims must agree with its evidence (fact_check.py)
+    fi = pkg.get("factual_integrity")
+    if stage == "definitive" or fi is not None:
+        if not isinstance(fi, dict):
+            if stage == "definitive":
+                problems.append("a definitive delivery needs factual_integrity: {plan, inventory} (checked by "
+                                "fact_check.py) or factual_integrity.not_applicable with a reason, approved_by and at")
+        elif fi.get("not_applicable") is not None:
+            na = fi["not_applicable"]
+            if isinstance(na, dict) and all(isinstance(na.get(k), str) and na[k].strip() for k in ("reason", "approved_by", "at")):
+                exceptions.append(dict(na, what="factual integrity"))
+                verified.append(f"WARNING: factual integrity not applicable, declared by {na['approved_by']}: {na['reason']}")
+            else:
+                problems.append("factual_integrity.not_applicable: give a reason, approved_by and at")
+        else:
+            plan_f, inv_f = path(fi.get("plan"), "factual integrity plan"), path(fi.get("inventory"), "factual integrity inventory")
+            if plan_f and inv_f:
+                import fact_check
+                try:
+                    rep = fact_check.check(json.loads(plan_f.read_text()), json.loads(inv_f.read_text()), stage)
+                except (OSError, ValueError) as e:
+                    rep = None
+                    problems.append(f"factual integrity: cannot read the plan or inventory ({e})")
+                if rep:
+                    problems += [f"factual integrity [{x['class']}] {x['code']}: {x['message']}"
+                                 for x in rep["findings"] if x["severity"] == "fail"]
+                    exceptions += [dict(x, what="factual integrity") for x in rep["exceptions"]]
+                    kinds = {c: sum(1 for x in rep["findings"] if x["class"] == c) for c in
+                             ("contradiction", "unresolved", "illustrative", "exception")}
+                    verified.append("factual integrity checked: " + ", ".join(f"{n} {c}" for c, n in kinds.items()))
     return {"ok": not problems, "problems": problems, "verified": verified, "package": str(pkg_path),
             "stage": stage, "exceptions": exceptions}
 
