@@ -610,6 +610,73 @@ class StatusAndGateAgree(Base):
         self.assertEqual(SP.retention_report(self.root)["kept_versions"]["*"], [3, 4, 5])
 
 
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg")
+class StoreSafety(Base):
+    """L1 manifest before rename, L2 lock, L3 locked validate, L6 gate and purge scope."""
+
+    def test_l1_the_manifest_lists_a_file_before_it_moves_and_a_crash_leaves_nothing_unknown(self):
+        plan = R.make_plan(self.root)
+        SP.write_plan(plan)
+        seen = []
+        real = os.rename
+
+        def crash(src, dst):
+            seen.append([e["held"] for e in json.loads((self.root / SP.HOLDING / "manifest.json").read_text())])
+            raise KeyboardInterrupt("simulated crash at the rename")
+        SP.os.rename = crash
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                SP.apply_hold(self.root, plan["plan_id"], yes=True)
+        finally:
+            SP.os.rename = real
+        self.assertEqual(Path(seen[0][0]).name, seen[0][0])
+        self.assertTrue(seen[0], "the entry was on disk before the rename was attempted")
+        self.assertTrue((self.root / "exports" / "Film v01.mp4").exists())
+        # a crash AFTER the rename but before the entry was settled: the file is held and must stay known
+        entry = dict(original=str(self.root / "exports" / "Film v01.mp4"), held="x-held.mp4", bytes=1, at=0, pending=True)
+        (self.root / SP.HOLDING).mkdir(exist_ok=True)
+        os.rename(self.root / "exports" / "Film v01.mp4", self.root / SP.HOLDING / "x-held.mp4")
+        (self.root / SP.HOLDING / "manifest.json").write_text(json.dumps([entry]))
+        self.assertEqual(SP.restore_held(self.root)["restored"], 1)
+        self.assertTrue((self.root / "exports" / "Film v01.mp4").exists())
+
+    def test_l2_hold_waits_for_the_manifest_lock(self):
+        import threading
+        plan = R.make_plan(self.root)
+        SP.write_plan(plan)
+        (self.root / SP.HOLDING).mkdir(parents=True)
+        done = threading.Event()
+        with SP._locked(self.root / SP.HOLDING):
+            t = threading.Thread(target=lambda: (SP.apply_hold(self.root, plan["plan_id"], yes=True), done.set()))
+            t.start()
+            self.assertFalse(done.wait(0.7), "hold must wait while the manifest is locked")
+        t.join(20)
+        self.assertTrue(done.is_set())
+        self.assertEqual(len(self.manifest()), 2)
+
+    def test_l3_concurrent_validations_keep_every_record(self):
+        import threading
+        for _round in range(4):
+            ts = [threading.Thread(target=lambda n=n: R.validate(self.root, "*", f"v{n:02d}", self.root / "exports" / f"Film v{n:02d}.mp4", "t"))
+                  for n in (1, 2, 3, 4)]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+        self.reload()
+        self.assertTrue(all("validated" in self.versions()[f"v{n:02d}"] for n in (1, 2, 3, 4)))
+        self.assertEqual([p.name for p in (self.root / ".film-editor").glob(".versions-*")], [])
+
+    def test_l6_gate_reports_candidates_and_held_files_and_purge_is_scoped_to_its_plan(self):
+        g = R.gate(self.root)
+        self.assertEqual((g["outstanding_files"], g["held_files"]), (2, 0))
+        plan = self.hold_all()
+        g = R.gate(self.root)
+        self.assertEqual((g["ok"], g["outstanding_files"], g["held_files"]), (True, 0, 2))
+        self.assertEqual(g["held_plans"], [plan["plan_id"]])
+        out = subprocess.run([sys.executable, str(HERE.parent / "scripts/retention.py"), "gate", "--project", str(self.root)],
+                             capture_output=True, text=True).stdout
+        self.assertIn("2 held file(s) not yet purged", out)
+
+
 class Raw(unittest.TestCase):
     """Productions built from plain bytes (no ffmpeg): the independent review's reproductions as regression tests."""
 

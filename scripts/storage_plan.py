@@ -16,6 +16,7 @@ Nothing is deleted here. `hold` moves superseded files into a manifest-backed ho
 volume and `restore` puts them back; emptying a holding folder is a separate, human decision.
 """
 import argparse
+import contextlib
 import ctypes
 import errno
 import hashlib
@@ -780,6 +781,16 @@ def apply_hold(production, plan_id, yes=False, now=None, also_scan=()):
     return dict(held=len(paths), bytes=sum(h['bytes'] for h in plan['hold']), holding=str(holding), plan_id=plan_id)
 
 
+def held_entries(production):
+    """Manifest entries currently in the retention store (what `purge --plan` can still delete, per plan id)."""
+    root = Path(production).resolve(strict=True)
+    manifest = root / HOLDING / 'manifest.json'
+    try:
+        return _settle(root / HOLDING, json.loads(manifest.read_text())) if manifest.is_file() else []
+    except (OSError, ValueError):
+        return []
+
+
 def restore_held(production):
     """Put held files back (the one recovery path), refusing any manifest entry that points outside the production."""
     root = Path(production).resolve(strict=True)
@@ -831,61 +842,62 @@ def purge(production, plan_id, archive_root=None, yes=False, device_of=_device, 
     manifest = holding / 'manifest.json'
     if holding.is_symlink() or holding.parent.is_symlink() or not manifest.is_file():
         return dict(deleted=0, kept=0, reason='nothing is held', skipped={})
-    kept = kept_keys(root, state)
-    entries = json.loads(manifest.read_text())
-    deleted, left, skipped = 0, [], {}
-    real_holding = os.path.realpath(holding)
-    for e in entries:
-        why = None
-        if e.get('plan_id') != plan_id:
-            left.append(e)
-            continue
-        name = Path(str(e['held'])).name
-        held = holding / name
-        original = Path(e['original'])
-        try:
-            rel = original.relative_to(real_root) if original.is_absolute() else None
-        except ValueError:
-            rel = None
-        role = next((r['role'] for r in state['roles'].get(e.get('film') or '*', []) if r['version'] == e.get('version')), None)
-        copy = (real_archive / rel) if rel is not None else None
-        if held.is_symlink() or not held.is_file() or os.path.realpath(held) != os.path.join(real_holding, name):
-            why = 'held entry is missing, not a regular file, or a symlink'
-        elif rel is None:
-            why = 'the recorded original is outside the production'
-        elif role != 'superseded':
-            why = 'its version is no longer superseded (%s)' % role
-        elif cleanup.keys_of(original) & kept:
-            why = 'a kept version or the delivery package names it now'
-        elif any(os.path.islink(real_archive.joinpath(*rel.parts[:i + 1])) for i in range(len(rel.parts))):
-            why = 'a symlink on the archive path'
-        elif not copy.is_file() or copy.is_symlink():
-            why = 'no archive copy'
-        elif not str(Path(os.path.realpath(copy))).startswith(str(real_archive) + os.sep) or \
-                real_root in Path(os.path.realpath(copy)).parents:
-            why = 'the archive copy resolves outside the archive or inside the production'
-        elif device_of(copy) == device_of(real_root):
-            why = 'the archive copy is on the production volume'
-        elif os.path.samefile(copy, held):
-            why = 'the archive copy is the held file itself'
-        elif copy.stat().st_size != held.stat().st_size:
-            why = 'the archive copy differs in size'
-        else:
-            digest = digest_file(held)
-            if e.get('sha256') and digest != e['sha256']:
-                why = 'the held file changed since it was held'
-            elif digest_file(copy) != digest:
-                why = 'the archive copy differs in content'
-        if why:
-            skipped[str(rel) if rel is not None else name] = why
-            left.append(e)
-            continue
-        held.unlink()
-        deleted += 1
-        _write_manifest(manifest, left + entries[entries.index(e) + 1:])
-    _write_manifest(manifest, left)
-    return dict(deleted=deleted, kept=len(skipped), skipped=skipped,
-                reason='kept files have no verified independent copy or are protected now' if skipped else '')
+    with _locked(holding):
+        kept = kept_keys(root, state)
+        entries = _settle(holding, json.loads(manifest.read_text()))
+        deleted, left, skipped = 0, [], {}
+        real_holding = os.path.realpath(holding)
+        for e in entries:
+            why = None
+            if e.get('plan_id') != plan_id:
+                left.append(e)
+                continue
+            name = Path(str(e['held'])).name
+            held = holding / name
+            original = Path(e['original'])
+            try:
+                rel = original.relative_to(real_root) if original.is_absolute() else None
+            except ValueError:
+                rel = None
+            role = next((r['role'] for r in state['roles'].get(e.get('film') or '*', []) if r['version'] == e.get('version')), None)
+            copy = (real_archive / rel) if rel is not None else None
+            if held.is_symlink() or not held.is_file() or os.path.realpath(held) != os.path.join(real_holding, name):
+                why = 'held entry is missing, not a regular file, or a symlink'
+            elif rel is None:
+                why = 'the recorded original is outside the production'
+            elif role != 'superseded':
+                why = 'its version is no longer superseded (%s)' % role
+            elif cleanup.keys_of(original) & kept:
+                why = 'a kept version or the delivery package names it now'
+            elif any(os.path.islink(real_archive.joinpath(*rel.parts[:i + 1])) for i in range(len(rel.parts))):
+                why = 'a symlink on the archive path'
+            elif not copy.is_file() or copy.is_symlink():
+                why = 'no archive copy'
+            elif not str(Path(os.path.realpath(copy))).startswith(str(real_archive) + os.sep) or \
+                    real_root in Path(os.path.realpath(copy)).parents:
+                why = 'the archive copy resolves outside the archive or inside the production'
+            elif device_of(copy) == device_of(real_root):
+                why = 'the archive copy is on the production volume'
+            elif os.path.samefile(copy, held):
+                why = 'the archive copy is the held file itself'
+            elif copy.stat().st_size != held.stat().st_size:
+                why = 'the archive copy differs in size'
+            else:
+                digest = digest_file(held)
+                if e.get('sha256') and digest != e['sha256']:
+                    why = 'the held file changed since it was held'
+                elif digest_file(copy) != digest:
+                    why = 'the archive copy differs in content'
+            if why:
+                skipped[str(rel) if rel is not None else name] = why
+                left.append(e)
+                continue
+            held.unlink()
+            deleted += 1
+            _write_manifest(manifest, left + entries[entries.index(e) + 1:])
+        _write_manifest(manifest, left)
+        return dict(deleted=deleted, kept=len(skipped), skipped=skipped,
+                    reason='kept files have no verified independent copy or are protected now' if skipped else '')
 
 
 def retention_plan(production, keep=2):
@@ -929,6 +941,37 @@ def rename_exclusive(src, out):
         raise OSError(code, os.strerror(code), os.fspath(out))
 
 
+@contextlib.contextmanager
+def _locked(holding):
+    """Exclusive lock on a holding folder's manifest across hold, restore and purge (no-op if the folder is absent)."""
+    import fcntl
+    holding = Path(holding)
+    if not holding.is_dir():
+        yield
+        return
+    fd = os.open(holding, os.O_RDONLY)          # the folder itself is the lock: no stray file in the store
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _settle(holding, entries):
+    """Resolve entries written before their rename (`pending`) after a crash: the file moved (keep the entry), or it
+    never did (drop the entry). Anything ambiguous stays pending and blocked."""
+    out = []
+    for e in entries:
+        if e.get('pending'):
+            held, orig = Path(holding) / Path(str(e['held'])).name, Path(e['original'])
+            if held.is_file() and not os.path.lexists(orig):
+                e = {k: v for k, v in e.items() if k != 'pending'}
+            elif not os.path.lexists(held) and os.path.lexists(orig):
+                continue
+        out.append(e)
+    return out
+
+
 def _write_manifest(manifest, entries):
     tmp = manifest.with_name('manifest.json.part')
     tmp.write_text(json.dumps(entries, indent=2) + '\n')
@@ -938,13 +981,12 @@ def _write_manifest(manifest, entries):
 def hold(paths, holding, meta=None):
     """Move files into a manifest-backed holding folder on the same volume. Fully reversible.
 
-    Every path is validated before anything moves; the manifest is rewritten after each move, so a failure
-    part-way leaves every moved file recorded. A held name is unique, so nothing already held is overwritten.
-    """
+    Every path is validated before anything moves. The manifest lists each file (as `pending`) BEFORE its rename and
+    is rewritten after it, so a crash never leaves a held file the manifest does not know. A held name is unique, so
+    nothing already held is overwritten. The manifest is locked for the whole operation."""
     holding = Path(holding).resolve()
     holding.mkdir(parents=True, exist_ok=True)
     manifest = holding / 'manifest.json'
-    entries = json.loads(manifest.read_text()) if manifest.exists() else []
     todo, seen = [], set()
     for raw in paths:
         p = Path(os.path.abspath(raw))
@@ -958,20 +1000,37 @@ def hold(paths, holding, meta=None):
         if holding in p.parents:
             raise ValueError('File is already inside the holding folder: %s' % p)
         todo.append(p)
-    for p in todo:
-        target = holding / ('%s-%s-%s' % (hashlib.sha256(str(p).encode()).hexdigest()[:8], uuid.uuid4().hex[:8], p.name))
-        os.rename(p, target)
-        entries.append(dict((meta or {}).get(str(p), {}), original=str(p), held=target.name, bytes=target.stat().st_size,
-                            at=int(time.time())))
-        _write_manifest(manifest, entries)
+    with _locked(holding):
+        entries = _settle(holding, json.loads(manifest.read_text())) if manifest.exists() else []
+        for p in todo:
+            target = holding / ('%s-%s-%s' % (hashlib.sha256(str(p).encode()).hexdigest()[:8], uuid.uuid4().hex[:8], p.name))
+            entry = dict((meta or {}).get(str(p), {}), original=str(p), held=target.name, bytes=p.stat().st_size,
+                         at=int(time.time()), pending=True)
+            entries.append(entry)
+            _write_manifest(manifest, entries)
+            try:
+                os.rename(p, target)
+            except BaseException:
+                if not os.path.lexists(target):
+                    entries.remove(entry)
+                    _write_manifest(manifest, entries)
+                raise
+            entry.pop('pending')
+            _write_manifest(manifest, entries)
     return entries
 
 
 def restore(holding, within=None):
     """Put held files back. Never overwrites; each entry succeeds or stays listed, independently."""
     holding = Path(holding).resolve()
+    with _locked(holding):
+        return _restore(holding, within)
+
+
+def _restore(holding, within):
     manifest = holding / 'manifest.json'
-    entries = json.loads(manifest.read_text())
+    entries = _settle(holding, json.loads(manifest.read_text()))
+    _write_manifest(manifest, entries)
     left, done = [], 0
     for e in entries:
         src, dst = holding / Path(str(e['held'])).name, Path(e['original'])

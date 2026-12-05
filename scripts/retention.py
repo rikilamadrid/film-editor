@@ -26,10 +26,12 @@ a refusal, for example another session's lease or an unmounted volume, leaves th
 deleted automatically. Exit 0, 2 refused.
 """
 import argparse
+import contextlib
 import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -67,7 +69,22 @@ def make_plan(root, film=None, now=None, also_scan=()):
 def gate(root, film=None):
     rep = status(root, film)
     cands = rep["candidates"]
-    return dict(ok=not cands, outstanding_files=len(cands), outstanding_bytes=sum(c["bytes"] for c in cands), report=rep)
+    held = SP.held_entries(root)
+    return dict(ok=not cands, outstanding_files=len(cands), outstanding_bytes=sum(c["bytes"] for c in cands),
+                held_files=len(held), held_plans=sorted({e.get("plan_id") or "" for e in held}), report=rep)
+
+
+@contextlib.contextmanager
+def versions_locked(root):
+    import fcntl
+    d = Path(root) / ".film-editor"
+    d.mkdir(parents=True, exist_ok=True)
+    fd = os.open(d, os.O_RDONLY)                    # the folder is the lock: flock on it, no stray file
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def validate(root, film, version, master, by, now=None):
@@ -82,19 +99,23 @@ def validate(root, film, version, master, by, now=None):
     n = SP._number(version)
     if n is None:
         raise Refused(f"{version!r} is not a version (v04)")
+    digest = SP.digest_file(master)
     p = root / C.VERSIONS_FILE
-    doc = C.load_versions(root) or {"schema": C.SCHEMA, "kind": C.VERSIONS_KIND, "films": {}}
-    fdoc = doc["films"].setdefault(film or "*", {"versions": {}})
-    rec = fdoc.setdefault("versions", {}).setdefault(f"v{n:02d}", {})
-    rec["validated"] = dict(at=time.strftime("%Y-%m-%dT%H:%M:%S"), by=by or "", master=str(master),
-                            sha256=SP.digest_file(master))
-    arts = rec.setdefault("artifacts", [])
-    if str(master) not in arts:
-        arts.append(str(master))
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(doc, indent=1))
-    os.replace(tmp, p)
+    with versions_locked(root):                     # read-modify-write: two validations never lose each other's record
+        doc = C.load_versions(root) or {"schema": C.SCHEMA, "kind": C.VERSIONS_KIND, "films": {}}
+        fdoc = doc["films"].setdefault(film or "*", {"versions": {}})
+        rec = fdoc.setdefault("versions", {}).setdefault(f"v{n:02d}", {})
+        rec["validated"] = dict(at=time.strftime("%Y-%m-%dT%H:%M:%S"), by=by or "", master=str(master), sha256=digest)
+        arts = rec.setdefault("artifacts", [])
+        if str(master) not in arts:
+            arts.append(str(master))
+        fd, tmp = tempfile.mkstemp(prefix=".versions-", suffix=".tmp", dir=p.parent)
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(doc, indent=1))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
     rec = dict(rec, auto=None)
     if (doc.get("retention") or {}).get("auto") == "hold":       # automatic: validation supersedes older versions
         try:
@@ -162,7 +183,8 @@ def main(argv=None):
             print(json.dumps(validate(a.project, a.film, a.version, a.master, a.by)["validated"]))
             return 0
         g = gate(a.project, a.film)
-        print(f"retention: {'clean' if g['ok'] else str(g['outstanding_files']) + ' superseded file(s) outstanding'}")
+        print(f"retention: {'clean' if g['ok'] else str(g['outstanding_files']) + ' superseded file(s) outstanding'}"
+              + (f"; {g['held_files']} held file(s) not yet purged (plans: {', '.join(g['held_plans'])})" if g["held_files"] else ""))
         return 0 if g["ok"] else 2
     except (Refused, C.Refused) as e:
         print(f"refused: {e}", file=sys.stderr)
