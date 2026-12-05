@@ -850,8 +850,8 @@
   {
    "id": "map.style-select",
    "category": "cartography",
-   "title": "Map style chosen from the film's identity",
-   "purpose": "Pick the map language from the art direction (archive-desk, field-notebook, clean-editorial, night-atlas, sand-relief, travel-journal) rather than one house map.",
+   "title": "Map treatment chosen from the film's identity",
+   "purpose": "Pick the map's cartographic treatment (minimal-editorial, analogue-atlas, topographic, documentary, vintage-postcard, contemporary-infographic) from the family, film type, tone and purpose, with reasons, rather than one house map; one treatment per film, varied per graphic.",
    "fit": {
     "intents": [
      "place-change",
@@ -869,28 +869,230 @@
     "place"
    ],
    "avoid": "",
-   "source_conditions": "The film's art-direction.json family.",
+   "source_conditions": "The film's art-direction.json (family, motion.tone, film_type) or explicit treatment names.",
    "parameters": {
-    "family": "see motion_kit.py families"
+    "map.treatment": "a treatment name | auto | none (the family's own map)",
+    "treatment": "per-graphic override in content",
+    "purpose": "orientation|journey|arrival|comparison|data|terrain|memory",
+    "index": "graphic number: picks the variant"
    },
    "routes": {
-    "kit": "motion_kit.py style --family",
+    "kit": "motion_kit.py treatments [--family --tone --film-type --purpose]; motion_kit.py style --map-treatment auto",
     "native": "none",
-    "independent": "motion_kit"
+    "independent": "motion_kit + map_treatments"
    },
    "implements": [
     "card:MP2",
-    "card:GR1"
+    "card:GR1",
+    "script:scripts/map_treatments.py"
    ],
    "formats": [
     "horizontal",
     "vertical"
    ],
    "resources": "light",
-   "limits": "Satellite, topographic relief beyond Natural Earth rasters and vintage postcard treatments are not built yet.",
+   "limits": "Natural Earth only (public domain): no satellite imagery, no street or block-level (urban) maps, no OpenStreetMap data; relief is Natural Earth shaded relief at 30 px per degree, so tight city views soften; the selector is a scored table, not a learned model.",
    "licensing": "original implementation; no third-party assets",
-   "references": [],
-   "validation": "K: six families with map treatments.",
+   "references": [
+    "references/motion-kit.md#map-treatments"
+   ],
+   "validation": "K: tests/test_map_treatments.py (selection, geography invariance, vertical composition; renders on macOS) and stills rendered from real Natural Earth data; no production yet.",
+   "status": "working"
+  },
+  {
+   "id": "map.treatment-editorial",
+   "category": "cartography",
+   "title": "Editorial and infographic map treatments",
+   "purpose": "A flat map that informs without decoration: minimal-editorial (quiet, thin lines) or contemporary-infographic (solid fills, bold plates).",
+   "fit": {
+    "intents": [
+     "introduce",
+     "place-change",
+     "contrast"
+    ],
+    "tones": [
+     "neutral",
+     "energetic",
+     "comedic",
+     "calm"
+    ]
+   },
+   "needs": [
+    "place"
+   ],
+   "avoid": "Nostalgic or archival films, where a flat digital map breaks the period feel.",
+   "source_conditions": "Verified places or Natural Earth country names; Natural Earth geodata fetched (geodata.py fetch).",
+   "parameters": {
+    "treatment": "minimal-editorial|contemporary-infographic"
+   },
+   "routes": {
+    "kit": "map.treatment minimal-editorial in the style, or content treatment, then motion_kit.py render route_map|region_highlight|globe_zoom|map_window",
+    "native": "none",
+    "independent": "motion_kit + map_treatments"
+   },
+   "implements": [
+    "motion.route_map",
+    "motion.region_highlight",
+    "card:MP2",
+    "script:scripts/map_treatments.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "No relief or texture by design; infographic fills hide terrain.",
+   "licensing": "Natural Earth: public domain; generated textures are original",
+   "references": [
+    "references/motion-kit.md#map-treatments"
+   ],
+   "validation": "K: tests/test_map_treatments.py (spec checks anywhere, frame renders on macOS) and stills from real Natural Earth data; no production yet.",
+   "status": "working"
+  },
+  {
+   "id": "map.treatment-atlas",
+   "category": "cartography",
+   "title": "Analogue atlas and vintage postcard map treatments",
+   "purpose": "A printed or remembered map: analogue-atlas (cream paper, engraved water lines, serif labels, graticule) or vintage-postcard (warm duotone relief, stamp labels, deckled border).",
+   "fit": {
+    "intents": [
+     "place-change",
+     "memory",
+     "introduce"
+    ],
+    "tones": [
+     "nostalgic",
+     "calm",
+     "comedic"
+    ]
+   },
+   "needs": [
+    "place"
+   ],
+   "avoid": "Tense or data-led moments; using both treatments in one film.",
+   "source_conditions": "Verified places or Natural Earth country names; Natural Earth geodata fetched (geodata.py fetch).",
+   "parameters": {
+    "treatment": "analogue-atlas|vintage-postcard"
+   },
+   "routes": {
+    "kit": "map.treatment analogue-atlas in the style, or content treatment, then motion_kit.py render route_map|region_highlight|globe_zoom|map_window",
+    "native": "none",
+    "independent": "motion_kit + map_treatments"
+   },
+   "implements": [
+    "motion.route_map",
+    "motion.region_highlight",
+    "card:MP2",
+    "script:scripts/map_treatments.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Textures are generated (paper, hatching, deckle), not scanned; the postcard's relief is Natural Earth shaded relief graded warm.",
+   "licensing": "Natural Earth: public domain; generated textures are original",
+   "references": [
+    "references/motion-kit.md#map-treatments"
+   ],
+   "validation": "K: tests/test_map_treatments.py (spec checks anywhere, frame renders on macOS) and stills from real Natural Earth data; no production yet.",
+   "status": "working"
+  },
+  {
+   "id": "map.treatment-relief",
+   "category": "cartography",
+   "title": "Topographic map treatment (stepped relief)",
+   "purpose": "Show terrain where it matters (mountains, passes, overland journeys): banded hillshade with contour-like lines over pale land and blue water.",
+   "fit": {
+    "intents": [
+     "place-change",
+     "introduce"
+    ],
+    "tones": [
+     "calm",
+     "neutral",
+     "nostalgic"
+    ]
+   },
+   "needs": [
+    "place"
+   ],
+   "avoid": "Claiming heights or contour intervals: the bands are stepped shading, not elevation.",
+   "source_conditions": "Verified places or Natural Earth country names; Natural Earth geodata fetched (geodata.py fetch).",
+   "parameters": {
+    "treatment": "topographic"
+   },
+   "routes": {
+    "kit": "map.treatment topographic in the style, or content treatment, then motion_kit.py render route_map|region_highlight|globe_zoom|map_window",
+    "native": "none",
+    "independent": "motion_kit + map_treatments"
+   },
+   "implements": [
+    "motion.route_map",
+    "motion.region_highlight",
+    "card:MP2",
+    "script:scripts/map_treatments.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Derived with ffmpeg from Natural Earth shaded relief (no elevation data in the kit), so the lines are contour-like, not contours; 30 px per degree softens below about 15 degrees across.",
+   "licensing": "Natural Earth: public domain; generated textures are original",
+   "references": [
+    "references/motion-kit.md#map-treatments"
+   ],
+   "validation": "K: tests/test_map_treatments.py (derived rasters reproducible by source SHA-256; frame renders on macOS) and stills from real Natural Earth data; no production yet.",
+   "status": "experimental"
+  },
+  {
+   "id": "map.treatment-documentary",
+   "category": "cartography",
+   "title": "Documentary map treatment (dark evidence map)",
+   "purpose": "The map as evidence: dark ground, dimmed relief, a glowing subject and a strong route.",
+   "fit": {
+    "intents": [
+     "place-change",
+     "contrast",
+     "reveal"
+    ],
+    "tones": [
+     "tense",
+     "neutral",
+     "energetic"
+    ]
+   },
+   "needs": [
+    "place"
+   ],
+   "avoid": "Light, personal or comedic films; glowing every element (one subject glows).",
+   "source_conditions": "Verified places or Natural Earth country names; Natural Earth geodata fetched (geodata.py fetch).",
+   "parameters": {
+    "treatment": "documentary"
+   },
+   "routes": {
+    "kit": "map.treatment documentary in the style, or content treatment, then motion_kit.py render route_map|region_highlight|globe_zoom|map_window",
+    "native": "none",
+    "independent": "motion_kit + map_treatments"
+   },
+   "implements": [
+    "motion.route_map",
+    "motion.region_highlight",
+    "card:MP2",
+    "script:scripts/map_treatments.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Glow is a renderer effect; very small regions can bloom past their borders at low resolution.",
+   "licensing": "Natural Earth: public domain; generated textures are original",
+   "references": [
+    "references/motion-kit.md#map-treatments"
+   ],
+   "validation": "K: tests/test_map_treatments.py (spec checks anywhere, frame renders on macOS) and stills from real Natural Earth data; no production yet.",
    "status": "working"
   },
   {

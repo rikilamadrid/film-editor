@@ -8,6 +8,10 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+### Added (Creative Lab)
+
+- Map treatments (`scripts/map_treatments.py`): minimal-editorial, analogue-atlas, topographic, documentary, vintage-postcard and contemporary-infographic, chosen separately from the identity family (`map.treatment` in the style, `"treatment"` per graphic, or `auto`); `motion_kit.py treatments` lists them and explains a motivated default from family, film type, tone and purpose. One treatment per film with per-graphic variants, vertical composed on its own, geography unchanged under every treatment, Natural Earth attribution in the manifest; topographic is stepped hillshade derived with ffmpeg, declared as not elevation. No urban treatment (no city-scale data in Natural Earth). Tests: `tests/test_map_treatments.py`.
+
 ### Added (media presence, command status, creative approval and brief compliance)
 
 - `scripts/media_presence.py`: source preflight (progressive, CMYK, lossless and truncated JPEGs, empty or undecodable files, judged by their bytes, with the fix), timeline presence (every planned picture is a picture clip of its own media covering its span, enabled and online; audio kept without its picture is reported as such) and sampled exported frames. `native_build.py` runs the preflight before any import and the presence check at every checkpoint and the final readback; a placement that returns only linked audio stops as "the picture is missing". Regression tests cover linked media, overwrites, offline media and targeted repairs.

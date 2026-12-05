@@ -33,6 +33,7 @@ when choosing techniques for a film; do not load the recipe index whole.
 | Title lifecycle | `scripts/motion_lifecycle.py`, renderer exit properties | working (K) |
 | Transition selection | `scripts/transition_select.py` | working (K) |
 | Sound cue planning | `scripts/sound_plan.py` | experimental (synthetic tests) |
+| Map treatments (chosen per film, Natural Earth only) | `scripts/map_treatments.py`, `motion_kit.py treatments` | working (K); topographic experimental |
 | Research record | `references/research/creative-lab-2026-12.md` | — |
 
 Status words follow the recipe index: **verified** (native or production evidence), **working** (implemented and
