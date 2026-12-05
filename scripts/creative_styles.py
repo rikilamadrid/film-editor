@@ -8,7 +8,9 @@ that the kit, the lifecycle, the map treatments and the sound plan already read.
 
   creative_styles.py list [--category C]                          one line per style
   creative_styles.py suggest --film-type travel [--tone calm] [--intent memory] [--has photos,maps,archive,footage]
-                             [--limit 3] [--json]                  a short, reasoned menu (never a verdict)
+                             [--limit 3] [--json]                  a short, reasoned menu (never a verdict); styles
+                                                                   recent films used (creative_identity.py catalogue)
+                                                                   rank lower
   creative_styles.py show ID [--facet typography] [--json]        one style, or one facet of it
   creative_styles.py compose --style ID [--borrow typography=art-deco,texture=risograph] [--family F] [--seed N]
                              [--palette-set N] [--name FILM] --out editing/art-direction.json
@@ -70,9 +72,12 @@ def get(styles, sid):
     return styles[sid]
 
 
-def suggest(styles, film_type=None, tone=None, intent=None, has=(), limit=3, used=()):
+def suggest(styles, film_type=None, tone=None, intent=None, has=(), limit=3, used=(), history=None):
+    """history: catalogue entries of previous films (creative_identity); None reads the catalogue, [] ignores it."""
     has = set(has)
     out = []
+    import creative_identity as ci
+    r_ids, r_borrowed, r_grounds = ci.recent_styles(history=history)
     for s in styles.values():
         if s["status"] == "reference":
             continue
@@ -101,6 +106,16 @@ def suggest(styles, film_type=None, tone=None, intent=None, has=(), limit=3, use
         if s["id"] in used:
             score -= 0.8
             why.append("a previous film already used it")
+        elif s["id"] in r_ids:
+            score -= 0.8
+            why.append("a recent film used it")
+        elif s["id"] in r_borrowed:
+            score -= 0.3
+            why.append("a recent film borrowed from it")
+        sets = [st.get("ground") for st in s["palette"].get("sets") or [] if st.get("ground")]
+        if sets and r_grounds and all(any((ci.delta(g, rg) or 99) < ci.GROUND_REPEAT for rg in r_grounds) for g in sets):
+            score -= 0.3
+            why.append("its grounds repeat a recent film's")
         out.append({"id": s["id"], "score": round(score, 2), "name": s["name"], "why": why, "avoid": s["avoid"]})
     out.sort(key=lambda x: (-x["score"], x["id"]))
     return out[:limit]
