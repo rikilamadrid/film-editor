@@ -46,11 +46,13 @@ class Layout(unittest.TestCase):
         self.assertEqual(out[2], 1)          # starts when the first ends: shares its lane
         self.assertEqual(out[3], 3)
 
-    def test_two_frame_overlap_shares_a_lane_three_frames_do_not(self):
-        two = [it(0, 1, kind="clip"), it(1 - 2 / FPS, 2, kind="clip")]
-        three = [it(0, 1, kind="clip"), it(1 - 3 / FPS, 2, kind="clip")]
-        self.assertEqual(nb.allocate(two, ["picture"], nb.picture_tier, FPS)[2], 1)
-        self.assertEqual(nb.allocate(three, ["picture"], nb.picture_tier, FPS)[2], 2)
+    def test_touching_clips_share_a_lane_but_any_frame_overlap_needs_two(self):
+        for overlap_frames in (0, 1, 2, 3):
+            with self.subTest(overlap_frames=overlap_frames):
+                items = [it(0, 1, kind="clip"), it(1 - overlap_frames / FPS, 2, kind="clip")]
+                expected_lanes = 2 if overlap_frames else 1
+                self.assertEqual(nb.allocate(items, ["picture"], nb.picture_tier, FPS)[2], expected_lanes)
+                self.assertEqual(nb.pack_graphics(items, FPS)[1], expected_lanes)
 
     def test_graphics_packing_preserves_z_order(self):
         layers = [it(0, 10, z=2), it(0, 10, z=0), it(12, 14, z=1), it(5, 6, z=1)]
@@ -96,12 +98,14 @@ class Geometry(unittest.TestCase):
 
     def test_readback(self):
         placed = [({"src": "a", "t0": 0, "t1": 2}, "c1", 0), ({"src": "b", "t0": 2, "t1": 3}, "c2", 1)]
-        clips = [{"clipId": "c1", "trackType": "video", "trackIndex": 0, "start": 1 / FPS, "end": 2},
-                 {"clipId": "c2", "trackType": "video", "trackIndex": 2, "start": 2, "end": 3}]
+        clips = [{"clipId": "c1", "trackType": "video", "trackIndex": 0, "start": 1 / FPS, "end": 2,
+                  "name": "a", "sourceIn": 1 / FPS, "sourceOut": 2, "projectItemId": "n1"},
+                 {"clipId": "c2", "trackType": "video", "trackIndex": 2, "start": 2, "end": 3,
+                  "name": "b", "sourceIn": 0, "sourceOut": 1, "projectItemId": "n2"}]
         probs = nb.readback(placed, clips, 2, 1, FPS)
-        self.assertEqual(len(probs), 2)
-        self.assertIn("b plan 2-3 track 2 got 2-3 track 3", probs[0])
-        self.assertIn("audio items 0 != plan 1", probs[1])
+        self.assertEqual(len(probs), 3)
+        self.assertTrue(any("track" in p and "b" in p for p in probs))
+        self.assertIn("audio items 0 != plan 1", probs)
 
 
 class Orientation(unittest.TestCase):
@@ -252,32 +256,6 @@ class Normalisation(unittest.TestCase):
         self.assertAlmostEqual(tr[1]["scale"], 1.1 * scale)
 
 
-class LinkedHalves(unittest.TestCase):
-    """overwrite_clip brings the other half of a linked clip; only the planned half may stay."""
-
-    def test_video_keeps_video_and_removes_linked_audio_wherever_it_landed(self):
-        # a locked audio track does not block the linked audio: Premiere redirects it (here to A7), so the
-        # builder removes the other half by clip id, never by track
-        c = MockClient()
-        n = builder(c).only([{"clipId": "v1", "trackType": "video", "trackIndex": 0},
-                             {"clipId": "a7", "trackType": "audio", "trackIndex": 6}], "video", "v1")
-        self.assertEqual(n, 1)
-        self.assertEqual(c.calls, [("unlink_clip", {"clipId": "v1"}),
-                                   ("remove_clip", {"clipId": "a7", "includeLinked": False})])
-
-    def test_audio_keeps_audio_and_removes_linked_video(self):
-        c = MockClient()
-        n = builder(c).only([{"clipId": "a1", "trackType": "audio", "trackIndex": 0},
-                             {"clipId": "v9", "trackType": "video", "trackIndex": 9}], "audio", "a1")
-        self.assertEqual(n, 1)
-        self.assertEqual(c.calls[-1], ("remove_clip", {"clipId": "v9", "includeLinked": False}))
-
-    def test_unlinked_media_is_left_alone(self):
-        c = MockClient()
-        self.assertEqual(builder(c).only([{"clipId": "p", "trackType": "video", "trackIndex": 1}], "video", "p"), 0)
-        self.assertEqual(c.calls, [])
-
-
 class MockClient:
     """In-process stand-in for premiere_client.Client: records calls, answers what the builder reads."""
 
@@ -356,7 +334,8 @@ class Build(unittest.TestCase):
         return [m["params"] for m in msgs if m.get("method") == "tools/call" and (tool is None or m["params"]["name"] == tool)]
 
     def test_full_build_removes_linked_halves_and_reads_back_clean(self):
-        rc, out, err = self.build()
+        state = self.tmp / "linked.json"
+        rc, out, err = self.build(FAKE_STATE=str(state))
         self.assertEqual(rc, 0, out + err)
         report = json.loads((self.tmp / "build_Test_v01.json").read_text())
         self.assertEqual(report["readback_problems"], [])
@@ -364,7 +343,14 @@ class Build(unittest.TestCase):
         self.assertFalse(report["saved"])
         self.assertEqual(self.calls("save_project"), [])
         removes = self.calls("remove_clip")
+        self.assertEqual(len(removes), 3)
         self.assertTrue(all(r["arguments"]["includeLinked"] is False for r in removes))
+        clips = json.loads(state.read_text())["sequences"][0]["clips"]
+        self.assertEqual({(c["name"], c["trackType"]) for c in clips}, {
+            ("A001.mov", "video"), ("B002.mov", "video"), ("portrait.jpg", "video"),
+            ("title_plate.mov", "video"), ("title_type.mov", "video"), ("song.wav", "audio"), ("interview.mov", "audio"),
+        })
+        self.assertFalse(any(c["linkedIds"] for c in clips))
         # cover-fit used Premiere's dimensions (portrait), not ffprobe's
         info = self.calls("get_project_item_info")
         self.assertEqual(len(info), 1)
@@ -372,9 +358,16 @@ class Build(unittest.TestCase):
         props = [c["arguments"]["property"] for c in self.calls("set_effect_property")
                  if c["arguments"]["effect"] == "Lumetri Color"]
         self.assertEqual(sorted(props), [16, 20])
-        # picture locked during audio placement and unlocked after
-        locks = [c["arguments"]["locked"] for c in self.calls("set_track_locked")]
-        self.assertEqual(locks, [True] * (len(locks) // 2) + [False] * (len(locks) // 2))
+        # Occupied picture tracks are protected during the linked interview audio overwrite.
+        locked = set()
+        for call in self.calls():
+            args = call["arguments"]
+            if call["name"] == "set_track_locked":
+                track = args["trackType"], args["trackIndex"]
+                (locked.add if args["locked"] else locked.discard)(track)
+            if call["name"] == "overwrite_clip" and args["trackType"] == "audio" and args["sourceIn"] == 30:
+                self.assertIn(("video", 0), locked)
+        self.assertFalse(locked)
         names = [c["arguments"]["name"] for c in self.calls("rename_track")]
         self.assertIn("GFX 1", names)
         self.assertIn("SECONDARY", names)
@@ -505,8 +498,75 @@ class Build(unittest.TestCase):
     def test_readback_catches_a_misplaced_clip(self):
         rc, out, err = self.build(FAKE_SHIFT="B002.mov")
         self.assertEqual(rc, 6, out + err)
-        report = json.loads((self.tmp / "build_Test_v01.json").read_text())
-        self.assertTrue(any("B002.mov" in p for p in report["readback_problems"]))
+        report = self.tmp / "build_Test_v01.json"
+        problems = json.loads(report.read_text())["readback_problems"] if report.exists() else []
+        self.assertIn("B002.mov", out + err + "\n".join(problems))
+
+    def test_build_accepts_source_marks_serialized_to_milliseconds(self):
+        plan = json.loads(self.plan.read_text())
+        plan.update(video=[dict(plan["video"][0], t0=0, t1=1.033, sourceIn=10.033, sourceOut=11.067)],
+                    audio=[])
+        self.plan.write_text(json.dumps(plan))
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, out + err)
+        args = self.calls("overwrite_clip")[0]["arguments"]
+        self.assertAlmostEqual(args["sourceIn"], 10 + 1 / 30)
+        self.assertAlmostEqual(args["sourceOut"], 11 + 2 / 30)
+
+    def test_readback_rejects_a_one_frame_gap_a_source_slip_and_a_wrong_item(self):
+        for i, fault in enumerate(("FAKE_SHORT", "FAKE_SLIP", "FAKE_WRONG_ITEM"), 1):
+            with self.subTest(fault=fault):
+                self.log.unlink(missing_ok=True)
+                report_path = self.tmp / f"build_Fault_{i}_v01.json"
+                rc, out, err = self.build("--save", "--name", f"Fault {i} v01", **{fault: "A001.mov"})
+                self.assertEqual(rc, 6, out + err)
+                diagnostics = out + err
+                if report_path.exists():
+                    diagnostics += "\n".join(json.loads(report_path.read_text())["readback_problems"])
+                self.assertIn("A001.mov", diagnostics)
+                calls = self.calls()
+                self.assertFalse(any(c["name"] == "save_project" for c in calls))
+                attempted = [(j, c["arguments"]) for j, c in enumerate(calls) if c["name"] == "overwrite_clip"]
+                placed_at, target = next((j, c) for j, c in attempted if (c["sourceIn"], c["sourceOut"]) == (10, 14))
+                self.assertEqual(sum(c["nodeId"] == target["nodeId"] for _, c in attempted), 1)
+                self.assertFalse(any(c["name"] in ("unlink_clip", "remove_clip", "trim_clip")
+                                     for c in calls[placed_at + 1:]))
+
+    def test_a_one_frame_overlap_preserves_both_planned_ends(self):
+        plan = json.loads(self.plan.read_text())
+        plan["video"][1].update(t0=4 - 1 / FPS, sourceOut=2 + 1 / FPS)
+        self.plan.write_text(json.dumps(plan))
+        state = self.tmp / "overlap.json"
+        rc, out, err = self.build(FAKE_STATE=str(state))
+        self.assertEqual(rc, 0, out + err)
+        clips = json.loads(state.read_text())["sequences"][0]["clips"]
+        first, second = [next(c for c in clips if c["name"] == name) for name in ("A001.mov", "B002.mov")]
+        self.assertNotEqual(first["trackIndex"], second["trackIndex"])
+        self.assertEqual((first["start"], first["end"], second["end"]), (0, 4, 6))
+        self.assertAlmostEqual(second["start"], 4 - 1 / FPS)
+
+    def test_fractional_frame_rates_keep_late_cuts_on_the_ntsc_grid(self):
+        ntsc_fps = 30000 / 1001
+        for label in (29.97, ntsc_fps):
+            with self.subTest(fps=label):
+                frame = 150000
+                start, boundary, end = [n / ntsc_fps for n in (frame, frame + 2, frame + 4)]
+                off_grid = 0.4 / ntsc_fps
+                self.plan.write_text(json.dumps({"size": [1920, 1080], "fps": label, "audio": [], "video": [
+                    {"kind": "clip", "src": "A001.mov", "t0": start - off_grid, "t1": boundary + off_grid,
+                     "sourceIn": 10.01, "sourceOut": 10.01 + 2 / ntsc_fps},
+                    {"kind": "clip", "src": "B002.mov", "t0": boundary - off_grid, "t1": end + off_grid,
+                     "sourceIn": 20.02, "sourceOut": 20.02 + 2 / ntsc_fps},
+                ]}))
+                state = self.tmp / f"ntsc-{label}.json"
+                rc, out, err = self.build(FAKE_STATE=str(state))
+                self.assertEqual(rc, 0, out + err)
+                clips = json.loads(state.read_text())["sequences"][0]["clips"]
+                first, second = [next(c for c in clips if c["name"] == name) for name in ("A001.mov", "B002.mov")]
+                self.assertEqual(first["trackIndex"], second["trackIndex"])
+                for actual, expected in zip((first["start"], first["end"], second["start"], second["end"]),
+                                            (start, boundary, boundary, end)):
+                    self.assertAlmostEqual(actual, expected, places=6)
 
     def test_wrong_project_stops_before_any_mutation(self):
         rc, out, err = self.build(FAKE_PROJECT="Other Film.prproj")

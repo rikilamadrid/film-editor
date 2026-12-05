@@ -278,6 +278,10 @@ class ResumeByReconcile(Base):
                 self.assertIn(rc2, (1, 2), out2 + err2)
                 self.assertEqual(self.mutations(), [], "a refused re-run must send nothing")
                 rc3, out3, err3 = self.build("--resume")
+                if rc3 == 2 and "has no connector receipt" in err3:
+                    self.assertFalse(any(c["name"] in ("overwrite_clip", "unlink_clip", "remove_clip")
+                                         for c in self.mutations()))
+                    continue
                 if rc3 == 2:                              # a started effect that cannot be read back: stop, report
                     self.assertIn("cannot be read back", err3)
                     rc3, out3, err3 = self.build("--resume", "--redo-unverified")
@@ -293,17 +297,124 @@ class ResumeByReconcile(Base):
                 self.assertEqual(len(imports), len(set(imports)), "a file was imported twice")
 
     def test_resume_skips_what_is_verifiably_there(self):
-        self.clean()
+        timeline, _, _ = self.clean()
+        clips = self.fake()["sequences"][0]["clips"]
         # the build finished; a resume of it has nothing to do and sends no mutation
         rc, out, err = self.build("--resume")
         self.assertEqual(rc, 0, out + err)
         self.assertFalse([r for r in self.mutations() if r["name"] in (
             "overwrite_clip", "apply_effect", "import_media", "create_sequence", "add_markers", "remove_clip")])
+        self.assertEqual(self.timeline("Test v01"), timeline)
+        self.assertEqual(self.fake()["sequences"][0]["clips"], clips)
+
+    def test_completed_placement_drift_stops_resume_without_changing_the_timeline(self):
+        self.clean()
+        pristine = self.fake()
+        for fault in ("short tail", "source slip", "wrong project item"):
+            with self.subTest(fault=fault):
+                self.state.write_text(json.dumps(pristine))
+                tampered = self.fake()
+                clips = tampered["sequences"][0]["clips"]
+                clip = next(c for c in clips if c["name"] == "A001.mov")
+                if fault == "short tail":
+                    clip["end"] -= 1 / 30     # a one-frame gap before B002.mov
+                elif fault == "source slip":
+                    clip["sourceIn"] += 1 / 30    # same timeline position, duration, name and clip ID
+                else:
+                    clip["projectItemId"] = tampered["items"]["B002.mov"]["nodeId"]
+                self.state.write_text(json.dumps(tampered))
+                rc, out, err = self.build("--resume", "--save")
+                self.assertEqual(rc, 2, out + err)
+                self.assertIn("A001.mov", out + err)
+                self.assertFalse([r for r in self.mutations() if r["name"] in
+                                  ("overwrite_clip", "unlink_clip", "remove_clip", "trim_clip", "save_project")])
+                self.assertEqual(self.fake()["sequences"][0]["clips"], clips)
+
+    def test_interrupted_linked_cleanup_preserves_the_intentional_same_source_picture(self):
+        # A separate planned picture and soundtrack edit may share the same source and both ranges.
+        self.plan = self.write_plan("paired.json", video=[
+            {"id": "picture", "kind": "clip", "src": "A001.mov", "t0": 0, "t1": 4, "sourceIn": 10, "sourceOut": 14},
+        ], audio=[{"id": "sync", "src": "A001.mov", "t0": 0, "t1": 4, "sourceIn": 10, "sourceOut": 14}])
+        _, _, calls = self.clean()
+        audio_place = next(i for i, c in enumerate(calls, 1)
+                           if c["name"] == "overwrite_clip" and c["arguments"]["trackType"] == "audio")
+        interrupted_unlink = next(i for i, c in enumerate(calls, 1) if i > audio_place and c["name"] == "unlink_clip")
+        self.state.unlink()
+        (self.project / ".film-editor" / "builds" / "Test v01.jsonl").unlink()
+
+        rc, out, err = self.build("--timeout", "2", FAKE_HANG_AT=str(interrupted_unlink))
+        self.assertEqual(rc, 4, out + err)
+        clips = self.fake()["sequences"][0]["clips"]
+        picture = min((c for c in clips if c["trackType"] == "video"), key=lambda c: c["trackIndex"])
+        self.assertEqual(picture["trackType"], "video")
+        audio = next(c for c in clips if c["trackType"] == "audio")
+        stray_id, = [c["clipId"] for c in clips if c["trackType"] == "video" and c is not picture]
+        self.assertEqual(len(clips), 3)
+
+        rc, out, err = self.build("--resume")
+        self.assertEqual(rc, 0, out + err)
+        self.assertFalse([r for r in self.mutations() if r["name"] == "overwrite_clip"])
+        removed = [r["arguments"]["clipId"] for r in self.mutations() if r["name"] == "remove_clip"]
+        self.assertEqual(removed, [stray_id])
+        remaining = self.fake()["sequences"][0]["clips"]
+        self.assertEqual({c["clipId"] for c in remaining}, {picture["clipId"], audio["clipId"]})
+        self.assertEqual(next(c for c in remaining if c["trackType"] == "video"), picture)
+
+    def test_unacknowledged_overwrite_does_not_adopt_or_remove_matching_clips(self):
+        overwrite = self.mutating_names().index("overwrite_clip") + 1
+        rc, out, err = self.build("--timeout", "2", FAKE_HANG_AT=str(overwrite))
+        self.assertEqual(rc, 4, out + err)
+
+        live = self.fake()
+        clips = live["sequences"][0]["clips"]
+        for i, clip in enumerate(clips):
+            clip["clipId"] = f"manual-{i}"
+            clip["linkedIds"] = [f"manual-{1 - i}"]
+        self.state.write_text(json.dumps(live))
+
+        rc, out, err = self.build("--resume", "--save", "--redo-unverified")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("has no connector receipt", err)
+        self.assertFalse(any(c["name"] in ("overwrite_clip", "unlink_clip", "remove_clip", "save_project")
+                             for c in self.mutations()))
+        self.assertEqual(self.fake()["sequences"][0]["clips"], clips)
+
+    def test_a_slipped_companion_is_not_deleted_after_interrupted_unlink(self):
+        unlink = self.mutating_names().index("unlink_clip") + 1
+        rc, out, err = self.build("--timeout", "2", FAKE_HANG_AT=str(unlink))
+        self.assertEqual(rc, 4, out + err)
+
+        tampered = self.fake()
+        clips = tampered["sequences"][0]["clips"]
+        companion = next(c for c in clips if c["trackType"] == "audio")
+        self.assertFalse(companion["linkedIds"])
+        companion["sourceIn"] += 1 / 30
+        self.state.write_text(json.dumps(tampered))
+
+        rc, out, err = self.build("--resume", "--save")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("A001.mov", out + err)
+        self.assertFalse([r for r in self.mutations() if r["name"] in
+                          ("overwrite_clip", "unlink_clip", "remove_clip", "trim_clip", "save_project")])
+        self.assertEqual(self.fake()["sequences"][0]["clips"], clips)
 
     def test_resume_without_a_journal_for_an_existing_sequence_stops(self):
         rc, out, err = self.build("--resume", FAKE_SEQUENCE="Test v01")
         self.assertEqual(rc, 2, out + err)
         self.assertIn("no build journal", err)
+
+    def test_resume_does_not_adopt_an_unacknowledged_sequence(self):
+        create = self.mutating_names().index("create_sequence") + 1
+        rc, out, err = self.build("--timeout", "2", FAKE_HANG_AT=str(create))
+        self.assertEqual(rc, 4, out + err)
+        live = self.fake()
+        live["sequences"][0]["id"] = "manually-created"
+        self.state.write_text(json.dumps(live))
+
+        rc, out, err = self.build("--resume", "--save")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("creation of 'Test v01' has no connector receipt", err)
+        self.assertEqual(self.mutations(), [])
         self.assertEqual(self.mutations(), [])
 
     def test_an_unreadable_started_step_is_never_repeated_blindly(self):
@@ -402,6 +513,57 @@ class SurgicalUpdate(Base):
     def update(self, *extra, **kw):
         return self.build("--update", *extra, plan=kw.pop("plan", self.plan2), **kw)
 
+    def test_update_refuses_an_overwrite_that_could_damage_a_later_kept_clip(self):
+        plan = json.loads(self.plan.read_text())
+        plan["video"][0]["sourceIn"] += 1
+        plan["video"][0]["sourceOut"] += 1
+        self.plan2.write_text(json.dumps(plan))
+        rc, out, err = self.update("--save", FAKE_LONG="A001.mov")
+        self.assertEqual(rc, 6, out + err)
+        self.assertIn("could be overwritten", out + err)
+        self.assertEqual(self.timeline("Test v02"), self.v01)
+        self.assertFalse(any(c["name"] in ("overwrite_clip", "remove_clip", "save_project")
+                             for c in self.mutations()))
+
+    def test_update_refuses_drifted_volume_on_retained_audio(self):
+        live = self.fake()
+        audio = next(c for c in live["sequences"][0]["clips"] if c["trackType"] == "audio")
+        audio.get("volumeKeys", []).clear()
+        audio["volumeDb"] = -1
+        self.state.write_text(json.dumps(live))
+
+        rc, out, err = self.update("--save")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("Volume", err)
+        self.assertFalse(any(c["name"] in ("overwrite_clip", "remove_clip", "save_project")
+                             for c in self.mutations()))
+
+    def test_resume_refuses_ambiguous_linkage_to_an_earlier_same_source_clip(self):
+        sound = {"id": "sound", "src": "A001.mov", "t0": 0, "t1": 4, "sourceIn": 10, "sourceOut": 14}
+        plan = self.write_plan("audio-only.json", video=[], audio=[sound], markers=[])
+        self.assertEqual(self.build(plan=plan, name="Audio v01")[0], 0)
+        new = self.write_plan("with-picture.json", audio=[sound], markers=[], video=[
+            dict(sound, id="picture", kind="clip", t0=4, t1=8)])
+        rc, out, err = self.update("--timeout", "2", plan=new, name="Audio v01", FAKE_HANG="unlink_clip")
+        self.assertEqual(rc, 4, out + err)
+
+        live = self.fake()
+        target = next(q for q in live["sequences"] if q["name"] == "Audio v02")
+        actual = target["clips"]
+        primary = next(c for c in actual if c["trackType"] == "video")
+        kept, companion = sorted((c for c in actual if c["trackType"] == "audio"), key=lambda c: c["start"])
+        self.assertEqual(kept["trackIndex"], companion["trackIndex"])
+        primary["linkedIds"] = [kept["clipId"]]
+        kept["linkedIds"] = [primary["clipId"]]
+        companion["linkedIds"] = []
+        self.state.write_text(json.dumps(live))
+
+        rc, out, err = self.update("--resume", "--save", plan=new, name="Audio v01")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("linked clip readback is ambiguous", err)
+        self.assertFalse(any(c["name"] in ("overwrite_clip", "unlink_clip", "remove_clip", "save_project")
+                             for c in self.mutations()))
+
     def test_only_the_changed_items_are_touched_on_a_clone(self):
         rc, out, err = self.update()
         self.assertEqual(rc, 0, out + err)
@@ -483,6 +645,10 @@ class SurgicalUpdate(Base):
                 rc, out, err = self.update()
                 self.assertIn(rc, (1, 2), out + err)
                 rc, out, err = self.update("--resume")
+                if rc == 2 and "has no connector receipt" in err:
+                    self.assertFalse(any(c["name"] in ("overwrite_clip", "unlink_clip", "remove_clip")
+                                         for c in self.mutations()))
+                    continue
                 if rc == 2:
                     self.assertIn("cannot be read back", err)
                     rc, out, err = self.update("--resume", "--redo-unverified")
