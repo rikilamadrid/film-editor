@@ -1,0 +1,160 @@
+"""Construct and verify an MLT rendering project from a canonical production."""
+
+from collections import Counter
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+import production_model as pm
+from backend_plan import read_choice
+from backends import Unsupported
+from storage_plan import digest_file
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools" / "independence"))
+import kdenlive_project as mapper  # noqa: E402
+from kdenlive_readback import readback as read_native  # noqa: E402
+
+BACKEND_ID = "kdenlive-mlt"
+TRACKS = ("V1", "V2", "A1", "A2")
+FIELDS = {
+    "clips": {"media", "in", "out", "audio", "fit", "keyframes"},
+    "titles": {"text", "font", "size", "color", "pos", "entrance", "exit"},
+    "transitions": {"from", "to", "type"},
+}
+METADATA = {"id", "track", "provenance", "backend", "editability", "role"}
+TIMING = {"start", "duration", "start_frame", "duration_frames", "in_frame", "out_frame"}
+
+
+def capabilities():
+    path = ROOT / "references" / "backends" / f"{BACKEND_ID}.json"
+    manifest = json.loads(path.read_text())
+    manifest["editable_workflow"] = False
+    supported = {"clip", "clip.move", "title", "transition.crossfade"}
+    candidates = manifest["ops"]["supported"]
+    manifest["ops"]["supported"] = [op for op in candidates if op["op"] in supported]
+    manifest["ops"]["unsupported"] += [
+        {"op": op["op"], "reason": "requires a creative route outside the direct MLT executor"}
+        for op in candidates if op["op"] not in supported
+    ]
+    return manifest
+
+
+def plan(element):
+    section, row = element["section"], element["element"]
+    if row.get("backend") not in (None, BACKEND_ID):
+        return Unsupported("the element requests a different backend")
+    if section == "sections":
+        return {"metadata": True}
+    if row.get("editability"):
+        return Unsupported("the MLT route has no verified editable workflow")
+    if section not in FIELDS:
+        return Unsupported(f"{section} requires another declared creative route")
+    unmapped = row.keys() - FIELDS[section] - METADATA - TIMING
+    if unmapped:
+        return Unsupported("unmapped settings: " + ", ".join(sorted(unmapped)))
+    if section == "transitions" and row["type"] != "crossfade":
+        return Unsupported("the direct MLT route supports crossfades")
+    if section == "titles" and (row["track"] != "V2" or
+                                (row.get("entrance") and row["entrance"]["type"] != "slide_up") or
+                                (row.get("exit") and row["exit"]["type"] != "fade")):
+        return Unsupported("the direct MLT title uses V2, slide-up entrance and fade exit")
+    if section == "clips" and row.get("track") != "V1":
+        return Unsupported("the direct MLT clip uses V1")
+    frames = element["frames"]
+    required = ("duration_frames",) if section == "transitions" else ("start_frame", "duration_frames")
+    if any(frames.get(key) is None for key in required):
+        return Unsupported("the element does not have exact timeline frame boundaries")
+    return {"placement": row, "frames": frames}
+
+
+def compile_plan(production, sources, variant="default"):
+    try:
+        rows = pm.elements(production, variant)
+    except pm.ProductionError as error:
+        return Unsupported(str(error))
+    scope = production if variant == "default" else production["variants"][variant]
+    grid = pm.scope_rate(scope, production)
+    if grid.denominator != 1 or any(track["id"] not in TRACKS for track in production["tracks"]):
+        return Unsupported("the direct MLT route requires an integer timeline rate and V1/V2/A1/A2 tracks")
+    compiled = {"name": scope.get("name") or production.get("name") or "Production",
+                "width": scope["width"], "height": scope["height"], "fps": grid.numerator,
+                "media": production.get("media", []), "clips": [], "titles": [], "transitions": []}
+    root = Path(sources).resolve()
+    verified = {}
+    for media in compiled["media"]:
+        path = (root / media["file"]).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            return Unsupported(f"{media['id']}: expected a source file inside the media root")
+        if media.get("sha256") and digest_file(path) != media["sha256"].lower():
+            return Unsupported(f"{media['id']}: source digest does not match the canonical asset")
+        verified[media["id"]] = (str(path), media["kind"])
+    for element in rows:
+        decision = plan(element)
+        if isinstance(decision, Unsupported):
+            return Unsupported(f"{element['key']}: {decision.reason}", decision.alternatives)
+        if decision.get("metadata"):
+            continue
+        row, section = decision["placement"], element["section"]
+        if section == "clips":
+            _, kind = verified[row["media"]]
+            if kind not in ("video", "image") or (kind == "video" and (row.get("keyframes") or row.get("fit") not in (None, "contain"))):
+                return Unsupported(f"{element['key']}: the direct MLT route fits video and animates only stills")
+            if row.get("in") is not None and pm.frame(row["in"], grid)[0] is None:
+                return Unsupported(f"{element['key']}: source in is off the renderer frame grid")
+            if row.get("out") is not None and abs(row["out"] - row.get("in", 0) - row["duration"]) > 1e-8:
+                return Unsupported(f"{element['key']}: source range differs from the timeline duration")
+        compiled[section].append(row)
+    return compiled, verified
+
+
+def verify(production, actual):
+    """Check persisted source paths, clip trims and title placement against the intended cut."""
+    plan_result = compile_plan(production, actual["sources"], actual.get("variant", "default"))
+    if isinstance(plan_result, Unsupported):
+        return {"ok": False, "reason": plan_result.reason}
+    compiled, sources = plan_result
+    fps = compiled["fps"]
+    transitions = {item["to"]: item["duration"] for item in compiled["transitions"]}
+    wanted = Counter()
+    for clip in compiled["clips"]:
+        resource = sources[clip["media"]][0]
+        start, source, length = (round(value * fps) for value in (clip["start"], clip.get("in", 0), clip["duration"]))
+        overlap = round(transitions.get(clip["id"], 0) * fps)
+        if overlap:
+            wanted[("V1", resource, start, source, overlap)] += 1
+        wanted[("V1", resource, start + overlap, source + overlap, length - overlap)] += 1
+    for title in compiled["titles"]:
+        wanted[("V2", title["text"], round(title["start"] * fps), 0, round(title["duration"] * fps))] += 1
+    observed = Counter()
+    native = actual["saved"]
+    for track in native["tracks"]:
+        if track["name"] not in ("V1", "V2"):
+            continue
+        for lane in track["lanes"]:
+            for entry in lane["entries"]:
+                props = entry["properties"]
+                resource = props["kdenlive:clipname"] if props.get("mlt_service") == "kdenlivetitle" else props.get("resource")
+                observed[(track["name"], resource, entry["start_frame"], entry["source_in_frame"], entry["duration_frames"])] += 1
+    profile_ok = (native["width"], native["height"], native["rate"]) == (compiled["width"], compiled["height"], [fps, 1])
+    return {"ok": profile_ok and wanted == observed, "profile_ok": profile_ok,
+            "missing": list((wanted - observed).elements()), "unexpected": list((observed - wanted).elements())}
+
+
+def build(production, *, sources, project, artifacts, kdenlive_version, mlt_version, variant="default"):
+    choice = read_choice(project)
+    if choice and choice["backend"] != BACKEND_ID:
+        return Unsupported(f"this production records {choice['backend']} as its backend")
+    compiled = compile_plan(production, sources, variant)
+    if isinstance(compiled, Unsupported):
+        return compiled
+    folder = Path(tempfile.mkdtemp(prefix="mlt-", dir=artifacts))
+    native_path = folder / "timeline.kdenlive"
+    try:
+        native_path.write_text(mapper.generate(compiled[0], sources, kdenlive_version, mlt_version))
+        observed = read_native(native_path)
+    except (OSError, ValueError, KeyError, SystemExit) as error:
+        return {"ok": False, "artifacts": [str(folder)], "readback": None, "reason": str(error)}
+    result = verify(production, {"sources": sources, "variant": variant, "saved": observed})
+    return {"ok": result["ok"], "artifacts": [str(native_path)], "readback": result, "mode": "render"}

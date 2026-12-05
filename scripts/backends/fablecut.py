@@ -77,7 +77,10 @@ def plan(element):
 
 def compile_plan(production, sources, variant="default"):
     """Read canonical elements, checking the media and rejecting unmapped properties before staging."""
-    rows = pm.elements(production, variant)
+    try:
+        rows = pm.elements(production, variant)
+    except pm.ProductionError as error:
+        return Unsupported(str(error))
     scope = production if variant == "default" else production["variants"][variant]
     output = {"name": scope.get("name") or production.get("name") or "Production",
               "width": scope["width"], "height": scope["height"], "fps": float(pm.scope_rate(scope, production)),
@@ -152,9 +155,10 @@ def build(production, *, sources, project, artifacts, app, variant="default"):
     try:
         driver.roundtrip(app, opened_dir, compiled)
         media_dir = opened_dir / "editor" / "media"
-        for media in production.get("media", []):
-            source = Path(sources) / media["file"]
-            target = media_dir / media["file"]
+        files = {Path(media["file"]): media for media in production.get("media", [])}
+        for relative, media in files.items():
+            source = Path(sources) / relative
+            target = media_dir / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             with source.open("rb") as src, target.open("xb") as dst:
                 shutil.copyfileobj(src, dst)
