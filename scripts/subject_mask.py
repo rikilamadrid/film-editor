@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Subject matte and cut-out of a still or a video frame, with Apple Vision, independent of Adobe (SPLICE 87).
 
-  subject_mask.py isolate IMAGE [--person] [--max-edge 2560] [--json]
+  subject_mask.py isolate IMAGE [--person] [--max-edge 2560] [--refresh] [--json]
   subject_mask.py isolate --video CLIP --at SECONDS [--person] [--json]
-  subject_mask.py check MATTE_OR_CUTOUT.png [--json]          measure a matte or RGBA cut-out made anywhere
+  subject_mask.py check MATTE_OR_CUTOUT.png [--json]          measure an RGBA cut-out (or an opaque grey matte) made anywhere
 
 `isolate` runs scripts/subject_mask.swift (compiled once by swift_tools.py; macOS 14+ for foreground instance masks,
 person segmentation otherwise) and caches the result by content hash in <data home>/cache/subject_mask/<key>/:
@@ -46,7 +46,11 @@ class SubjectError(Exception):
 
 
 class SubjectRefused(Exception):
-    """No usable subject (exit 2)."""
+    """No usable subject (exit 2). cacheable: False when the refusal followed a tool error and may be transient."""
+
+    def __init__(self, msg, cacheable=True):
+        super().__init__(msg)
+        self.cacheable = cacheable
 
 
 # ====================================================================== PNG (standard library; fixtures and fallbacks)
@@ -140,12 +144,13 @@ def _grid_dims(w, h, cols):
 
 
 def load_grid(path, channel="alpha", cols=GRID_COLS):
-    """channel: alpha (the A of an RGBA cut-out, or a grey matte's value), luma (brightness of a photograph)."""
+    """channel: alpha (the A channel of an RGBA cut-out: an image without real transparency is refused), matte (a grey
+    matte's value, or the alpha of a cut-out), luma (brightness of a photograph)."""
     path = Path(path)
     w, h = image_size(path)
     gc, gr = _grid_dims(w, h, cols)
     if shutil.which("ffmpeg"):
-        fmt = "rgba" if channel == "alpha" else "gray"
+        fmt = "rgba" if channel in ("alpha", "matte") else "gray"
         r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-vf", f"scale={gc}:{gr}:flags=area,format={fmt}",
                             "-frames:v", "1", "-f", "rawvideo", "-"], capture_output=True)
         if r.returncode or len(r.stdout) < gc * gr * (4 if fmt == "rgba" else 1):
@@ -153,7 +158,9 @@ def load_grid(path, channel="alpha", cols=GRID_COLS):
         b = r.stdout
         if fmt == "rgba":
             vals = [b[i * 4 + 3] / 255 for i in range(gc * gr)]
-            if all(v >= 0.999 for v in vals):          # an opaque PNG: a grey matte saved as RGB(A)
+            if all(v >= 0.999 for v in vals):          # no transparency: a cut-out is refused, a grey matte is read by value
+                if channel == "alpha":
+                    raise SubjectRefused(f"{path.name} has no transparency: a cut-out needs a real alpha channel (an opaque image would cover the title)")
                 vals = [(b[i * 4] + b[i * 4 + 1] + b[i * 4 + 2]) / 765 for i in range(gc * gr)]
         else:
             vals = [b[i] / 255 for i in range(gc * gr)]
@@ -161,13 +168,19 @@ def load_grid(path, channel="alpha", cols=GRID_COLS):
     if path.suffix.lower() != ".png":
         raise SubjectError(f"reading {path.name} needs ffmpeg")
     w, h, ch, px = read_png(path)
+    if channel == "alpha" and (ch in (1, 3) or all(px[i] == 255 for i in range(ch - 1, len(px), ch))):
+        raise SubjectRefused(f"{path.name} has no transparency: a cut-out needs a real alpha channel (an opaque image would cover the title)")
+    if channel == "matte" and ch in (2, 4) and all(px[i] == 255 for i in range(ch - 1, len(px), ch)):
+        ch_alpha = False
+    else:
+        ch_alpha = ch in (2, 4)
     sums, counts = [0.0] * (gc * gr), [0] * (gc * gr)
     for y in range(h):
         gy = y * gr // h
         for x in range(w):
             i = (y * w + x) * ch
-            if channel == "alpha":
-                v = px[i + ch - 1] if ch in (2, 4) else px[i] if ch == 1 else sum(px[i:i + 3]) / 3
+            if channel in ("alpha", "matte"):
+                v = px[i + ch - 1] if ch_alpha else px[i] if ch <= 2 else sum(px[i:i + 3]) / 3
             else:
                 v = px[i] if ch <= 2 else 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]
             j = gy * gc + x * gc // w
@@ -232,7 +245,7 @@ def _swift_runner(image, out_dir, person, max_edge):
     except (ValueError, IndexError):
         rep = None
     if r.returncode == 2 and rep:
-        raise SubjectRefused(rep.get("refused", "no subject found"))
+        raise SubjectRefused(rep.get("refused", "no subject found"), cacheable=not rep.get("after_error"))
     if r.returncode or not rep:
         raise SubjectError(f"subject_mask.swift failed ({r.returncode}): {(r.stderr or r.stdout or '').strip()[-400:]}")
     return rep
@@ -246,16 +259,19 @@ def tool_hash():
     return h.hexdigest()[:12]
 
 
-def isolate(image, person=False, max_edge=2560, runner=None, cache=None):
+def isolate(image, person=False, max_edge=2560, runner=None, cache=None, refresh=False):
     """Report dict of the subject of IMAGE (cached by content). runner(image, out_dir, person, max_edge) -> raw report,
-    writing photo.jpg, matte.png and cutout.png into out_dir; default: the Swift helper. Raises SubjectRefused."""
+    writing photo.jpg, matte.png and cutout.png into out_dir; default: the Swift helper. Raises SubjectRefused.
+    refresh: ignore (and replace) a cached result. A refusal that followed a tool error is never cached."""
     image = Path(image).expanduser()
     if not image.is_file():
         raise SubjectError(f"image not found: {image}")
-    key = hashlib.sha256(image.read_bytes() + f"|{tool_hash()}|{int(person)}|{max_edge}".encode()).hexdigest()[:20]
+    data = image.read_bytes()
+    src_sha = hashlib.sha256(data).hexdigest()
+    key = hashlib.sha256(data + f"|{tool_hash()}|{int(person)}|{max_edge}".encode()).hexdigest()[:20]
     root = Path(cache) if cache else cache_root()
     d = root / key
-    if (d / "report.json").is_file():
+    if not refresh and (d / "report.json").is_file():
         rep = json.loads((d / "report.json").read_text())
         if rep.get("refused"):
             raise SubjectRefused(rep["refused"])
@@ -267,35 +283,51 @@ def isolate(image, person=False, max_edge=2560, runner=None, cache=None):
         try:
             raw = (runner or _swift_runner)(image, tmp, person, max_edge)
         except SubjectRefused as e:
-            tmp.mkdir(exist_ok=True)
-            (tmp / "report.json").write_text(json.dumps({"refused": str(e), "source_image": str(image.resolve())}))
-            _publish(tmp, d)
+            if e.cacheable:
+                tmp.mkdir(exist_ok=True)
+                (tmp / "report.json").write_text(json.dumps({"refused": str(e), "source_image": str(image.resolve())}))
+                _publish(tmp, d, refresh)
             raise
         for name in ("photo.jpg", "matte.png", "cutout.png"):
             if not (tmp / name).is_file():
                 raise SubjectError(f"the mask helper did not write {name}")
         rep = finish_report(raw, tmp / "matte.png")
-        rep.update({"source_image": str(image.resolve()), "key": key, "tool": tool_hash()})
+        rep.update({"source_image": str(image.resolve()), "source_sha256": src_sha, "key": key, "tool": tool_hash()})
         try:
             quality(rep)
         except SubjectRefused as e:
+            if raw.get("fallback_reason"):             # the person route after an instance-mask error: may be transient
+                raise SubjectRefused(str(e), cacheable=False) from None
             (tmp / "report.json").write_text(json.dumps({"refused": str(e), "source_image": str(image.resolve()), "measured": rep}))
             for name in ("photo.jpg", "matte.png", "cutout.png"):
                 (tmp / name).unlink(missing_ok=True)
-            _publish(tmp, d)
+            _publish(tmp, d, refresh)
             raise
         (tmp / "report.json").write_text(json.dumps(rep, indent=1))
-        _publish(tmp, d)
+        _publish(tmp, d, refresh)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     rep = json.loads((d / "report.json").read_text())
+    if rep.get("refused"):                             # a concurrent run published a refusal first
+        raise SubjectRefused(rep["refused"])
     return _absolute(rep, d)
 
 
-def _publish(tmp, d):
-    if d.exists():
-        shutil.rmtree(d, ignore_errors=True)
-    os.replace(tmp, d)
+def _publish(tmp, d, replace=False):
+    """Move a finished result into place. Results are content-addressed, so when another process published the same key
+    first, its copy is kept and ours dropped; replace (refresh) moves the old one aside before swapping."""
+    if replace and d.exists():
+        old = d.with_name(f".old-{d.name}-{os.getpid()}")
+        try:
+            os.replace(d, old)
+            shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            pass
+    try:
+        os.replace(tmp, d)
+    except OSError:
+        if not (d / "report.json").is_file():
+            raise SubjectError(f"cannot publish the subject cache entry {d}") from None
 
 
 def _absolute(rep, d):
@@ -311,7 +343,7 @@ def finish_report(raw, matte):
            if raw.get(k) is not None}
     if rep.get("source") not in ("vision-instance", "vision-person"):
         raise SubjectError(f"unknown mask source {rep.get('source')!r}")
-    m = measure(load_grid(matte, "alpha"))
+    m = measure(load_grid(matte, "matte"))
     rep["measured"] = m
     rep["warnings"] = []
     if rep.get("coverage") is None:
@@ -325,20 +357,27 @@ def finish_report(raw, matte):
     return rep
 
 
-def supplied(cutout, photo=None):
-    """A report for a cut-out made elsewhere (Photoshop, a designer, a test): measured from its alpha."""
+def supplied(cutout, photo=None, matte_ok=False):
+    """A report for a cut-out made elsewhere (Photoshop, a designer, a test): measured from its alpha channel; an image
+    without transparency is refused. matte_ok (the `check` command only): an opaque grey matte is measured by value."""
     cutout = Path(cutout).expanduser()
     if not cutout.is_file():
         raise SubjectError(f"cut-out not found: {cutout}")
-    g = load_grid(cutout, "alpha")
+    kind = "cutout"
+    try:
+        g = load_grid(cutout, "alpha")
+    except SubjectRefused:
+        if not matte_ok:
+            raise
+        g, kind = load_grid(cutout, "matte"), "matte"
     m = measure(g)
     w, h = g.src_size
     if photo is not None:
         pw, ph = image_size(photo)
         if (pw, ph) != (w, h):
             raise SubjectError(f"the cut-out ({w}x{h}) and the photograph ({pw}x{ph}) differ in size: they must register exactly")
-    rep = {"source": "supplied", "w": w, "h": h, **m, "faces": [], "cutout": str(cutout), "photo": str(photo) if photo else None,
-           "warnings": []}
+    rep = {"source": "supplied", "kind": kind, "w": w, "h": h, **m, "faces": [], "photo": str(photo) if photo else None,
+           ("cutout" if kind == "cutout" else "matte"): str(cutout), "warnings": []}
     return quality(rep)
 
 
@@ -387,6 +426,7 @@ def main(argv=None):
     i.add_argument("--at", type=float)
     i.add_argument("--person", action="store_true", help="people only (VNGeneratePersonSegmentationRequest)")
     i.add_argument("--max-edge", type=int, default=2560)
+    i.add_argument("--refresh", action="store_true", help="run Vision again even when a cached result (or refusal) exists")
     i.add_argument("--json", action="store_true")
     c = sub.add_parser("check")
     c.add_argument("png")
@@ -394,14 +434,14 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         if a.cmd == "check":
-            _show(supplied(a.png), a.json)
+            _show(supplied(a.png, matte_ok=True), a.json)
             return 0
         if bool(a.image) == bool(a.video):
             ap.error("give IMAGE or --video CLIP --at SECONDS")
         if a.video and a.at is None:
             ap.error("--video needs --at SECONDS")
         image = extract_frame(a.video, a.at) if a.video else a.image
-        _show(isolate(image, person=a.person, max_edge=a.max_edge), a.json)
+        _show(isolate(image, person=a.person, max_edge=a.max_edge, refresh=a.refresh), a.json)
         return 0
     except SubjectRefused as e:
         print(f"refused: {e}", file=sys.stderr)

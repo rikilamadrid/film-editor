@@ -106,7 +106,7 @@ def fake_runner(coverage=None, faces=(), refuse=None, calls=None, mask=None):
             for x in range(w):
                 cut += bytes((10, 20, 30, int(fn((x + 0.5) / w, (y + 0.5) / h) * 255)))
         sm.write_png(out / "cutout.png", w, h, cut, 4)
-        m = sm.measure(sm.load_grid(out / "matte.png"))
+        m = sm.measure(sm.load_grid(out / "matte.png", "matte"))
         return {"source": "vision-person" if person else "vision-instance", "w": w, "h": h,
                 "coverage": m["coverage"] if coverage is None else coverage, "bbox": m["bbox"], "edge_ratio": m["edge_ratio"],
                 "instances": 1, "faces": [list(f) for f in faces]}
@@ -147,7 +147,7 @@ class MaskLayer(unittest.TestCase):
         p = matte_png(WORK["tmp"] / "disc.png", 200, 100, lambda fx, fy: 1.0 if math.hypot((fx - 0.5) * 2, fy - 0.5) < 0.3 else 0.0)
         w, h, ch, px = sm.read_png(p)
         self.assertEqual((w, h, ch, len(px)), (200, 100, 1, 20000))
-        m = sm.measure(sm.load_grid(p, cols=200))
+        m = sm.measure(sm.load_grid(p, "matte", cols=200))
         self.assertAlmostEqual(m["coverage"], math.pi * 30 * 30 / 20000, delta=0.01)
         self.assertAlmostEqual(m["bbox"][0], 0.35, delta=0.02)
         self.assertAlmostEqual(m["bbox"][3], 0.6, delta=0.03)
@@ -225,6 +225,86 @@ class MaskLayer(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             self.assertEqual(sm.main(["check", str(c), "--json"]), 0)
         self.assertEqual(json.loads(out.getvalue())["source"], "supplied")
+
+    # ---- review regressions
+    def test_an_opaque_image_is_never_accepted_as_a_cutout(self):
+        p, _ = fixtures()                                   # the RGB photograph itself, no alpha channel
+        with self.assertRaises(sm.SubjectRefused) as e:
+            sm.supplied(p, p)
+        self.assertIn("transparency", str(e.exception))
+        opaque = WORK["tmp"] / "opaque-rgba.png"            # RGBA, but every pixel opaque
+        sm.write_png(opaque, 480, 320, bytes([120, 90, 60, 255]) * (480 * 320), 4)
+        with self.assertRaises(sm.SubjectRefused):
+            sm.supplied(opaque, p)
+        grey = matte_png(WORK["tmp"] / "grey-matte.png", 120, 80, lambda fx, fy: 1.0 if abs(fx - 0.5) < 0.2 else 0.0)
+        with self.assertRaises(sm.SubjectRefused):
+            sm.supplied(grey)
+        rep = sm.supplied(grey, matte_ok=True)              # only `check` reads an opaque grey matte by value
+        self.assertEqual(rep["kind"], "matte")
+        self.assertAlmostEqual(rep["coverage"], 0.4, delta=0.03)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(sm.main(["check", str(grey), "--json"]), 0)
+
+    def test_a_refusal_after_a_tool_error_is_not_cached_and_refresh_reruns(self):
+        src, _ = figure_pair(WORK["tmp"] / "transient", "t")
+        calls, cache = [], WORK["tmp"] / "cache-e"
+
+        def flaky(image, out, person, max_edge):
+            calls.append(1)
+            raise sm.SubjectRefused("no subject found: the vision-person mask is empty", cacheable=False)
+        for _ in range(2):
+            with self.assertRaises(sm.SubjectRefused):
+                sm.isolate(src, runner=flaky, cache=cache)
+        self.assertEqual(len(calls), 2, "a refusal that followed an error is retried")
+        mask_after_error = fake_runner(mask=lambda fx, fy: 1.0 if fx > 0.02 else 0.0)
+
+        def fell_back(image, out, person, max_edge):
+            calls.append(1)
+            return dict(mask_after_error(image, out, person, max_edge), source="vision-person", fallback_reason="instance mask failed")
+        for _ in range(2):
+            with self.assertRaises(sm.SubjectRefused):
+                sm.isolate(src, runner=fell_back, cache=cache)
+        self.assertEqual(len(calls), 4)
+        sm.isolate(src, runner=fake_runner(calls=calls), cache=cache)
+        sm.isolate(src, runner=fake_runner(calls=calls), cache=cache)
+        self.assertEqual(len(calls), 5)
+        rep = sm.isolate(src, runner=fake_runner(calls=calls), cache=cache, refresh=True)
+        self.assertEqual(len(calls), 6, "refresh runs the helper again")
+        self.assertTrue(Path(rep["cutout"]).is_file())
+
+    def test_a_concurrent_publish_of_the_same_key_is_not_an_error(self):
+        src, _ = figure_pair(WORK["tmp"] / "race", "race")
+        cache = WORK["tmp"] / "cache-f"
+        first = sm.isolate(src, runner=fake_runner(), cache=cache)
+        key_dir = Path(first["report"]).parent
+
+        def racer(image, out, person, max_edge):    # another process finished first: the key now exists
+            return fake_runner()(image, out, person, max_edge)
+        real = sm.Path.is_file
+        orig_publish = sm._publish
+        try:
+            sm._publish = lambda tmp, d, replace=False: orig_publish(tmp, d, False)
+            # bypass the cache read once so this run computes and collides with the published entry
+            sm.Path.is_file = lambda self: False if self == key_dir / "report.json" and not getattr(sm, "_seen", False) and not setattr(sm, "_seen", True) else real(self)
+            rep = sm.isolate(src, runner=racer, cache=cache)
+        finally:
+            sm.Path.is_file = real
+            sm._publish = orig_publish
+            if hasattr(sm, "_seen"):
+                delattr(sm, "_seen")
+        self.assertEqual(rep["report"], first["report"])
+        self.assertFalse([p for p in cache.iterdir() if p.name.startswith(".")], "no temporary folder is left behind")
+
+    def test_the_swift_helper_builds_without_float16(self):
+        src = (ROOT / "scripts" / "subject_mask.swift").read_text()
+        self.assertNotIn("Float16(", src, "Float16 is unavailable on Intel Macs")
+        if DARWIN and shutil.which("swiftc"):
+            r = subprocess.run(["swiftc", "-typecheck", str(ROOT / "scripts" / "subject_mask.swift"), "-target", "x86_64-apple-macos14"],
+                               capture_output=True, text=True)
+            if "no such module" in r.stderr or "unable to load standard library" in r.stderr:
+                self.skipTest("this SDK cannot typecheck for x86_64")
+            self.assertEqual(r.returncode, 0, r.stderr[-600:])
 
 
 # ====================================================================== components
@@ -335,6 +415,35 @@ class Components(unittest.TestCase):
         bad.write_text(json.dumps({"refused": "no subject found"}))
         with self.assertRaises(mk.KitError):
             build("cutout_depth", {"subject": str(bad)})
+
+    # ---- review regressions
+    def test_an_opaque_cutout_is_refused_by_the_components(self):
+        p, _ = fixtures()
+        for comp in ("type_behind", "cutout_depth"):
+            with self.subTest(comp), self.assertRaises(mk.KitError) as e:
+                build(comp, {"text": "Summer road", "image": str(p), "cutout": str(p)})
+            self.assertIn("transparency", str(e.exception))
+
+    def test_a_multi_frame_detections_file_needs_a_time_and_uses_only_that_frame(self):
+        det = WORK["tmp"] / "dets-multi.jsonl"
+        det.write_text("\n".join(json.dumps(x) for x in (
+            {"clip": "a", "t": 0.0, "faces": [[0.05, 0.05, 0.1, 0.1, 0.9], [0.8, 0.05, 0.1, 0.1, 0.9]], "humans": []},
+            {"clip": "a", "t": 2.0, "faces": [[0.45, 0.15, 0.1, 0.2, 0.9]], "humans": []})) + "\n")
+        with self.assertRaises(mk.KitError) as e:
+            build("type_behind", self.content(detections=str(det)))
+        self.assertIn("detections_t", str(e.exception))
+        k, _ = build("type_behind", self.content(detections=str(det), detections_t=1.9))
+        self.assertEqual(k.meta["honesty"]["subject"]["faces"], 1, "only the nearest frame's faces")
+
+    def test_a_stale_subject_report_for_another_image_is_refused(self):
+        src, _ = figure_pair(WORK["tmp"] / "stale", "stale")
+        other, _ = figure_pair(WORK["tmp"] / "stale", "other", head=(0.3, 0.3, 0.1))
+        rep = sm.isolate(src, runner=fake_runner(), cache=WORK["tmp"] / "cache-g")
+        with self.assertRaises(mk.KitError) as e:
+            build("cutout_depth", {"subject": rep["report"], "image": str(other)})
+        self.assertIn("another image", str(e.exception))
+        k, _ = build("cutout_depth", {"subject": rep["report"], "image": str(src)})
+        self.assertEqual(k.meta["honesty"]["subject"]["mask_source"], "vision-instance")
 
 
 # ====================================================================== macOS: Vision and the renderer
