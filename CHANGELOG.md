@@ -6,6 +6,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
+## Unreleased
+
+### Added (increment 07, native portability and fallbacks)
+
+- `scripts/portability.py`: portability audit of a production's Premiere references, a hashed portable manifest, unique-match relink planning (ambiguous and absent files are listed, never guessed) and a capability matrix naming which stages run without which tools, with each fallback.
+
 ## 1.17.0 — 2026-12-05
 
 ### Added (factual integrity as a production gate)
