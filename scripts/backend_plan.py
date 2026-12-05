@@ -43,14 +43,14 @@ HERE = Path(__file__).resolve().parent
 SKILL = HERE.parent
 sys.path.insert(0, str(HERE))
 import production_model as pm  # noqa: E402
+from backends import ROLES, ROUTES, STATUS, TECHNICAL_STATUS  # noqa: E402
 
 MANIFESTS = SKILL / "references" / "backends"
 SCHEMA = "splice87.backend/1"
 CHOICE_SCHEMA = "splice87.backend-choice/1"
-VALIDATION = ("researched", "implemented", "synthetic-tested", "render-validated", "native-tested", "production-proven")
+VALIDATION = TECHNICAL_STATUS
 VRANK = {v: i for i, v in enumerate(VALIDATION)}
 KINDS = ("editor", "compositor", "creative-engine", "exporter")
-ROLES = ("editor", "engine", "compositor", "import")
 ROLE_OF_KIND = {"editor": "editor", "creative-engine": "engine", "compositor": "compositor", "exporter": "import"}
 PRIMARY_ROLES = ("editor",)                     # only an editor can be the production's backend
 ENGINE_ROLES = ("engine", "compositor")
@@ -112,13 +112,25 @@ def validate_manifest(m):
             probs.append(f"{o.get('op')}: editability must be one of {', '.join(pm.EDITABILITY)}")
         if o.get("validation") not in VRANK:
             probs.append(f"{o.get('op')}: validation must be one of {', '.join(VALIDATION)}")
-        if not o.get("evidence"):
+        evidence = o.get("evidence")
+        if not isinstance(evidence, list) or not evidence or not all(isinstance(item, str) and item for item in evidence):
             probs.append(f"{o.get('op')}: a status needs its evidence")
+        if "route" in o and o["route"] not in ROUTES[:-1]:
+            probs.append(f"{o.get('op')}: route must describe a supported execution method")
+        if "approval" in o:
+            approval = o["approval"]
+            if not isinstance(approval, dict) or approval.get("status") != STATUS[-1] or not approval.get("evidence"):
+                probs.append(f"{o.get('op')}: director-approved status requires its own evidence")
     for o in ops.get("unsupported", []):
         if not o.get("reason"):
             probs.append(f"unsupported {o.get('op')}: needs a reason")
         if o.get("op") in seen:
             probs.append(f"{o.get('op')} is both supported and unsupported")
+        if o.get("route", "unavailable") != "unavailable":
+            probs.append(f"{o.get('op')}: unsupported operations have an unavailable route")
+        if "alternatives" in o and (not isinstance(o["alternatives"], list)
+                                    or not all(isinstance(option, str) and option for option in o["alternatives"])):
+            probs.append(f"{o.get('op')}: alternatives must be a list of non-empty strings")
     for d in m.get("dependencies", []):
         if not (d.get("name") and isinstance(d.get("detect"), dict) and "required" in d and d.get("licence")):
             probs.append(f"dependency {d.get('name')}: needs name, required, detect and licence")
@@ -400,7 +412,7 @@ def resolve(rows, manifests, avail, primary, min_validation="implemented"):
 
     def done(base, backend, placed_by, e, note):
         res.append({**base, "backend": backend, "placed_by": placed_by, "editability": e["editability"],
-                    "validation": e["validation"], "note": note, "warning": _warn(e)})
+                    "validation": e["validation"], "route": e.get("route"), "note": note, "warning": _warn(e)})
 
     for r in rows:
         floor = pm.EDITABILITY_RANK.get(r["editability"]) if r["editability"] else None

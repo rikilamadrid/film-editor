@@ -185,14 +185,16 @@ def version_is_consistent():
 
 # ---------------------------------------------------------------- scripts
 
-LOCAL = ({p.stem for p in SCRIPTS.glob("*.py")} | {p.stem for p in (ROOT / "tests").glob("*.py")}   # tests share fe_testkit
+LOCAL = ({p.stem for p in SCRIPTS.glob("*.py")} | {p.parent.name for p in SCRIPTS.glob("*/__init__.py")}
+         | {p.stem for p in (ROOT / "tests").glob("*.py")}   # tests share fe_testkit
          | {p.stem for p in (ROOT / "tools").glob("*.py")})   # maintainer tools (release gate)
 
 
 @case
 def scripts_compile_and_import_only_stdlib():
     bad = []
-    for p in sorted([*SCRIPTS.glob("*.py"), *(ROOT / "tests").glob("*.py")]):
+    packages = [source for init in SCRIPTS.glob("*/__init__.py") for source in init.parent.rglob("*.py")]
+    for p in sorted([*SCRIPTS.glob("*.py"), *packages, *(ROOT / "tests").glob("*.py")]):
         compile(p.read_text(), str(p), "exec")
         for m in re.finditer(r"^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w., ]+))", p.read_text(), re.M):
             names = [m.group(1)] if m.group(1) else [x.strip().split(" ")[0] for x in m.group(2).split(",")]

@@ -87,13 +87,22 @@ class Manifests(unittest.TestCase):
             self.assertEqual(m["id"], bid)
 
     def test_status_words_are_exactly_the_vocabulary(self):
-        self.assertEqual(bp.VALIDATION, ("researched", "implemented", "synthetic-tested", "render-validated",
-                                         "native-tested", "production-proven"))
+        self.assertEqual(bp.VALIDATION, ("researched", "implemented", "fake-connector-tested", "synthetic-tested",
+                                         "render-validated", "native-tested", "production-proven"))
         used = set()
         for m in bp.load_manifests().values():
             used |= {o["validation"] for o in m["ops"]["supported"]}
             used |= {c["validation"] for k in ("native_editing", "rendering") for c in m[k]}
         self.assertLessEqual(used, set(bp.VALIDATION))
+
+    def test_route_and_approval_evidence_are_validated_independently(self):
+        manifest = bp.load_manifests()["premiere-native"]
+        op = manifest["ops"]["supported"][0]
+        op.update(route="mcp", approval={"status": "director-approved", "evidence": ["record.json"]})
+        self.assertEqual(bp.validate_manifest(manifest), [])
+        op.update(route="unavailable", approval={"status": "director-approved"})
+        self.assertTrue(any("approval" in p or "director-approved" in p for p in bp.validate_manifest(manifest)))
+        self.assertTrue(any("route" in p for p in bp.validate_manifest(manifest)))
 
     def test_nothing_is_claimed_production_proven_without_evidence(self):
         for m in bp.load_manifests().values():
