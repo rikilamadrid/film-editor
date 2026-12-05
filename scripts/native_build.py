@@ -852,6 +852,7 @@ class Builder:
         self.max_ops = max(0, int(getattr(args, "max_ops", 0) or 0))
         self.ckpt_every = max(0, int(getattr(args, "checkpoint_every", 0) or 0))
         self.ckpt_mark = 0                       # ops at the last checkpoint
+        self.confirmed_removals = set()
         self.last_level = None
         self.stats = CallStats()
         self.progress = progress or Progress(None, len(vids) + len(auds), every=0, stream=None)
@@ -993,7 +994,8 @@ class Builder:
         clip_ids = removal_inventory if removal_inventory is not None else (cid for _, cid, _ in placed)
         self.j.append(ev="checkpoint", why=why, ops=self.ops, placed=len(placed), verified=True, saved=bool(saved),
                       save=saved, fingerprint=fingerprint, clipIds=sorted(map(str, clip_ids)),
-                      removedIds=sorted(map(str, removed_ids)))
+                      removedIds=sorted(map(str, self.confirmed_removals.union(removed_ids))),
+                      removalPhase=removal_inventory is not None)
         self.check_journal_on_disk()
         self.ckpt_mark = self.ops
 
@@ -1074,8 +1076,9 @@ class Builder:
             return
         have = {str(c["clipId"]) for c in self.actual()}
         planned_later = set()
-        if cp.get("removedIds"):
-            after = self.j.records[self.j.records.index(cp) + 1:]
+        if cp.get("removalPhase") or cp.get("removedIds"):
+            index = next(i for i, record in reversed(list(enumerate(self.j.records))) if record is cp)
+            after = self.j.records[index + 1:]
             planned_later = {str(r["clipId"]) for r in after if r.get("ev") == "intent"
                              and str(r.get("key", "")).startswith("u:rm:") and r.get("clipId") is not None}
         gone = [cid for cid in cp.get("clipIds", []) if cid not in have and cid not in planned_later]
@@ -2164,6 +2167,7 @@ class Builder:
         self.setup_tracks(vt, at, nv, na, first=first)
         targets = diff["removed"] + diff["changed"] + diff["moved"]
         removed_ids = {mapping[f"{k[0]}:{k[1]}"] for k in targets} - live.keys()
+        self.confirmed_removals.update(removed_ids)
         for k in targets:
             cid = mapping[f"{k[0]}:{k[1]}"]
             self.boundary([], removal_inventory=live, removed_ids=removed_ids)
@@ -2174,6 +2178,7 @@ class Builder:
             self.claimed.discard(cid)
             live.pop(cid, None)
             removed_ids.add(cid)
+            self.confirmed_removals.add(cid)
         if targets:
             self.boundary([], removal_inventory=live, removed_ids=removed_ids)
 

@@ -519,6 +519,18 @@ class ImportBatching(Base):
 
 
 class CheckpointPolicy(unittest.TestCase):
+    def test_first_dispatched_removal_can_reconcile_after_a_saved_removal_checkpoint(self):
+        journal = nb.Journal(None)
+        journal.append(ev="checkpoint", verified=True, saved=True, removalPhase=True, removedIds=[],
+                       clipIds=["old", "kept"])
+        journal.intent("u:rm:video:old", clipId="old")
+        fake = mock.Mock(j=journal)
+        fake.actual.return_value = [{"clipId": "kept"}]
+        nb.Builder.check_resume_checkpoint(fake)
+        fake.actual.return_value = []
+        with self.assertRaisesRegex(nb.BuildError, "checkpoint mismatch"):
+            nb.Builder.check_resume_checkpoint(fake)
+
     def test_caps_follow_host_memory_and_timeline_scale(self):
         self.assertEqual(nb.checkpoint_limits(120, None), (25, 25))
         self.assertEqual(nb.checkpoint_limits(120, 24 * 1024), (50, 50))
