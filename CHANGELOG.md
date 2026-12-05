@@ -8,6 +8,10 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+### Added (increment 05, storage and retention)
+
+- `scripts/retention.py`: latest validated version plus rollback, reversible hold of superseded files, purge only against a verified independent copy, optional automatic hold on validation, protection of shared, referenced, recent, symlinked and git-tree files, lease and volume guards, and a gate. `scripts/cache_watch.py`: read-only free-space and Adobe cache monitor with a pause gate. `production_roots.py default` never falls back to an internal root while an external root is unusable (opt-in `allow_fallback`).
+
 ### Added (factual integrity as a production gate)
 
 - `fact_check.py` classes every finding (contradiction, unresolved, illustrative, exception). `native_build.py` checks claims against `facts-inventory.json` (or `--facts`) before assembly: a contradiction stops the build before any native call, unresolved evidence is journaled. `delivery.py` definitive delivery needs `factual_integrity` (plan and inventory, checked at the definitive stage where unresolved evidence also fails) or a documented `not_applicable`; per-item `fact_exceptions` waive one finding and are listed as exceptions, never passes.
