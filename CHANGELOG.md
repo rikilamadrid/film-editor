@@ -8,6 +8,10 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+### Added (orchestration)
+
+- `references/orchestration.md`: two new sections. "Keep the orchestrator productive" covers independent work while workers and renders run, bounded waits, incremental delivery, and stall detection from actual CPU and output growth. "Checkpoints and usage limits" is a host-independent protocol that uses the existing `session.py task` and `handoff` records. It covers checkpoint contents and triggers, behavior at 20/10/5% remaining when the host reports usage (never estimated), and resuming from files in Claude Code or Codex.
+
 ### Added (acceptance-gap audit of issue #47)
 
 - Orchestration is operational: `orchestrate_plan.py dispatch/next/start/done/fail/status` with host detection (Claude Code, Codex, none), host-native delegation instructions, a sequential fallback when delegation is unavailable and a run view `orchestration/1` for Studio Experience. It delegates routing to `session.py` instead of duplicating it: model and effort come from `session.phase_route` (harness-discovered `--routing`, `unknown` otherwise; no built-in model names), the worker cap is the session phase's `max_workers`, and every worker is recorded only through `session.py task dispatch` / `complete-worker`, so the per-phase cap and output-ownership checks apply. Progress is derived from the session task ledger; the plan file stores no progress. Interface change: `dispatch` now needs `--project` (and takes `--phase`, `--routing`); `start`/`done`/`fail` take the project from the plan file (`--project` is only a consistency check), and the plan file no longer holds a status.
