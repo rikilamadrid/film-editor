@@ -1601,7 +1601,9 @@ def footage_asset(k, item, tag="clip"):
     with open(src, "rb") as fh:
         head = fh.read(1 << 20)
     h = hashlib.sha1(head + f"|{src.stat().st_size}|{t_in:.4f}".encode()).hexdigest()[:10]
-    rel = f"assets/{tag}-{src.stem[:24]}-{h}"
+    k.footage = getattr(k, "footage", {})
+    slot = len(k.footage)                                # one record per slot: the same clip and in-point twice still plays twice
+    rel = f"assets/{tag}-{src.stem[:24]}-{h}-s{slot}"
     d = k.out / rel
     d.mkdir(parents=True, exist_ok=True)
     poster = d / "poster.jpg"
@@ -1615,7 +1617,7 @@ def footage_asset(k, item, tag="clip"):
     if rec["audio"] and not info["audio"]:
         k.warnings.append(f"{src.name}: audio asked but the clip has no audio stream")
         rec["audio"] = False
-    k.footage = getattr(k, "footage", {})
+    rec["slot"] = slot
     k.footage[rec["poster"]] = rec
     k.meta.setdefault("assets", []).append({"role": tag, "source": rec["source"], "copy": rel, "size": [w, hh], "kind": "video frames"})
     return rec["poster"], w, hh
@@ -1638,25 +1640,47 @@ def attach_footage(k, cards, end):
         rec = recs.get(L.get("image"))
         if not rec:
             continue
-        if "start_f" not in rec:
+        if "start_f" not in rec:                         # planned now; decoded by decode_footage (after the storage claim)
             start = max(0, k.f(c["t"]))
             want = max(1, k.f(end) - start + 1)
             avail = int((rec["src_duration"] - rec["in"]) * k.fps + 1e-6)
             n = max(1, min(want, avail))
-            d = k.out / rec["dir"]
-            ff("-ss", f"{rec['in']:.4f}", "-i", rec["source"], "-an", "-vf", f"fps={k.fps},{rec['scale']}", "-frames:v", n,
-               "-q:v", "3", "-start_number", 1, d / "%05d.jpg")
-            got = len(list(d.glob("[0-9]" * 5 + ".jpg")))
-            if got < 1:
-                raise KitError(f"no frames decoded from {rec['source']} at {rec['in']} s")
-            if got < want:
-                k.warnings.append(f"{Path(rec['source']).name}: {got / k.fps:.2f} s of footage for a {want / k.fps:.2f} s slot; "
-                                  f"its last frame holds from {(start + got) / k.fps:.2f} s")
-            rec.update(start_f=start, frames=got, out=round(rec["in"] + got / k.fps, 4), held=got < want)
+            rec.update(start_f=start, want=want, frames=n, out=round(rec["in"] + n / k.fps, 4), held=n < want)
         L["frames"] = f"{rec['dir']}/%05d.jpg"
         L["frameStart"] = rec["start_f"]
         L["frameCount"] = rec["frames"]
         rec.setdefault("layers", []).append(L["id"])
+        rec.setdefault("refs", []).append(L)
+
+
+def footage_estimate(k):
+    """Bytes the planned frame sequences will take (the poster's size per frame, plus a margin)."""
+    tot = 0
+    for rec in getattr(k, "footage", {}).values():
+        if "start_f" in rec and not rec.get("decoded"):
+            tot += int((k.out / rec["poster"]).stat().st_size * 1.1 + 4096) * rec["frames"]
+    return tot
+
+
+def decode_footage(k):
+    """Decode every planned slot's frames into the render's assets; the layers follow what was really decoded."""
+    for rec in getattr(k, "footage", {}).values():
+        if "start_f" not in rec or rec.get("decoded"):
+            continue
+        d = k.out / rec["dir"]
+        ff("-ss", f"{rec['in']:.4f}", "-i", rec["source"], "-an", "-vf", f"fps={k.fps},{rec['scale']}", "-frames:v", rec["frames"],
+           "-q:v", "3", "-start_number", 1, d / "%05d.jpg")
+        got = len(list(d.glob("[0-9]" * 5 + ".jpg")))
+        if got < 1:
+            raise KitError(f"no frames decoded from {rec['source']} at {rec['in']} s")
+        want = rec["want"]
+        if got < want:
+            k.warnings.append(f"{Path(rec['source']).name}: {got / k.fps:.2f} s of footage for a {want / k.fps:.2f} s slot; "
+                              f"its last frame holds from {(rec['start_f'] + got) / k.fps:.2f} s")
+        rec.update(frames=got, out=round(rec["in"] + got / k.fps, 4), held=got < want, decoded=True,
+                   bytes=sum(f.stat().st_size for f in d.iterdir() if f.is_file()))
+        for L in rec["refs"]:
+            L["frameCount"] = got
 
 
 def footage_manifest(k, seq_in=0.0):
@@ -1668,7 +1692,7 @@ def footage_manifest(k, seq_in=0.0):
         t0 = rec["start_f"] / k.fps
         row = {"slot": i, "layers": rec["layers"], "source": rec["source"], "in": rec["in"], "out": rec["out"], "frames": rec["frames"],
                "graphic_t0": round(t0, 4), "graphic_t1": round(t0 + rec["frames"] / k.fps, 4), "fps": k.fps, "src_fps": rec["src_fps"],
-               "frames_dir": rec["dir"], "held_last_frame": rec["held"], "audio": "location item" if rec["audio"] else
+               "frames_dir": rec["dir"], "frames_bytes": rec.get("bytes"), "held_last_frame": rec["held"], "audio": "location item" if rec["audio"] else
                ("muted (clip has audio: set \"audio\": true on the slot for a location item)" if rec["has_audio"] else "none")}
         if rec["src_fps"] and abs(rec["src_fps"] - k.fps) > 0.01:
             row["note"] = f"resampled from {rec['src_fps']} to {k.fps} fps (frames dropped or repeated)"
@@ -3626,13 +3650,22 @@ def _word_rec(w, t0, t1):
     return {"w": w, "t0": t0, "t1": max(t1, t0 + 0.04)}
 
 
+def _utf8(s):
+    """Token bytes joined back into characters (lone surrogate escapes from a split character become the character)."""
+    try:
+        return s.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    except UnicodeEncodeError:
+        return s.encode("utf-8", "replace").decode("utf-8", "replace")
+
+
 def words_from_transcript(path):
     """Word timings from a transcript file. Accepts {"words": [{w|word|text, t0|start, t1|end}]} (or the bare list), and
     whisper.cpp full JSON (-oj -ojf, what transcribe.py keeps in its cache): tokens are merged into words at their
     leading space and timed by the token offsets, which whisper.cpp estimates per token (approximate, not a forced
     alignment). Segment-only timing is refused: it cannot place a word."""
     try:
-        data = json.loads(Path(path).expanduser().read_text(errors="replace"))
+        # whisper.cpp splits a UTF-8 character across tokens: keep the raw bytes (surrogateescape) and join them per word
+        data = json.loads(Path(path).expanduser().read_bytes().decode("utf-8", "surrogateescape"))
     except (OSError, ValueError) as e:
         raise KitError(f"cannot read transcript {path}: {e}")
     if isinstance(data, dict) and isinstance(data.get("words"), list):
@@ -3652,6 +3685,7 @@ def words_from_transcript(path):
         out, cur = [], None
         has_tokens = False
         for seg in data["transcription"]:
+            seg_start = len(out)
             for tok in seg.get("tokens") or []:
                 txt = tok.get("text") or ""
                 off = tok.get("offsets") or {}
@@ -3669,6 +3703,13 @@ def words_from_transcript(path):
             if cur and cur["w"].strip():
                 out.append(cur)
             cur = None
+            mine = out[seg_start:]
+            for x in mine:
+                x["w"] = _utf8(x["w"])
+            said = _utf8(seg.get("text") or "").split()       # the segment's text is whole characters: trust it word for word
+            if any("\ufffd" in x["w"] for x in mine) and len(said) == len(mine):
+                for x, w in zip(mine, said):
+                    x["w"] = w
         if not has_tokens:
             raise KitError("transcript has segment timing only; kinetic words need word timing: whisper.cpp full JSON "
                            "(-oj -ojf, the transcribe.py cache file) or an explicit words list")
@@ -3830,7 +3871,7 @@ def c_kinetic_words(k, ct):
         spread = gap * (n - 1)
         arrive_first, arrive_last = ph[0]["f0"] + KINETIC_ARRIVE_F, ph[-1]["f0"] + KINETIC_ARRIVE_F
         R = int(math.ceil(life.reading_time(n) * k.fps))
-        x0 = max(k.f(ph[-1]["t1"] + KINETIC_LINGER_S), arrive_first + R, arrive_last + 1)
+        x0 = max(k.f(ph[-1]["t1"] + KINETIC_LINGER_S), arrive_first + R, arrive_last + int(math.ceil(life.WORD_MIN_S * k.fps)))
         G = x0 + spread + exit_f
         squeezed = None
         if nxt is not None and G > nxt:
@@ -3856,10 +3897,13 @@ def c_kinetic_words(k, ct):
                "exit": lf["exit"], "relation": lf["relation"], "held_s": round(held, 2), "needs_s": life.reading_time(n)}
         if squeezed:
             rec["note"] = squeezed
-        if held + 1e-6 < life.reading_time(n):
-            short.append(rec)
-            k.warnings.append(f"kinetic_words: \"{rec['phrase']}\" is readable for {held:.1f} s, {n} words need {life.reading_time(n):.1f} s "
-                              "(the next phrase follows; slow the cut or lower max_on_screen)")
+        # the audit's own measure, on this phrase alone: the phrase's reading time and each word's own minimum
+        found = [x for x in life.audit({"fps": k.fps, "frames": 0, "layers": [w["layer"] for w in ph]}) if x["kind"] == "short-hold"]
+        for x in found:
+            short.append(dict(rec, check=x["layer"], detail=x["detail"]))
+        if found:
+            k.warnings.append(f"kinetic_words: \"{rec['phrase']}\": " + "; ".join(x["detail"] for x in found)
+                              + " (the next phrase follows; slow the cut or lower max_on_screen)")
         for r in k._pool:
             if r["layer"] in [w["layer"] for w in ph]:
                 r["exit"] = G / k.fps
@@ -3972,7 +4016,7 @@ def resolve_component(name):
     return name
 
 
-def build(component, style, content, size, fps, out):
+def build(component, style, content, size, fps, out, defer_footage=False):
     name = resolve_component(component)
     comp = COMPONENTS[name]
     opaque = comp["opaque"]
@@ -4008,6 +4052,8 @@ def build(component, style, content, size, fps, out):
         raise KitError("ground must be flat or paper")
     end = comp["fn"](k, content)
     k.end(end)
+    if not defer_footage:                                # render_component decodes after it has gated and claimed the space
+        decode_footage(k)
     return k
 
 
@@ -4184,7 +4230,16 @@ def render_component(component, style_path, content_path, out, size=(1920, 1080)
     name = out.name
     out.mkdir(parents=True, exist_ok=True)
     try:
-        k = build(component, style, content, size, fps, out)
+        k = build(component, style, content, size, fps, out, defer_footage=True)
+        fbytes = footage_estimate(k)
+        if fbytes:                                       # decoded clip frames are written before the movie: gate and claim them too
+            need_f = int(fbytes * storage_plan.MARGIN)
+            storage.gate(out, "package", need_gb=max(0.1, need_f / 1e9))
+            try:
+                with resource_ledger.claim("motion_kit", name + ":footage", need_f, str(out)):
+                    decode_footage(k)
+            except ValueError as e:
+                raise KitError(f"not enough room to decode the footage of {name} safely alongside other jobs: {e}")
         spec = k.spec()
         (out / "spec.json").write_text(json.dumps(spec, indent=1))
         win = k.meta.get("window")
@@ -4231,6 +4286,7 @@ def render_component(component, style_path, content_path, out, size=(1920, 1080)
                "lifecycle": {"graphic": k.meta.get("lifecycle"), "audit": life.audit(spec)},
                "treatment": k.meta.get("treatment"),
                "footage": footage_rows or None,
+               "footage_bytes": sum(r["frames_bytes"] or 0 for r in footage_rows) if footage_rows else None,
                "kinetic": k.meta.get("kinetic"),
                "timeline": k.meta.get("timeline"), "preview_t": k.meta.get("preview_t"), "window": {kk: vv for kk, vv in (win or {}).items() if kk != "matte"} or None,
                "attribution": ((k.meta["map_treatment"]["attribution"] if k.meta.get("map_treatment") else geodata.ATTRIBUTION)

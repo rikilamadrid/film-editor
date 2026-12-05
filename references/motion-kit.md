@@ -189,7 +189,9 @@ Photographs need not be the only content of a composition. Any slot of `photo_ca
   A lifted `focus` card shares its original's timing.
 - **Output.** Still one ProRes 4444 with alpha: the renderer's `photo` layer reads a frame sequence (`frames`
   `"assets/clip-.../%05d.jpg"`, `frameStart`, `frameCount`; the `image` is the poster at `in`), decoded with ffmpeg
-  into the render's `assets/` (JPEG, long edge at most 1600 px, roughly 0.1-0.3 MB a frame). The clip is only read.
+  into the render's `assets/` (JPEG, long edge at most 1600 px, roughly 0.1-0.3 MB a frame) only after the storage
+  gate and a resource claim sized for them; the manifest reports `footage_bytes` and each slot's `frames_bytes`. Each slot
+  decodes its own frames, so one clip and in-point used twice plays twice from each card's entrance. The clip is only read.
 - **Sound.** Muted in the graphic. `"audio": true` on a slot adds a `native_build` audio item with `role: location`
   (source in/out matching the frames, `t0` from `--seq-in`) to `package.json`: authentic sound, separate and editable.
 - **Provenance.** `manifest.json` `footage`: per slot the layer, source, `in`/`out`, frames, where it plays in the
@@ -206,7 +208,8 @@ or `{"transcript": "t.json", "from": 12.0, "to": 18.5}` (graphic time 0 is `from
 
 - **Word timing.** `transcribe.py` keeps whisper.cpp's full JSON (`-oj -ojf`) in its cache
   (`<project>/.film-editor/transcripts/<asset>.json`): its tokens carry offsets, merged here into words at each
-  leading space. These are whisper.cpp's per-token estimates, not a forced alignment (the manifest's `kinetic.timing`
+  leading space, joining a character whisper.cpp split across tokens (an older cache that lost those bytes takes
+  the word from the segment text). These are whisper.cpp's per-token estimates, not a forced alignment (the manifest's `kinetic.timing`
   says so): check onsets by ear on the cut, or pass a corrected words list. Segment-only timing is refused.
 - **Onset.** Each word is its own layer, visible from its onset frame (`round(t0 x fps)`), settling over 4 frames.
 - **Phrases.** A new phrase starts on a pause of 0.6 s or more, after a sentence or clause end, when the line block is
@@ -216,7 +219,7 @@ or `{"transcript": "t.json", "from": 12.0, "to": 18.5}` (graphic time 0 is `from
   frame the next phrase's first word appears, so at most `max_on_screen` words are ever visible (checked every frame).
   If the next phrase follows at once the exit is shortened, or cut.
 - **Reading rule.** A phrase is read as one unit (`readGroup`; the audit checks 1.0 s + 0.3 s a word from its first
-  word to its first exit). Speech faster than that is reported (`kinetic.short_holds`, warnings, audit), not slowed:
+  word to its first exit, and every word at least 0.3 s after it arrives). Speech faster than that is reported (`kinetic.short_holds`, warnings, audit), not slowed:
   lower `max_on_screen` or let the cut breathe.
 - **Emphasis.** Words (or word indices) in `emphasis` are 1.3x (`kit.kinetic.emphasis_scale`), in a heavier cut of the
   display face (`kit.kinetic.emphasis_font`) and the subject colour (contrast-checked), with a small scale settle.

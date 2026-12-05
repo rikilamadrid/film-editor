@@ -96,6 +96,7 @@ TONES = {
 RELATION_FOR = {"mirror": MIRROR, "pass-through": PASS}
 SMALL_ROLES = {"label", "counter", "meta", "role", "caption", "eyebrow"}
 READ_BASE_S, READ_PER_WORD_S = 1.0, 0.3
+WORD_MIN_S = 0.3                                   # a word of a phrase (readGroup) stays at least this long after it arrives
 
 
 class LifecycleError(ValueError):
@@ -387,6 +388,9 @@ def audit(spec):
         if L.get("readGroup"):
             g = groups.setdefault(L["readGroup"], {"arrived": arrived, "x0": x0, "words": 0})
             g["arrived"], g["x0"], g["words"] = min(g["arrived"], arrived), min(g["x0"], x0), g["words"] + words
+            if held + 1e-6 < WORD_MIN_S and words:       # each word of a phrase is still seen for itself
+                out.append({"layer": lid, "kind": "short-hold",
+                            "detail": f"word readable for {held:.2f} s after it arrives; at least {WORD_MIN_S:.1f} s"})
         elif held + 1e-6 < reading_time(words) and words:
             out.append({"layer": lid, "kind": "short-hold",
                         "detail": f"readable for {held:.1f} s; {words} words need {reading_time(words):.1f} s"})
