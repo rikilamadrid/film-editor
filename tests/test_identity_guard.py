@@ -27,5 +27,31 @@ class Guard(unittest.TestCase):
         self.assertEqual(ig.violations("HEAD", repo=self.repo("6415272+rikilamadrid@users.noreply.github.com")), [])
 
 
+    # Published exceptions: exact sha, exact role, nothing else.
+    SHA = "cab5eb196112c9be4086a5dbdd7ec5fe90702eaf"
+    BAD = "person@example.com"
+
+    def test_exception_list_stays_one_commit_one_role(self):
+        """Widening the exception is a deliberate owner decision; this test must be edited with it."""
+        self.assertEqual(ig.PUBLISHED_EXCEPTIONS, {self.SHA: ("author",)})
+
+    def test_exception_covers_only_that_sha_and_role(self):
+        self.assertEqual(ig.bad_roles(self.SHA, self.BAD, "noreply@github.com"), [])
+        self.assertEqual(ig.bad_roles(self.SHA.upper(), self.BAD, "noreply@github.com"), [])
+        self.assertEqual(ig.bad_roles(self.SHA, self.BAD, self.BAD), [f"committer {self.BAD}"])
+        self.assertEqual(ig.bad_roles("0" * 40, self.BAD, "noreply@github.com"), [f"author {self.BAD}"])
+        self.assertEqual(ig.bad_roles(self.SHA[:7], self.BAD, "noreply@github.com"), [f"author {self.BAD}"])
+
+    def test_exception_in_a_real_history(self):
+        d = self.repo(self.BAD)
+        sha = subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(len(ig.violations("HEAD", repo=d, exceptions={})), 1)
+        only_author = ig.violations("HEAD", repo=d, exceptions={sha: ("author",)})
+        self.assertEqual(len(only_author), 1)
+        self.assertIn(f"committer {self.BAD}", only_author[0])
+        self.assertNotIn("author", only_author[0].split(": ", 1)[1].replace("committer", ""))
+        self.assertEqual(ig.violations("HEAD", repo=d, exceptions={sha: ("author", "committer")}), [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
