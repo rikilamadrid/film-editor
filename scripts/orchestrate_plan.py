@@ -317,10 +317,10 @@ def runnable(state):
         return []
     inline = next((i["id"] for i in ready if i["mode"] == "inline"
                    and (not i.get("needs_premiere") or state.get("premiere_ready", True))), None)
-    if mode == "no-new-workers":
+    if mode == "no-new-workers" or state.get("host") == "none":
         room = 0
     elif mode == "finish-current":
-        room = min(room, 1 - sum(i["mode"] == "delegate" for i in running))
+        room = min(room, 1 - state.get("project_workers", sum(i["mode"] == "delegate" for i in running)))
     # The orchestrator owns one inline slot. Workers have a separate, bounded pool.
     return ([inline] if inline and not inline_busy else []) + [i["id"] for i in ready if i["mode"] == "delegate"][:max(0, room)]
 
@@ -356,7 +356,8 @@ def status(state):
     inline = next((tid for tid in ready if items[tid]["mode"] == "inline"), None)
     usage = state.get("usage", {})
     fallback = None
-    if not inline and not state.get("inline_busy") and usage.get("mode") == "no-new-workers":
+    if not inline and not state.get("inline_busy") and (usage.get("mode") == "no-new-workers" or
+                                                         state.get("host") == "none"):
         fallback = next((i["id"] for i in items.values() if i["mode"] == "delegate" and i["status"] == "pending"
                          and dependencies_ready(i, items)), None)
     wait = 60 if running and not (ready or check or fallback) else None
@@ -366,7 +367,7 @@ def status(state):
               f'run {fallback} with start --inline' if fallback else
               'start ready work' if ready else 'inspect worker and artifact state' if check else
               'await a completion notification up to the wait bound' if wait else 'reconcile blockers')
-    out = dict(schema=SCHEMA, host=state["host"], total=len(items), counts=counts, next=ready,
+    out = dict(schema=SCHEMA, host=state["host"], host_call=HOSTS[state["host"]], total=len(items), counts=counts, next=ready,
                blocked=blocked, complete=complete,
                running=running, inspect=check, wait_seconds=wait, action=action, usage=usage,
                productive_inline=inline, inline_fallback=fallback, premiere_blocked=not state.get("premiere_ready", True) and any(
@@ -412,6 +413,10 @@ def live(pl, harness=None):
         return state
     session = session_module()
     env = session.environment(harness)
+    host = env.get("harness")
+    if pl["host"] == "none" or host not in HOSTS:
+        host = "none"
+    state.update(host=host, host_call=HOSTS[host])
     ledger_path = session.tasks_path(pl["project"])
     tasks = (session.load(ledger_path, {}) or {}).get("tasks", {})
     task = tasks.get(pl["phase"])
@@ -425,15 +430,23 @@ def live(pl, harness=None):
     for tid, item in state["items"].items():
         run = by_item.get(run_id(pl["phase"], tid))
         item.update(status=run_status(run), run=run)
+        item.setdefault("needs_premiere", item.get("why") == "the lease holder alone drives Premiere")
         if run:
             item["mode"] = "inline" if run["mechanism"] == "inline" else "delegate"
+        elif host != pl["host"] and item["mode"] == "delegate":
+            model, effort = item["model"], item["effort"]
+            if item.get("prompt"):
+                item["prompt"] = item["prompt"].removesuffix(f" Model {model}, effort {effort}.")
+            item.update(model="unknown", effort="unknown")
     if any(i.get("needs_premiere") for i in state["items"].values()):
         lease = session.load(session.PREMIERE_LEASE) or {}
         holder = lease.get("holder") or {}
         state["premiere_ready"] = (lease.get("project") == pl["project"] and session.same_process(holder, env)
                                   and session.alive(holder))
-    state["inline_busy"] = any(r.get("status") == "running" and r.get("mechanism") == "inline"
-                               for phase in tasks.values() for r in (phase.get("phase") or {}).get("runs", {}).values())
+    active = [r for phase in tasks.values() for r in (phase.get("phase") or {}).get("runs", {}).values()
+              if r.get("status") == "running"]
+    state["project_workers"] = sum(r.get("mechanism") != "inline" for r in active)
+    state["inline_busy"] = any(r.get("mechanism") == "inline" for r in active)
     state["max_concurrent"] = task["phase"]["max_workers"]
     state["usage"] = current_allowance(pl["project"], env)
     return state
@@ -458,7 +471,8 @@ def save_plan(path, pl):
     os.replace(tmp, path)
 
 
-def start_item(pl, tid, worker_id=None, harness=None, *, reserve=False, retry=False, inline=False):
+def start_item(pl, tid, worker_id=None, harness=None, *, reserve=False, retry=False, inline=False,
+               routing=None, model=None, effort=None):
     state = live(pl, harness)
     if tid not in state["items"]:
         raise PlanError(f"no task {tid!r}")
@@ -469,14 +483,10 @@ def start_item(pl, tid, worker_id=None, harness=None, *, reserve=False, retry=Fa
     if not dependencies_ready(item, state["items"]):
         raise PlanError(f"{tid} is waiting for its declared dependencies")
     delegated = item["mode"] == "delegate" and not inline
+    if delegated and state["host"] == "none":
+        raise PlanError("this host has no available delegation route; use --inline")
     if item.get("needs_premiere") and not state.get("premiere_ready"):
         raise PlanError("the orchestrator must hold the current Premiere lease for this project")
-    usage = state.get("usage", {}).get("mode")
-    if usage == "handoff" or (delegated and usage == "no-new-workers"):
-        raise PlanError("account allowance requires checkpointing and finishing or handing off current work")
-    if delegated and usage == "finish-current" and any(i["status"] == "running" and i["mode"] == "delegate"
-                                                        for i in state["items"].values()):
-        raise PlanError("finish the active worker before launching another at this account allowance")
     if reserve and (not delegated or worker_id):
         raise PlanError("reserve only delegated work before a host worker ID exists")
     rid = run_id(pl["phase"], tid)
@@ -484,21 +494,24 @@ def start_item(pl, tid, worker_id=None, harness=None, *, reserve=False, retry=Fa
         prior = item["run"]["id"].partition(":")[2]
         rid = f"{rid}:{int(prior or '1') + 1}"
     argv = ["--id", pl["phase"], "--run-id", rid,
-            "--worker-id", worker_id or (f"reserved:{rid}" if reserve else f"{pl['host']}-{tid}"),
-            "--mechanism", HOSTS[pl["host"]]["mechanism"] if delegated else "inline",
+            "--worker-id", worker_id or (f"reserved:{rid}" if reserve else f"{state['host']}-{tid}"),
+            "--mechanism", HOSTS[state["host"]]["mechanism"] if delegated else "inline",
             "--files", item["output"], "--profile", item["profile"]]
     if item["depends_on"]:
-        argv += ["--dependencies", *item["depends_on"]]
+        argv += ["--dependencies", *item["depends_on"], "--prerequisite-runs",
+                 *(state["items"][dep]["run"]["id"] for dep in item["depends_on"])]
     if item.get("watch"):
         argv += ["--watch", *item["watch"]]
     if reserve:
         argv += ["--reserve"]
     if item.get("needs_premiere"):
         argv += ["--needs-premiere"]
-    if delegated and pl.get("routing"):
-        argv += ["--routing", pl["routing"]]
-        argv += ["--model", pl["model"]] if pl.get("model") else []
-        argv += ["--effort", pl["effort"]] if pl.get("effort") else []
+    if routing is None and state["host"] == pl["host"]:
+        routing, model, effort = pl.get("routing"), model or pl.get("model"), effort or pl.get("effort")
+    if delegated:
+        argv += ["--routing", str(Path(routing).resolve())] if routing else []
+        argv += ["--model", model] if model else []
+        argv += ["--effort", effort] if effort else []
     if item.get("tokens"):
         argv += ["--budget-tokens", str(item["tokens"])]
     code, out = session_task(pl["project"], "dispatch", *argv, harness=harness)
@@ -521,7 +534,7 @@ def observe_item(pl, tid, action, worker_id=None, pid=None, note=None, harness=N
         raise PlanError(f"session refused the observation: {out}")
 
 
-def finish_item(pl, tid, outcome, summary=None, reuse=False, harness=None):
+def finish_item(pl, tid, outcome, summary=None, reuse=False, harness=None, reconciled=False):
     state = live(pl, harness)
     if tid not in state["items"]:
         raise PlanError(f"no task {tid!r}")
@@ -539,6 +552,8 @@ def finish_item(pl, tid, outcome, summary=None, reuse=False, harness=None):
         argv += ["--evidence", i["output"]] + (["--reuse-evidence"] if reuse else [])
         argv += ["--note", summary[:500]] if summary else []
     else:
+        if reconciled and summary:
+            argv += ["--reconciled"]
         argv += ["--note", (summary or "failed")[:500]]
     code, text = session_task(pl["project"], "complete-worker", *argv, harness=harness)
     if code != 0:
@@ -606,6 +621,11 @@ def main(argv=None):
             x.add_argument("--reserve", action="store_true", help="reserve the output before spawning a host worker")
             x.add_argument("--retry", action="store_true", help="start a new attempt after reconciling and failing the last run")
             x.add_argument("--inline", action="store_true", help="let the orchestrator execute this ready task")
+            x.add_argument("--routing", help="fresh routing snapshot for the current host")
+            x.add_argument("--model")
+            x.add_argument("--effort")
+        if n == "fail":
+            x.add_argument("--reconciled", action="store_true", help="confirm from the host that a reserved worker never started or has exited")
         if n in ("attach", "inspect"):
             x.add_argument("--pid", type=int, help="PID of the worker's own subprocess, when verified by the coordinator")
         if n == "done":
@@ -638,7 +658,7 @@ def main(argv=None):
                     raise PlanError("a plan already exists here; use next or status to resume it")
                 begin_phase(st, workers, a.harness)
                 save_plan(path, st)
-            print(json.dumps(dict(status(live(st, a.harness)), host_call=st["host_call"], fallback=st["fallback"], plan_file=str(path)),
+            print(json.dumps(dict(status(live(st, a.harness)), fallback=st["fallback"], plan_file=str(path)),
                              indent=1))
             return 0
         if a.cmd in ("next", "status", "start", "done", "fail", "attach", "inspect"):
@@ -649,10 +669,11 @@ def main(argv=None):
             if a.project and str(Path(a.project).resolve()) != pl["project"]:
                 raise PlanError(f"this plan belongs to {pl['project']}, not {a.project}")
             if a.cmd == "start":
-                start_item(pl, a.id, a.worker_id, a.harness, reserve=a.reserve, retry=a.retry, inline=a.inline)
+                start_item(pl, a.id, a.worker_id, a.harness, reserve=a.reserve, retry=a.retry, inline=a.inline,
+                           routing=a.routing, model=a.model, effort=a.effort)
             elif a.cmd in ("done", "fail"):
                 finish_item(pl, a.id, "done" if a.cmd == "done" else "failed", a.summary,
-                            getattr(a, "reuse_evidence", False), a.harness)
+                            getattr(a, "reuse_evidence", False), a.harness, getattr(a, "reconciled", False))
             elif a.cmd in ("attach", "inspect"):
                 observe_item(pl, a.id, "attach-worker" if a.cmd == "attach" else "observe-worker",
                              getattr(a, "worker_id", None), a.pid, a.summary, a.harness)

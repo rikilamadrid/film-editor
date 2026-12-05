@@ -1414,12 +1414,30 @@ def phase_worker(project, a, env, task, tasks):
         if any(run_id == a.run_id or (r["worker_id"] == a.worker_id and r["status"] == "running")
                for run_id, r in all_runs):
             raise ValueError("the run ID or a running worker with that ID is already recorded")
+        from session_checkpoint import current_allowance
+
         inline = a.mechanism == "inline"
+        mode = current_allowance(project, env)["mode"]
+        if mode == "handoff" or (not inline and mode == "no-new-workers"):
+            raise ValueError("account allowance requires checkpointing and finishing or handing off current work")
+        if not inline and mode == "finish-current" and any(r["status"] == "running" and r["mechanism"] != "inline"
+                                                           for _, r in all_runs):
+            raise ValueError("finish the active worker before launching another at this account allowance")
         active = sum(r["status"] == "running" and r["mechanism"] != "inline" for r in runs.values())
         if inline and any(r["mechanism"] == "inline" and r["status"] == "running" for _, r in all_runs):
             raise ValueError("the orchestrator already has an active inline task for this project")
         if not inline and active >= phase["max_workers"]:
             raise ValueError("the phase's concurrent worker limit is already reached")
+        for dependency in a.prerequisite_runs or []:
+            prior = runs.get(dependency) or {}
+            if prior.get("status") != "done" or not prior.get("evidence"):
+                raise ValueError(f"dependency {dependency} has no verified completion")
+            try:
+                current = phase_evidence(project, prior["outputs"])
+            except (OSError, ValueError) as err:
+                raise ValueError(f"dependency {dependency} lost its evidence: {err}") from err
+            if any(prior["evidence"].get(name) != digest for name, digest in current.items()):
+                raise ValueError(f"dependency {dependency} evidence changed after completion")
         if a.needs_premiere:
             lease = load(PREMIERE_LEASE) or {}
             if not (inline and lease.get("project") == str(project) and same_process(lease.get("holder"), env)
@@ -1467,8 +1485,11 @@ def phase_worker(project, a, env, task, tasks):
             if a.note:
                 run["progress_note"] = a.note
             return
-        if run.get("reserved") and a.outcome == "done":
-            raise ValueError("attach the actual worker identity before accepting its output")
+        if run.get("reserved"):
+            if a.outcome == "done":
+                raise ValueError("attach the actual worker identity before accepting its output")
+            if not (a.reconciled and (a.note or "").strip()):
+                raise ValueError("reconcile the unattached reservation with the host and record the reason before releasing it")
         if (process := run.get("process")) and proc_status(
                 process["pid"], process["pid_started"])["state"] in {"alive", "unknown"}:
             raise ValueError("the recorded subprocess is still live or unverified; reconcile it before releasing ownership")
@@ -1995,6 +2016,8 @@ def main():
     s.add_argument("--actual-model")
     s.add_argument("--actual-effort")
     s.add_argument("--dependencies", nargs="+")
+    s.add_argument("--prerequisite-runs", nargs="+", help="completed run IDs whose owned evidence must still match")
+    s.add_argument("--reconciled", action="store_true", help="the coordinator verified the unattached reservation with the host")
     s.add_argument("--budget-tokens", type=int)
     s.add_argument("--observed-tokens", type=int)
     s.add_argument("--evidence", nargs="+")

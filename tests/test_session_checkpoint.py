@@ -85,6 +85,7 @@ class Recovery(unittest.TestCase):
         project = self.root
         self.path = checkpoint.location(project=project)
         self.save(project=project, usage=usage)
+        self.save(project=project)  # a normal checkpoint must retain the fresh observation
         self.assertEqual(checkpoint.current_allowance(project, self.owner)['mode'], 'handoff')
         self.assertEqual(checkpoint.current_allowance(project, self.replacement)['mode'], 'periodic-checkpoints')
 

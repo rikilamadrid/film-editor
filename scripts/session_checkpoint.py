@@ -93,9 +93,7 @@ def owner_relation(owner, env, workstation):
     return 'exited' if state in {'absent', 'reused', 'zombie'} else 'live' if state == 'alive' else 'unverified'
 
 
-def current_allowance(project, env):
-    """Use only a recent observation from this exact host session, never a predecessor's balance."""
-    doc = read(location(project=project))
+def observed_allowance(doc, env):
     if doc and owner_relation(doc['owner'], env, doc['workstation']) == 'current':
         usage = doc['usage']
         if usage.get('observed_at'):
@@ -103,6 +101,11 @@ def current_allowance(project, env):
             if dt.timedelta(0) <= age <= dt.timedelta(hours=1):
                 return usage
     return allowance()
+
+
+def current_allowance(project, env):
+    """Use only a recent observation from this exact host session, never a predecessor's balance."""
+    return observed_allowance(read(location(project=project)), env)
 
 
 def file_state(path):
@@ -190,8 +193,8 @@ def snapshot(path, env, *, identity, initiative, boundary, next_operation, proje
             if relation == 'unverified' and handoff_from != old['recorded_at']:
                 raise ValueError('previous ownership is unverified; reconcile workers first and pass --handoff-from with its recorded_at')
         doc = dict(schema=SCHEMA, identity=identity, owner=owner, workstation=socket.gethostname(),
-                   recorded_at=s.now(), initiative=initiative, boundary=boundary, next_operation=next_operation,
-                   project=project, git=git, verified_commit=verified, usage=usage or allowance(),
+                   recorded_at=dt.datetime.now(dt.timezone.utc).isoformat(), initiative=initiative, boundary=boundary, next_operation=next_operation,
+                   project=project, git=git, verified_commit=verified, usage=usage or observed_allowance(old, env),
                    specialists=list(specialists), processes=[tracked_process(pid, owner) for pid in pids],
                    artifacts={str(Path(p).resolve()): file_state(Path(p)) for p in artifacts},
                    tests=list(tests), pr_dependencies=list(prs), remaining=list(remaining),
@@ -261,7 +264,8 @@ def command(a):
                            next_operation=a.next_operation, project=a.project, worktree=a.worktree,
                            verified=a.verified_commit, specialists=a.specialist, pids=a.pid, artifacts=a.artifact,
                            tests=a.test, prs=a.pr, remaining=a.remaining, handoff_from=a.handoff_from,
-                           usage=allowance(a.account_remaining, a.account_source))
+                           usage=allowance(a.account_remaining, a.account_source)
+                           if a.account_remaining is not None or a.account_source is not None else None)
         else:
             doc = read(path)
             if doc is None:

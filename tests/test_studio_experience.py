@@ -360,7 +360,7 @@ class StatusResume(Base):
                                        {"id": "fill-cue-sheet", "kind": "mechanical", "tokens": 500}],
                                       host="codex", ws=dict(cpus=8, pressure=1, swap_gb=0, observed=True),
                                       phase="production")
-        plan.update(project=str(self.proj), phase="production")
+        plan.update(project=str(self.proj.resolve()), phase="production")
         orchestration.save_plan(orchestration.plan_file_default(self.proj, "production"), plan)
         ledger = self.proj / ".film-editor/tasks.json"
         ledger.write_text(json.dumps({"tasks": {"production": {"id": "production", "status": "running",
