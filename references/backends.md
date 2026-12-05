@@ -1,8 +1,7 @@
 # Backends: the production model and capability contract
 
 SPLICE 87 describes a film once, in an application-independent **production**, and decides per element which
-**backend** realises it. Premiere is one backend, not the definition of the film. Nothing here changes the Adobe and
-Premiere path: `native_build.py`, `session.py` and the connector work exactly as before.
+**backend** realises it. Premiere is one backend, not the definition of the film. The Premiere adapter delegates execution and lease checks to `native_build.py` and `session.py`. Existing native plans use their established track allocation.
 
 ## The production (`references/production.schema.json`, `scripts/production_model.py`)
 
@@ -22,18 +21,32 @@ python3 scripts/production_model.py validate EDIT.json     # exit 0 valid, 1 pro
 python3 scripts/production_model.py describe EDIT.json     # counts, operations, editability, variants
 ```
 
+### Exact timing and revisions
+
+New productions can declare `rate: {"numerator": 30000, "denominator": 1001}`. Timeline placement uses integer
+`start_frame` and `duration_frames`; a source range can use `in_frame` and `out_frame` on the media asset's
+optional `rate`. Sections, markers, fades and keyframes can also carry frame indexes. A supplied seconds value must
+agree with its frame index. Legacy benchmark edits retain off-grid times as seconds and validation reports each one.
+
+Use a stable ID for each asset, track and element. Exact productions require SHA-256 for each asset and unique IDs across
+the timeline and its variants. The two benchmark edit lists remain readable with scope-qualified keys. Each record from
+`elements()` provides the element, its scope and stable key, exact placement where available, operation requirements and a
+content digest. `diff()` identifies additions, removals, content changes and placement moves. `readback()` applies the same
+comparison to a backend's observed project state. The caller must collect observed values and preserve a verifiable mapping
+from application IDs to production IDs.
+
 ## Backend manifests (`references/backends/*.json`)
 
 `premiere-native`, `fablecut`, `kdenlive-mlt`, `web-render`, `kit-swift`, `ffmpeg-composite`, `resolve-import`. Each
-lists supported operations (with the editability each yields, a validation status and its evidence) and unsupported
+lists supported operations (with its execution route, editability, technical validation status and evidence) and unsupported
 operations (with the reason), dependencies with how to detect them, native editing and rendering capabilities,
 manual interventions, resources, portability and licence notes. An operation a manifest does not mention is
 "untested", never assumed.
 
 Validation status, used per capability and never claimed without evidence: `researched` (read about, nothing run),
-`implemented` (code exists, not exercised), `synthetic-tested` (passes on generated fixtures), `render-validated`
+`implemented` (code exists, not exercised), `fake-connector-tested` (connector simulation), `synthetic-tested` (passes on generated fixtures), `render-validated`
 (a rendered output that was checked), `native-tested` (a real-application test on production-like work),
-`production-proven` (used in a delivered film and reviewed). A round trip on synthetic media is at most
+`production-proven` (used in a delivered film and reviewed). Director approval has its own `director-approved` evidence; it does not change technical status. A round trip on synthetic media is at most
 `synthetic-tested`; when in doubt a status is downgraded. No capability is production-proven yet.
 
 Every manifest has a `role`: `editor` (premiere-native, fablecut, kdenlive-mlt), `engine` (kit-swift, web-render),
@@ -94,7 +107,26 @@ not installed, `plan` refuses; it does not fall back to another.
 `splice.py doctor` shows the discovered backends in plain words (ready, not installed and why it matters, a recommended
 strategy) and runs no program unless `--deep` (without it, "running" is reported as unknown and a live lease holder shows as held); `splice.py status` shows the production's selected backend when one is recorded.
 
-## Not in this change
+## Backend execution and measurement
+
+The `scripts/backends/` protocol exposes `capabilities`, `plan`, `build` and `verify`. Enumerated routes cover structured
+project construction, application scripting, MCP, timeline interchange, reproducible external rendering, manual execution
+and unavailable operations. Existing manifests that omit routes remain readable and surface a missing route in planning.
+Unsupported adapter elements return a reason and available alternatives.
+
+The Premiere mapping handles explicit tracks, basic still and moving-picture clips, and audio edits expressible in
+the existing native PLAN. It reports unsupported creative features for negotiation. Fake-connector checks cover rational
+rate, source trim and track index through the native builder. Real application behavior and save/reopen await a disposable
+project. The adapter runs each build through `build_receipt.py` and records its native report, receipt and saved project path.
+Use the normal generation-checked Premiere leases for execution. Existing PLAN invocations remain available.
+
+`build_receipt.py run` wraps an executable command and writes the shared version 2 receipt. It records wall time, process
+exit status, child CPU and peak RSS, sampled process-tree memory, pressure and swap, watched files and journal activity.
+The optional macOS gate checks available resources and conflicting workloads. Reported backend counts and reopening results
+carry their provenance. The wrapper can report surviving processes in its own job group. A detached session or a backend
+server that was already running needs separate evidence. `compare` accepts version 1 and version 2 receipts.
+
+## Independent adapters
 
 The benchmark generators (`fablecut_project.py`, `kdenlive_*`) stay in the independence branch; moving them into
 `scripts/` as adapters is the next change, and adapters are what will let `plan` result be built rather than only
