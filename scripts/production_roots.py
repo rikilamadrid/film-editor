@@ -18,6 +18,8 @@ placeholder paths is assets/templates/storage-roots.example.json. Roots in prior
   volume_uuid   optional; the volume must carry this UUID (diskutil / findmnt), so a swapped drive is refused
   min_free_gib  optional floor (default 0); below it the root is not chosen by `default` and long jobs are warned
   role          active-productions | archive
+  allow_fallback  internal roots only: true lets `default` choose this root while an external active root is unusable
+                  (otherwise production never falls back to the internal disk silently)
 Without the file, the storage policy's `production_roots` are the roots (kind measured, role active-productions),
 so existing setups behave exactly as before. Every active-productions root is also a storage-policy production root
 (storage.load_policy merges them), so lifecycle, cleanup, relocation and preflight accept productions under any of
@@ -108,7 +110,7 @@ def normalise(r, source):
     return {"name": r.get("name") or Path(path).name, "path": path, "kind": r["kind"],
             "volume_uuid": (r.get("volume_uuid") or "").lower() or None,
             "min_free_gib": float(r.get("min_free_gib", 0)), "role": r.get("role", "active-productions"),
-            "source": source}
+            "allow_fallback": r.get("allow_fallback") is True, "source": source}
 
 
 def configured(path=None):
@@ -322,8 +324,17 @@ def resolve(name, rs=None, probe=None):
 def default(rs=None, probe=None):
     """The first available active-productions root with free space at or above its floor; Unavailable if none."""
     sts = check_all(rs, probe)
+    # external first: when an external active root is configured but unusable, an internal root is never chosen in
+    # its place unless that internal root says `"allow_fallback": true` (a decision recorded in the configuration)
+    external_down = [s for s in sts if s["role"] == "active-productions" and s["kind"] == "external"
+                     and not (s["available"] and s["floor_ok"])]
     for st in sts:
         if st["role"] == "active-productions" and st["available"] and st["floor_ok"]:
+            if st["kind"] == "internal" and external_down and not st.get("allow_fallback"):
+                names = ", ".join(f"{s['name']} ({(s['problems'] or s['warnings'] or ['unusable'])[0]})" for s in external_down)
+                raise Unavailable(f"the external production root is unusable: {names}. Production does not fall back to "
+                                  f"the internal disk {st['name']!r}; reconnect the drive or set allow_fallback on that "
+                                  "root to accept internal storage")
             return st
     reasons = "; ".join(f"{s['name']}: {(s['problems'] or s['warnings'] or ['archive role'])[0]}" for s in sts)
     raise Unavailable("no active production root is available with enough free space" + (f" ({reasons})" if reasons else ""))
