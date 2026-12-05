@@ -29,7 +29,10 @@
 //               image (image, rect:[x,y,w,h])
 //               path  (points, smooth, width, color, cap, dash, arrow, wobble, boil; animate draw, start)
 //               ellipse (rect, stroke, width, fill, startAngle, cw, overshoot, wobble, boil; animate draw)
-//               photo (image, rect, fit, focus, border, borderColor, shadow, caption; animate cardX/cardY/cardScale/rot)
+//               photo (image, rect, fit, focus, border, borderColor, shadow, caption; animate cardX/cardY/cardScale/rot;
+//                      moving footage: frames "dir/%05d.jpg" (1-based sequence), frameStart (the render frame showing frame 1),
+//                      frameCount; before frameStart the first frame shows, after the last frame it holds. The sequence
+//                      steps with the integer render frame, never the camera "step", so footage plays in real time)
 //               texture (kind: paper | grain | vignette | image; color, amount, size, softness)
 //               geo   (geojson, view:[lon,lat,zoom], fill, stroke, highlight:[names], highlightColor, route:[[lon,lat]...],
 //                      curve, routeColor, width, dash, markers:[{at,label,sub,f,align}], labelFont, labelSize;
@@ -109,6 +112,7 @@ struct Layer: Decodable {
     // photo
     let fit: String?; let focus: [Double]?; let border: Double?; let borderColor: String?; let borderBottom: Double?; let shadow: Shadow?
     let caption: String?; let captionFont: String?; let captionSize: Double?; let captionColor: String?; let captionAlign: String?
+    let frames: String?; let frameStart: Int?; let frameCount: Int?
     // texture
     let kind: String?; let amount: Double?; let softness: Double?; let mode: String?; let tileScale: Double?
     // geo layer (maps): GeoJSON land/countries, an equirectangular or orthographic camera, travel routes and markers
@@ -707,11 +711,22 @@ func drawCaption(_ text: String, _ l: Layer, _ ctx: CGContext, strip: CGRect, ma
     switch l.captionAlign ?? "center" { case "left": x = strip.minX; case "right": x = strip.maxX - m.1; default: break }
     ctx.textPosition = CGPoint(x: x, y: strip.midY - (m.2 - m.3) / 2); CTLineDraw(m.0, ctx)
 }
+// Moving footage in a photo slot: one decoded frame per render frame, never cached (a clip is many images).
+var footageFrame: [String: (Int, CGImage)] = [:]
+func footageImage(_ l: Layer) -> CGImage? {
+    guard let pat = l.frames, let n = l.frameCount, n > 0 else { return nil }
+    let idx = min(max(baseFrame - (l.frameStart ?? 0), 0), n - 1) + 1
+    if let (k, img) = footageFrame[pat], k == idx { return img }
+    let url = assetURL(String(format: pat, idx))
+    guard let src = CGImageSourceCreateWithURL(url as CFURL, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { fail("cannot read footage frame: \(url.path)") }
+    footageFrame[pat] = (idx, img)
+    return img
+}
 func drawPhoto(_ l: Layer, _ ctx: CGContext, _ frame: Double) {
     guard let name = l.image else { fail("photo layer needs image") }
     guard let r = l.rect, r.count == 4 else { fail("photo needs rect:[x,y,w,h]") }
     let alpha = opacityOf(l, frame); if alpha <= 0 { return }
-    let img = loadImage(name)
+    let img = footageImage(l) ?? loadImage(name)
     let card = CGRect(x: r[0] * fW, y: fH * (1 - r[1] - r[3]), width: r[2] * fW, height: r[3] * fH)
     let bw = (l.border ?? 0) * unit
     let bottom = (l.borderBottom ?? ((l.border ?? 0) + (l.caption != nil ? (l.captionSize ?? 28) * 1.9 : 0))) * unit
@@ -1397,6 +1412,12 @@ func validate() {
             if (l.rect?.count ?? 0) != 4 { fail("\(who) needs rect:[x,y,w,h]") }
             guard let n = l.image else { fail("\(who) needs image") }
             _ = loadImage(n)
+            if let pat = l.frames {
+                guard l.type == "photo", let c = l.frameCount, c > 0 else { fail("\(who): frames needs a photo layer and frameCount > 0") }
+                for k in [1, c] where !FileManager.default.fileExists(atPath: assetURL(String(format: pat, k)).path) {
+                    fail("\(who): footage frame \(k) missing (\(pat))")
+                }
+            }
         case "path": if (l.points?.count ?? 0) < 2 || !(l.points ?? []).allSatisfy({ $0.count >= 2 }) { fail("\(who) needs points:[[x,y],...] (at least 2)") }
         case "texture":
             switch l.kind ?? "" {

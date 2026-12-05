@@ -1,6 +1,6 @@
 {
   "section": "motion",
-  "about": "The sixteen motion_kit.py components. Narrative job and parameters come from the code (motion_kit.py components); status, evidence and the when-not-to are recorded here. Demo content is generic: generated test images, real Natural Earth places.",
+  "about": "The seventeen motion_kit.py components. Narrative job and parameters come from the code (motion_kit.py components); status, evidence and the when-not-to are recorded here. Demo content is generic: generated test images, real Natural Earth places.",
   "entries": [
     {"id": "motion.title", "component": "title", "status": "working", "requires": ["swiftc", "ffmpeg"],
      "evidence": "K: kit tests (strict title-safe check in both orientations, cue sheet, package). Capability matrix: cinematic titles D through the renderer; kit titles S, production proof pending.",
@@ -64,6 +64,10 @@
      "when_not": "Group photographs; the only room for the text is over a face; a long title the subject would mostly hide."},
     {"id": "motion.cutout_depth", "component": "cutout_depth", "status": "working", "requires": ["swiftc", "ffmpeg", "macOS 14+ for Vision (or a supplied cut-out)"],
      "evidence": "K: tests/test_subject_mask.py (pivot registration, rendered frame shows the cut-out still covering its own subject at the end). No real photographs or production yet.",
-     "when_not": "Overlapping people, fine hair on a busy ground, or a photograph that is better simply held."}
+     "when_not": "Overlapping people, fine hair on a busy ground, or a photograph that is better simply held."},
+    {"id": "motion.kinetic_words", "component": "kinetic_words", "status": "working", "requires": ["swiftc", "ffmpeg", "word times (transcribe.py cache or a words list)"],
+     "evidence": "K: tests/test_footage_compositions.py (onsets within a frame, max on screen, lifecycle audit, both orientations). No production yet; whisper.cpp token times are approximate.",
+     "when_not": "The line is already subtitled; long sentences; solemn or intimate moments where type would intrude.",
+     "demo": {"words": [{"w": "We", "t0": 0.4, "t1": 0.6}, {"w": "never", "t0": 0.68, "t1": 1.05}, {"w": "thought.", "t0": 1.12, "t1": 1.6}, {"w": "And", "t0": 3.2, "t1": 3.4}, {"w": "then", "t0": 3.46, "t1": 3.7}, {"w": "the", "t0": 3.76, "t1": 3.9}, {"w": "sea.", "t0": 3.98, "t1": 4.5}], "emphasis": ["never", "sea"], "max_on_screen": 4}}
   ]
 }

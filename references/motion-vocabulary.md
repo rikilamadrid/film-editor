@@ -74,6 +74,8 @@ Example specs, one per primitive, are in `examples/motion/` (fictional shapes; r
 
 An image on a print: `image`, `rect` (the whole card, border included), `fit` (`cover` default, `contain`), `focus` [fx, fy] (the point of the image, 0..1 from top left, kept in view when cropping; with `contain` it positions the image), `border` px (all sides) and `borderBottom` px (default: `border`, plus room for the caption), `borderColor` (also the letterbox colour), `shadow` `{blur, offset:[x,y], opacity, color}` (the offset is not rotated with the card), `caption` with `captionFont`, `captionSize`, `captionColor`, `captionAlign` (shrinks to fit the card, never clips), `rotation`.
 
+Moving footage in the window: `frames` (a 1-based image sequence, `"dir/%05d.jpg"`), `frameStart` (the render frame showing frame 1) and `frameCount`; before `frameStart` frame 1 shows, after the last frame it holds. The sequence follows the integer render frame (not the camera `step`), so footage plays in real time; `image` stays the poster.
+
 Animatable inside the window: `scale`, `x`, `y` (a push or drift). Whole card: `cardX`, `cardY` (px), `cardScale`, `rot`. A drop-in that settles: `cardY` from -900 to 0 with `outBack`, `rot` from -14 to -4.
 
 ```json
