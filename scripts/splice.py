@@ -1003,6 +1003,20 @@ def open_decisions(doc):
     return out
 
 
+def retention_of(root):
+    """Superseded editions the existing retention plan (storage_plan.py retention, latest validated + one rollback per
+    format) would release. Read-only dry run; native sequences follow issue #67. Never raises."""
+    try:
+        import storage_plan
+        rep = storage_plan.retention_report(root)
+    except Exception as e:                              # noqa: BLE001  status must never fail on retention
+        return {"available": False, "note": f"retention not evaluated ({type(e).__name__})"}
+    cands = rep.get("candidates") or []
+    return {"available": True, "candidates": len(cands), "bytes": sum(int(c.get("bytes") or 0) for c in cands),
+            "blockers": list(rep.get("dependency_blockers") or []),
+            "command": f"python3 scripts/storage_plan.py retention {root} --report"}
+
+
 def dashboard(root):
     root = Path(root).resolve()
     if not is_production(root):
@@ -1044,7 +1058,8 @@ def dashboard(root):
                        for k, lb, d, n, _ in phases],
             "to_confirm": [p[1] for p in gaps],
             "tasks_running": tasks_running, "exports": exports_of(root),
-            "decisions": open_decisions(doc) if doc else [], "resources": res, "blockers": blockers, "next": nxt}
+            "decisions": open_decisions(doc) if doc else [], "resources": res, "retention": retention_of(root),
+            "blockers": blockers, "next": nxt}
 
 
 def cmd_status(a):
@@ -1066,6 +1081,13 @@ def cmd_status(a):
     print("open decisions: " + ("; ".join(d["decisions"]) or "none"))
     r = d["resources"]
     print(f"resources: {r.get('free_gb', '?')} GB free ({r['tier']})")
+    ret = d.get("retention") or {}
+    if ret.get("available") and ret["candidates"]:
+        print(f"retention: {ret['candidates']} superseded edition(s), {ret['bytes'] / 1e9:.1f} GB, beyond the latest "
+              f"validated version and one rollback per format (dry run: {ret['command']}; applied with the director's "
+              "approval or at a validated checkpoint in autopilot)")
+    elif ret.get("blockers"):
+        print("retention: kept everything (" + "; ".join(ret["blockers"][:2]) + ")")
     for b in d["blockers"]:
         print(f"BLOCKED: {b}")
     print(f"Next: {d['next']}")

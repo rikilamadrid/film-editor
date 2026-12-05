@@ -297,6 +297,28 @@ class StatusResume(Base):
             self.assertIn(key, d)
         self.assertIn("brief", d["next"])
 
+    def test_status_reports_retention_without_failing(self):
+        self.run_splice("start", "a", "trip")
+        d = json.loads(self.run_splice("status", "--json"))
+        self.assertIn("retention", d)                                # evaluated, or a note saying why not: never a crash
+        self.assertTrue(d["retention"].get("available") is not None)
+
+    def test_status_shows_superseded_editions(self):
+        import splice
+        self.run_splice("start", "a", "trip")
+        fake = {"candidates": [{"path": "exports/a_v01.mp4", "bytes": 2_000_000_000}], "dependency_blockers": []}
+        orig = splice.retention_of
+        try:
+            import storage_plan
+            saved = storage_plan.retention_report
+            storage_plan.retention_report = lambda root, keep=2: fake
+            r = splice.retention_of(self.proj)
+        finally:
+            storage_plan.retention_report = saved
+            splice.retention_of = orig
+        self.assertEqual((r["candidates"], r["bytes"]), (1, 2_000_000_000))
+        self.assertIn("storage_plan.py retention", r["command"])
+
     def complete_autopilot_brief(self):
         self.run_splice("start", "--mode", "autopilot", "a", "trip")
         self.run_splice("skip", "sources")
