@@ -64,7 +64,28 @@ class Context(unittest.TestCase):
     def test_media_presented_as_an_event_must_come_from_it(self):
         got, _ = run(item("b.mp4", place={"name": "Lisbon", "lat": LISBON[0], "lon": LISBON[1]}))
         self.assertEqual(got, ["context-mismatch"])
-        self.assertEqual(run(item("b.mp4", place={"name": "Lisbon", "lat": LISBON[0], "lon": LISBON[1]}, illustrative=True))[0], [])
+        self.assertEqual(run(item("b.mp4", place={"name": "Lisbon", "lat": LISBON[0], "lon": LISBON[1]}, illustrative=True))[0], ["illustrative-material"])
+
+    def test_classes_exceptions_and_the_definitive_stage(self):
+        bad = item(claims=[{"kind": "date", "value": "2025-08-01"}])
+        rep = fc.check(dict(video=[bad]), INV)
+        self.assertEqual([x["class"] for x in rep["findings"]], ["contradiction"])
+        waived = dict(bad, fact_exceptions=[{"code": "date-contradicted", "reason": "the card quotes the trip diary",
+                                             "approved_by": "Director", "at": "2026-12-05"}])
+        rep = fc.check(dict(video=[waived]), INV)
+        self.assertTrue(rep["ok"])
+        self.assertEqual([(x["class"], x["waived"]) for x in rep["exceptions"]], [("exception", "date-contradicted")])
+        partial = dict(bad, fact_exceptions=[{"code": "date-contradicted", "reason": "x"}])
+        got = fc.check(dict(video=[partial]), INV)
+        self.assertFalse(got["ok"])
+        self.assertIn("exception-incomplete", [x["code"] for x in got["findings"]])
+        unresolved = item("c.jpg", claims=[{"kind": "date", "value": "2025-07-01"}])
+        self.assertTrue(fc.check(dict(video=[unresolved]), INV)["ok"])
+        d = fc.check(dict(video=[unresolved]), INV, stage="definitive")
+        self.assertFalse(d["ok"])
+        self.assertEqual(d["findings"][0]["class"], "unresolved")
+        self.assertTrue(fc.applies(dict(video=[unresolved])))
+        self.assertFalse(fc.applies(dict(video=[item()])))
 
     def test_presented_date_must_match_capture(self):
         self.assertEqual(run(item(shot_on="2025-07-09"))[0], ["context-mismatch"])
