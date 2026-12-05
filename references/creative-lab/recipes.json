@@ -65,8 +65,8 @@
   {
    "id": "type.kinetic-words",
    "category": "typography",
-   "title": "Kinetic words timed to speech or beat",
-   "purpose": "Key words of a line appear as they are said or on the beat, so the phrase lands with the voice or music.",
+   "title": "Kinetic words timed to speech",
+   "purpose": "The words of a line appear as they are said, grouped into short phrases that clear on the speaker's pauses, with the key words set larger, bolder and in the film's subject colour.",
    "fit": {
     "intents": [
      "rhythm",
@@ -80,35 +80,37 @@
     ]
    },
    "needs": [
-    "dialogue|music"
+    "dialogue"
    ],
    "avoid": "Long sentences, solemn or intimate moments, anything already subtitled.",
-   "source_conditions": "A transcript with word times (transcribe.py) or music beats (music_analysis.py); at most one phrase on screen.",
+   "source_conditions": "Word times: whisper.cpp full JSON from transcribe.py's cache (token timestamps, approximate) or an explicit words list checked by ear; a short span (one or two sentences).",
    "parameters": {
-    "reveal": "words",
-    "stagger_f": "3-6 per word",
-    "exit": "pass-through (lift) on energetic films"
+    "max_on_screen": "4 (2-4 for fast speech)",
+    "emphasis": "1-2 words per phrase",
+    "phrase_break": "pause >= 0.6 s, sentence or clause end, line full",
+    "exit": "lifecycle by tone (mirror fade, pass-through lift; cut when the next phrase follows at once)"
    },
    "routes": {
-    "kit": "motion_kit.py render title reveal stagger-words",
+    "kit": "motion_kit.py render kinetic_words",
     "native": "AE text animator range selector by words: planned",
-    "independent": "motion_render.swift staggerBy word"
+    "independent": "motion_kit (one text layer per word, onset on its frame)"
    },
    "implements": [
-    "motion.title",
+    "motion.kinetic_words",
     "card:GR2",
-    "card:SD2"
+    "card:SD2",
+    "script:scripts/transcribe.py"
    ],
    "formats": [
     "horizontal",
     "vertical"
    ],
    "resources": "light",
-   "limits": "Word timing must be supplied by hand.",
+   "limits": "whisper.cpp token times are estimates, not forced alignment: check onsets by ear on the cut. Speech faster than the reading rule is reported (short_holds), not slowed. No beat (music) timing yet.",
    "licensing": "original implementation; no third-party assets",
    "references": [],
-   "validation": "Words reveal is K-tested; timing to transcript words is manual: no word-aligned automation yet.",
-   "status": "experimental"
+   "validation": "K: tests/test_footage_compositions.py: onsets within one frame of the word times in 16:9 and 9:16, never more than max_on_screen words, lifecycle audit clean on paused speech and short holds reported on fast speech, transcript parsing; rendered onset frame checked on macOS.",
+   "status": "working"
   },
   {
    "id": "type.behind-subject",
@@ -630,6 +632,55 @@
    ],
    "limits": "Square crops only; leaves by fade-to-paper (or a fade).",
    "validation": "K: kit tests in 16:9 and 9:16, focus boxes never cropped, lifecycle audit and a transparent last frame (tests/test_photo_compositions.py)."
+  },
+  {
+   "id": "photo.footage-in-frame",
+   "category": "photography",
+   "title": "Moving footage inside a photograph's frame",
+   "purpose": "A clip plays inside a print, polaroid or editorial crop beside stills, so a page of memories breathes: same border, tape, tilt and exit as the photographs.",
+   "fit": {
+    "intents": [
+     "memory",
+     "introduce",
+     "rhythm",
+     "time-jump"
+    ],
+    "tones": [
+     "nostalgic",
+     "calm",
+     "neutral",
+     "energetic"
+    ]
+   },
+   "needs": [
+    "video"
+   ],
+   "avoid": "Busy clips with camera shake in small slots; more than two moving slots in one composition; a clip whose sound matters more than its picture.",
+   "source_conditions": "A few seconds of steady footage per slot from `in`; a focus box (reframe.py) for the subject; the clip's own sound only as the location item it emits.",
+   "parameters": {
+    "slot": "{video, in, focus?: [x, y, w, h], caption?, audio?: true}",
+    "layouts": "photo_card, photo_stack editorial | split | scrapbook | polaroid-row (and pile, grid...)",
+    "audio": "muted in the graphic; audio: true emits a native_build role location item"
+   },
+   "routes": {
+    "kit": "motion_kit.py render photo_stack (a {video} slot) or photo_card {video}",
+    "native": "Premiere nested clip under a matte: planned",
+    "independent": "motion_render.swift photo layer frames (decoded with ffmpeg)"
+   },
+   "implements": [
+    "motion.photo_stack",
+    "motion.photo_card"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "medium",
+   "limits": "Frames are decoded to JPEG in the graphic's assets (about 0.1-0.3 MB a frame); a clip at another frame rate is resampled to the graphic's; a clip shorter than its slot holds its last frame (warned).",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "validation": "K: tests/test_footage_compositions.py: frame-coded synthetic clips in editorial and polaroid-row slots show the exact clip frame at sampled graphic frames (stills and the ProRes 4444 movie), focus block whole, transparent outside the slots, location audio item.",
+   "status": "working"
   },
   {
    "id": "photo.contact-sheet",

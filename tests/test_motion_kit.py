@@ -137,6 +137,8 @@ def content_for(component):
         "counter": {"from": 0, "to": 3200, "unit": "metres above the sea", "label": "The highest pass"},
         "type_behind": {"text": "Summer road", "image": img("fig.png"), "cutout": img("fig-cut.png")},
         "cutout_depth": {"image": img("fig.png"), "cutout": img("fig-cut.png")},
+        "kinetic_words": {"words": [{"w": "We", "t0": 0.4, "t1": 0.6}, {"w": "never", "t0": 0.7, "t1": 1.0},
+                                    {"w": "thought.", "t0": 1.1, "t1": 1.5}], "emphasis": ["never"]},
     }[component]
 
 

@@ -34,6 +34,8 @@ when choosing techniques for a film; do not load the recipe index whole.
 | Recipe index (progressive disclosure) | `references/creative-lab/recipes.json`, `scripts/creative_recipes.py` | working (K) |
 | Title lifecycle | `scripts/motion_lifecycle.py`, renderer exit properties | working (K) |
 | Photo compositions and photo lifecycle | `photo_stack` layouts, `motion_lifecycle.py` photo exits and `variety --photos` | working (K) |
+| Footage inside photo slots (`photo.footage-in-frame`) | `{"video": ...}` slots in `photo_card` / `photo_stack`, renderer photo `frames` | working (K; synthetic clips) |
+| Kinetic words timed to speech (`type.kinetic-words`) | `motion_kit.py render kinetic_words`, word times from the transcribe.py cache | working (K; whisper.cpp times approximate) |
 | Transition selection | `scripts/transition_select.py` | working (K) |
 | Sound cue planning | `scripts/sound_plan.py` | experimental (synthetic tests) |
 | Subject cut-out, type behind the subject, 2.5D depth | `scripts/subject_mask.py`, kit `type_behind` / `cutout_depth` | working (K; Vision on generated figures only) |

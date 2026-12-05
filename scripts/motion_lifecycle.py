@@ -364,6 +364,7 @@ def audit(spec):
     fps = float(spec.get("fps", 30))
     frames = int(spec.get("frames", 0))
     out = []
+    groups = {}                                 # readGroup: words shown one by one as they are said, read as one phrase
     for i, L in enumerate(spec.get("layers", [])):
         if L.get("type") == "photo":
             out += _audit_photo(L, f"layer {i}", frames)
@@ -383,11 +384,19 @@ def audit(spec):
         a = L.get("animate") or {}
         x0 = min([k["f"] for p in ("exitY", "exitOpacity", "fade") for k in (a.get(p) or [])[:1]] or [gone])
         held = (x0 - arrived) / fps
-        if held + 1e-6 < reading_time(words) and words:
+        if L.get("readGroup"):
+            g = groups.setdefault(L["readGroup"], {"arrived": arrived, "x0": x0, "words": 0})
+            g["arrived"], g["x0"], g["words"] = min(g["arrived"], arrived), min(g["x0"], x0), g["words"] + words
+        elif held + 1e-6 < reading_time(words) and words:
             out.append({"layer": lid, "kind": "short-hold",
                         "detail": f"readable for {held:.1f} s; {words} words need {reading_time(words):.1f} s"})
         if x0 < arrived:
             out.append({"layer": lid, "kind": "exit-before-arrival", "detail": "starts leaving before it has fully arrived"})
+    for gid, g in groups.items():               # the phrase is held from its first word until its first word leaves
+        held = (g["x0"] - g["arrived"]) / fps
+        if held + 1e-6 < reading_time(g["words"]):
+            out.append({"layer": gid, "kind": "short-hold",
+                        "detail": f"phrase readable for {held:.1f} s; {g['words']} words need {reading_time(g['words']):.1f} s"})
     return out
 
 

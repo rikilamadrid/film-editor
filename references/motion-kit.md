@@ -16,6 +16,8 @@
 | Point at something in footage or a still | `annotate` | arrow, circle, underline, bracket, box; handwritten notes |
 | The sentence that matters in a scan | `document` | zoom to it, highlighter bars, pen circle, typed label |
 | Hold one photograph | `photo_card` | lands with a settle, slow 5-10 % push |
+| Play footage inside a print or crop | `photo_card` / `photo_stack` slot `{"video": ...}` | see Footage in photo slots |
+| Set spoken words as they are said | `kinetic_words` | see Kinetic words |
 | Build a set of photographs | `photo_stack` (alias `contact_sheet`) | one card every 1.5-3 s; optional lift of one |
 | Compose photographs as a page | `photo_stack` layout `editorial`, `split`, `scrapbook`, `polaroid-row` | see Photo compositions |
 | Open a window in a map onto footage | `map_window` | the movie has a transparent hole; footage on the track below shows |
@@ -173,6 +175,56 @@ border, background). A production keeps the list in film order, either as `editi
 name) before review: it reports two
 consecutive identical treatments and any treatment used by more than 40 % of the photo graphics (at least three).
 Status: **K** (`tests/test_photo_compositions.py`, rendered stills checked); no production has used it yet.
+## Footage in photo slots
+
+Photographs need not be the only content of a composition. Any slot of `photo_card` (content `video` instead of
+`image`) and of `photo_stack` (every layout: editorial, split, scrapbook, polaroid-row, pile, grid...) takes a clip:
+`{"video": "clip.mov", "in": 12.4, "focus": [x, y, w, h], "caption": "...", "audio": false}`.
+
+- **Same frame as a still.** Border, tape, tilt, entrance, exit and the inner push are the photograph's; the crop is a
+  cover fit that keeps the `focus` box whole (`fit_focus`). Only the picture inside the window moves.
+- **Timing.** The clip starts at `in` on the frame its card starts to arrive and plays in real time (the renderer steps
+  it with the integer render frame, never the family's stepped camera); frames are decoded at the graphic's fps (a clip
+  at another rate is resampled and the manifest says so). A clip shorter than its slot holds its last frame, warned.
+  A lifted `focus` card shares its original's timing.
+- **Output.** Still one ProRes 4444 with alpha: the renderer's `photo` layer reads a frame sequence (`frames`
+  `"assets/clip-.../%05d.jpg"`, `frameStart`, `frameCount`; the `image` is the poster at `in`), decoded with ffmpeg
+  into the render's `assets/` (JPEG, long edge at most 1600 px, roughly 0.1-0.3 MB a frame). The clip is only read.
+- **Sound.** Muted in the graphic. `"audio": true` on a slot adds a `native_build` audio item with `role: location`
+  (source in/out matching the frames, `t0` from `--seq-in`) to `package.json`: authentic sound, separate and editable.
+- **Provenance.** `manifest.json` `footage`: per slot the layer, source, `in`/`out`, frames, where it plays in the
+  graphic, whether it held its last frame and its audio state.
+- Keep moving slots few (one or two per composition) and steady; a busy clip in a small polaroid reads as noise.
+Status **K**: `tests/test_footage_compositions.py` (frame-coded synthetic clips; exact clip frames at sampled graphic
+frames in rendered stills and in the movie); no production yet.
+
+## Kinetic words
+
+`kinetic_words` sets a line's words on screen as they are said:
+`{"words": [{"w": "never", "t0": 1.20, "t1": 1.45}, ...], "emphasis": ["never"], "max_on_screen": 4}` (graphic seconds),
+or `{"transcript": "t.json", "from": 12.0, "to": 18.5}` (graphic time 0 is `from`).
+
+- **Word timing.** `transcribe.py` keeps whisper.cpp's full JSON (`-oj -ojf`) in its cache
+  (`<project>/.film-editor/transcripts/<asset>.json`): its tokens carry offsets, merged here into words at each
+  leading space. These are whisper.cpp's per-token estimates, not a forced alignment (the manifest's `kinetic.timing`
+  says so): check onsets by ear on the cut, or pass a corrected words list. Segment-only timing is refused.
+- **Onset.** Each word is its own layer, visible from its onset frame (`round(t0 x fps)`), settling over 4 frames.
+- **Phrases.** A new phrase starts on a pause of 0.6 s or more, after a sentence or clause end, when the line block is
+  full (2 lines horizontal, 3 vertical) or at `max_on_screen` words. Words keep their place in the phrase (centred as a
+  whole; no reflow); a one-line phrase's scrim grows with its words.
+- **Clearing.** A phrase leaves by the lifecycle (tone, mirror or pass-through, words choreographed) and is gone on the
+  frame the next phrase's first word appears, so at most `max_on_screen` words are ever visible (checked every frame).
+  If the next phrase follows at once the exit is shortened, or cut.
+- **Reading rule.** A phrase is read as one unit (`readGroup`; the audit checks 1.0 s + 0.3 s a word from its first
+  word to its first exit). Speech faster than that is reported (`kinetic.short_holds`, warnings, audit), not slowed:
+  lower `max_on_screen` or let the cut breathe.
+- **Emphasis.** Words (or word indices) in `emphasis` are 1.3x (`kit.kinetic.emphasis_scale`), in a heavier cut of the
+  display face (`kit.kinetic.emphasis_font`) and the subject colour (contrast-checked), with a small scale settle.
+- **Orientation.** Horizontal: 108 px, lines up to 60 % of the width, low (72 % height). Vertical: 132 px, lines up to
+  78 %, mid-frame (42 %), clear of platform UI. `position` upper, middle or lower overrides.
+Status **K**: `tests/test_footage_compositions.py` (onsets within one frame, max on screen, audit, transcript parsing,
+both orientations; rendered onset frame on macOS). No beat-timed words yet.
+
 ## Subject-aware photographs (type_behind, cutout_depth)
 
 `scripts/subject_mask.py isolate IMAGE` (or `--video CLIP --at S`) makes the subject matte and a registered RGBA
