@@ -100,6 +100,60 @@ class Relink(Base):
         plan = P.relink_plan(self.root, new, old_root=self.root)
         self.assertEqual(len(plan["matched"]), 2)
 
+    def test_same_name_and_size_but_different_content_is_unresolved_not_relinked(self):
+        new = self.moved()
+        (new / "media" / "b.mov").rename(new / "b-moved.mov")
+        (new / "other").mkdir()
+        (new / "other" / "b.mov").write_bytes(b"X" * 200)                 # same name, same size, other content
+        plan = P.relink_plan(self.root, new, old_root=self.root)
+        self.assertFalse([m for m in plan["matched"] if m["old"].endswith("b.mov")])
+        self.assertTrue([u for u in plan["unresolved"] if u.endswith("b.mov")])
+        self.assertIn("sha256 differs", plan["rejected"][0]["reason"])
+
+    def test_a_prefix_match_with_the_wrong_size_is_unresolved(self):
+        new = self.moved()
+        (new / "media" / "a.mov").write_bytes(b"A" * 101)
+        plan = P.relink_plan(self.root, new, old_root=self.root)
+        self.assertEqual([m["old"].endswith("b.mov") for m in plan["matched"]], [True])
+        self.assertTrue([u for u in plan["unresolved"] if u.endswith("a.mov")])
+        self.assertIn("size differs", plan["rejected"][0]["reason"])
+
+    def test_a_prefix_match_with_the_same_size_and_other_content_is_unresolved(self):
+        new = self.moved()
+        (new / "media" / "a.mov").write_bytes(b"Z" * 100)
+        plan = P.relink_plan(self.root, new, old_root=self.root)
+        self.assertTrue([u for u in plan["unresolved"] if u.endswith("a.mov")])
+
+    def test_a_matching_hash_resolves_and_is_reported_as_verified(self):
+        new = self.moved()
+        (new / "media" / "b.mov").rename(new / "b-moved.mov")
+        (new / "other").mkdir()
+        shutil.copy(new / "b-moved.mov", new / "other" / "b.mov")
+        plan = P.relink_plan(self.root, new, old_root=self.root)
+        self.assertEqual(plan["unresolved"], [])
+        self.assertEqual({m["verified"] for m in plan["matched"]}, {"sha256"})
+        self.assertEqual(plan["unverified_by_hash"], 0)
+
+    def test_a_manifest_without_hashes_matches_by_size_and_says_it_is_unverified_by_hash(self):
+        P.manifest(self.root, hash_files=False)
+        new = self.tmp / "new" / "Film"
+        shutil.copytree(self.root, new)
+        shutil.rmtree(self.root / "media")
+        (new / "media" / "b.mov").rename(new / "b-moved.mov")
+        (new / "other").mkdir()
+        (new / "other" / "b.mov").write_bytes(b"X" * 200)                 # cannot be told apart without a hash
+        plan = P.relink_plan(self.root, new, old_root=self.root)
+        self.assertEqual(plan["unresolved"], [])
+        self.assertEqual(plan["unverified_by_hash"], 2)
+        self.assertTrue(all("unverified by hash" in m["verified"] for m in plan["matched"]))
+
+    def test_without_a_manifest_matches_are_reported_unverified(self):
+        new = self.tmp / "new" / "Film"
+        shutil.copytree(self.root, new)
+        shutil.rmtree(self.root / "media")
+        plan = P.relink_plan(self.root, new, old_root=self.root)
+        self.assertEqual(plan["unverified_by_hash"], 2)
+
 
 class Capabilities(unittest.TestCase):
     def test_each_unavailable_stage_names_what_is_missing_and_its_fallback(self):

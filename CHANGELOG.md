@@ -39,10 +39,15 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - Taking over a stale lease has one gate, inside the claim: `claim`, `startup` and `recover --claim` refuse it (`HELD BACK`) when the vanished holder left native operations unconfirmed, unless `--acknowledge-inflight` is passed (new flag on `claim`, `startup` and `recover`). For the Premiere lease the journals read are those of the project recorded in the lease. This also closes most of the window in which an orphaned `native_build` could keep sending mutations after its holder died.
 - `session.py recover [--claim] [--acknowledge-inflight]` diagnoses a blocked claim and recovers a stale lease without signalling any process; `check` stamps a lease heartbeat (and skips the stamp when the lock is busy instead of failing); takeovers log the reason, heartbeat age and unconfirmed native operations.
 
+### Added (native portability and fallbacks)
+
+- `scripts/portability.py`: portability audit of a production's Premiere references, a hashed portable manifest, unique-match relink planning (ambiguous and absent files are listed, never guessed) and a capability matrix naming which stages run without which tools, with each fallback.
+- Relink never substitutes a different file: a candidate must match the manifest's size (prefix matches too) and, when the manifest has a sha256, its hash (streamed in chunks); a mismatch is unresolved and listed under `rejected`. Matches carry `verified` (`sha256` or an explicit unverified-by-hash note) and the plan reports `unverified_by_hash`.
+
+
 ## 1.18.0 — 2026-12-05
 
 ### Changed (behaviour to know)
-### Added (acceptance-gap audit of issue #47)
 
 - Definitive delivery needs a `factual_integrity` block or a documented `not_applicable` (reason, approved_by, at).
 - Photo cards and stacks leave by their own exits; `"exit": "legacy"` restores the old fade.
