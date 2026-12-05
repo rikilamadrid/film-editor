@@ -8,6 +8,10 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+### Added (Creative Lab)
+
+- Subject-aware photographs, independent of Adobe: `scripts/subject_mask.py` + `scripts/subject_mask.swift` (Apple Vision foreground instance matte, person segmentation fallback, registered RGBA cut-out, coverage/box/faces/edge-ratio report, refusal of no or implausible subjects, content-hash cache) and the motion kit's `type_behind` (title between a photograph and its cut-out, face-avoiding placement, at least 35 % readable or refused) and `cutout_depth` (2.5D parallax pinned at the face). Recipes `photo.cutout-depth` (now working through this route) and `type.behind-subject`; Studio registry `lab-subject-mask`; `tests/test_subject_mask.py`.
+
 ### Added (media presence, command status, creative approval and brief compliance)
 
 - `scripts/media_presence.py`: source preflight (progressive, CMYK, lossless and truncated JPEGs, empty or undecodable files, judged by their bytes, with the fix), timeline presence (every planned picture is a picture clip of its own media covering its span, enabled and online; audio kept without its picture is reported as such) and sampled exported frames. `native_build.py` runs the preflight before any import and the presence check at every checkpoint and the final readback; a placement that returns only linked audio stops as "the picture is missing". Regression tests cover linked media, overwrites, offline media and targeted repairs.

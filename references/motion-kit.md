@@ -20,6 +20,8 @@
 | Open a window in a map onto footage | `map_window` | the movie has a transparent hole; footage on the track below shows |
 | Start a part | `chapter` | ghost number, title, rule, sub |
 | Land a number | `counter` | roll with an expo ease, unit, label |
+| Set a title behind a photograph's subject | `type_behind` | photo, then the title, then the cut-out on top; slow parallax |
+| Give a photograph depth | `cutout_depth` | the cut-out scales apart from its photograph (2.5D) |
 
 `motion_kit.py components` prints every content schema. Content is small: `{"text": "...", "sub": "..."}` for a title, `{"places": [{"name": "Lima", "lon": -77.04, "lat": -12.05}, {"name": "Cusco"}], "route_kind": "symbolic", "highlight": ["Peru"]}` for a route map, `{"image": "scan.png", "focus_rect": [0.1, 0.3, 0.8, 0.1], "highlight_rects": [[0.12, 0.31, 0.5, 0.03]]}` for a document (rects are fractions of the image). `bg: "ground"` turns an overlay (title, lower third, location, ticker, annotate) into an opaque card; maps, cards, chapters and counters are opaque on the style's ground by default.
 
@@ -111,6 +113,27 @@ Renderer support: text layers take `exitX`/`exitY`/`exitOpacity`, staggered by `
 (glyph, word, line) in `exitOrder` (forward, reverse, center, edges), independently of the entrance stagger.
 Status: **K** (kit tests and rendered frames, `tests/test_motion_lifecycle.py`); native After Effects equivalents
 are not yet written, and no production has used it.
+
+## Subject-aware photographs (type_behind, cutout_depth)
+
+`scripts/subject_mask.py isolate IMAGE` (or `--video CLIP --at S`) makes the subject matte and a registered RGBA
+cut-out with Apple Vision (`scripts/subject_mask.swift`: foreground instance masks on macOS 14+, person segmentation
+as the fallback), cached by content hash under `FILM_EDITOR_HOME/cache/subject_mask/`; the original is only read. The
+report gives the mask source (`vision-instance`, `vision-person`, or `supplied` for a cut-out made elsewhere and
+measured with `subject_mask.py check`), coverage, box, faces and the edge ratio (soft matte pixels per subject pixel;
+above 0.20 it warns of a fine-edge risk: hair, fur). No subject, or coverage under 1 % or over 90 %, is refused (exit 2).
+
+`type_behind` content: `{"text": "Summer road", "image": "photos/a.jpg"}` (Vision runs) or with `"subject":
+report.json` or `"cutout": "a-cut.png"` (same pixel size). Layers: photograph, title (the kit lifecycle: tone, exit,
+index), cut-out on top, which scales `depth` (0.025) more than the photograph's `push` (0.04) about the largest face,
+so the subject lifts without uncovering itself. Placement searches positions and alignments for a block that passes
+about 30 % behind the subject, never crosses a face region (`faces`, a `detections` JSONL from `vision_dense.swift`, or
+the faces Vision found; without any, the top quarter of the subject box is assumed and the manifest says so) and keeps
+at least 35 % readable; below that, or a `text_y` over a face, the render is refused. The ink is chosen against the
+measured photograph. `cutout_depth` is the same move without text (`depth` 0.04). The manifest's `honesty.subject`
+records mask source, coverage, edge ratio, fine-edge risk, face region, readable and hidden text ratios and contrast.
+Status **K** (`tests/test_subject_mask.py`; real Vision only on a generated figure): no real photograph or production
+yet.
 
 ## Honesty rules
 
