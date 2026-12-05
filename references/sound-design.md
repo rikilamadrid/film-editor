@@ -75,3 +75,25 @@ Not every movement or cut needs a sound. No whoosh, impact, click or riser packs
 - Personal moments listed with times, each with its lead and the music's behaviour.
 - Each SFX listed with its job; anything without a job is removed.
 - Source problems listed with times: wind, handling, clipping, harshness, noise-floor jumps, hum, rumble.
+
+## 8. Timeline cue plans (`scripts/sound_plan.py`)
+
+Status: K-level. Synthetic tests only (`tests/test_sound_plan.py`); not yet used in a production; no claim of listening.
+
+A plan lists sounds for **picture events** on the edit timeline (a door, a reaction, a cut, a reveal, a joke beat, a transition). It exists to prevent one failure: dozens of effects whose positions were never specified. Every cue has:
+
+- `id`, `anchor` {`event`: what is seen or heard, `t`: timeline seconds **or** `ref`: an event id from the plan's `events` / `--events`};
+- `purpose` (impact, anticipation, transition, texture, comedic, reveal, ambience-bed, foley, silence, music-sync) and a non-empty `why`;
+- `relation` sync | lead | lag with `offset_ms` (a whoosh leads a cut by 4–8 frames; an impact lands on the frame);
+- `duration`, `gain_db`, `fades` {in_ms, out_ms, shape}, `frequency` {highpass_hz, lowpass_hz, notes}, `spatial` {pan, width};
+- `source`: `location` (ref to the original recording, `authentic: true`), `library` (file + license), `synth` (an `sfx_synth.py` category) or `silence`; `dialogue` {protect, duck_db}; `music` {relation under | replaces | hits-beat, beat_t}.
+
+Rules (`check`): a cue that does not resolve to a time is reported unplaced and dropped, never kept silently. At most one designed onset per 1.5 s in any 10 s window (configurable), per-purpose spacing, impact and comedic in sync within ±1 frame, anticipation leads, designed cues over dialogue protect it and duck ≥ 6 dB, cues past the film's end dropped, library files carry a license. Busy plans without a silence get a warning. Only location recordings are authentic; voices and reactions are never invented (voice / reaction sources and designed files named as such are refused).
+
+```
+python3 scripts/sound_plan.py from-events events.json --tone comedic --duration 95 --out plan.json   # small starter plan
+python3 scripts/sound_plan.py check plan.json --dialogue dialogue.json --duration 95                # exit 2 on problems
+python3 scripts/sound_plan.py render plan.json --duration 95 --out sfx.wav --seq-in 0 --fragment sfx.audio.json
+```
+
+`render` mixes only synth cues into the stem (through `sfx_cues.py`); location and library cues become their own `audio[]` items in the native_build fragment (roles `location`, `location ambience`, `secondary sfx`), editable in the timeline with authentic/designed kept. `from-events` proposes about one cue per 4 s at most (calm and nostalgic: per 8 s), whooshes only for whip, speed-ramp and camera-motion transitions, and location beds and reactions only from the event's own audio. The editor edits the plan; a human listens.

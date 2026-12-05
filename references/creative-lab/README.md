@@ -1,0 +1,47 @@
+# Creative Lab
+
+The Creative Lab gives SPLICE 87 creative judgement that runs by default: how graphics arrive and leave, which join
+serves a cut, which sounds are earned and exactly where they sit, and which technique fits a moment. Read this page
+when choosing techniques for a film; do not load the recipe index whole.
+
+## Use in a production (stage 1-6, without being asked)
+
+1. **Tone once per film.** Put `"tone"` (calm, nostalgic, neutral, energetic, comedic, tense) in
+   `editing/art-direction.json` under `motion`. The kit's title lifecycle, the transition choice and the sound
+   proposals all read it.
+2. **Find techniques per moment, briefly.**
+   `python3 scripts/creative_recipes.py find --intent <memory|introduce|place-change|...> --tone <t> --has photos=8,video,place --used <ids so far>`
+   prints at most five lines; `show <id>` the one you will use. A recipe needing media you do not have is not offered.
+   Record the choices (and the `--used` list grows) so no single device dominates the film.
+3. **Choose joins from evidence.** Describe each significant join (intent, tone, pace, the two shots) in
+   `editing/joins.json`; measure motion, brightness and colour with
+   `python3 scripts/transition_select.py features CLIP --side out|in --at S`; then
+   `python3 scripts/transition_select.py plan editing/joins.json`. A cut wins unless something is clearly better;
+   each result carries its native route and how the sound should behave.
+4. **Plan sound with anchors.** `python3 scripts/sound_plan.py from-events editing/events.json --tone <t>` proposes a
+   small, motivated plan; edit it, then `sound_plan.py check` (unplaced cues are dropped with a reason) and
+   `sound_plan.py render` (designed stem plus an editable native audio fragment that keeps location audio separate).
+5. **Graphics leave on purpose.** Every kit title, lower third, chapter and location card has a lifecycle chosen by
+   tone and graphic index (`references/motion-kit.md`, Lifecycle). `motion_lifecycle.py variety` on the film's
+   graphics list catches monotony before review.
+
+## What is here
+
+| Piece | File | Status |
+|---|---|---|
+| Recipe index (progressive disclosure) | `references/creative-lab/recipes.json`, `scripts/creative_recipes.py` | working (K) |
+| Title lifecycle | `scripts/motion_lifecycle.py`, renderer exit properties | working (K) |
+| Transition selection | `scripts/transition_select.py` | working (K) |
+| Sound cue planning | `scripts/sound_plan.py` | experimental (synthetic tests) |
+| Research record | `references/research/creative-lab-2026-12.md` | — |
+
+Status words follow the recipe index: **verified** (native or production evidence), **working** (implemented and
+tested, kit or synthetic), **experimental** (partial, or not run in its native application), **reference**,
+**planned**. A script existing is not a status; native After Effects or Premiere claims need application evidence
+recorded by the operator (`docs/adobe-validation.md`).
+
+## Adding a recipe
+
+Add a record to `recipes.json` with every field (`creative_recipes.py check` lists them), point `implements` at the
+real component, registry capability, card or script, and state the evidence in `validation`. `check` refuses broken
+references and a `verified` status without native or production evidence.

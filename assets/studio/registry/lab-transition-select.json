@@ -1,0 +1,17 @@
+{
+  "id": "lab-transition-select",
+  "section": "editorial",
+  "app": "none",
+  "status": "working",
+  "title": "Motivated transition selection",
+  "summary": "**Achieves:** a choice for each join from evidence — intent, tone, pace, camera motion, subject position, brightness, colour, sound and places — with the reason, the native route, the sound behaviour and what each rejected transition was missing. A cut wins unless something is clearly better; showy joins are limited across the film. **Use when:** planning or reviewing the joins of a cut. **Not when:** never a substitute for watching the join. **Customise:** intent, tone, pace per join.",
+  "requires": [
+    "ffmpeg (features only)"
+  ],
+  "command": "python3 scripts/transition_select.py plan JOINS.json",
+  "evidence": "K: tests/test_creative_selection.py on synthetic joins and synthetic camera pans. Not yet used in a production; shape, gaze, occluder and action evidence is supplied, not detected.",
+  "preview": {
+    "kind": "none"
+  },
+  "editable_source": "JOINS.json"
+}

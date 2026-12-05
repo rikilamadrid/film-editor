@@ -40,7 +40,10 @@
 //   effects {glow, blur, shadow}, pitch (perspective tilt, with tiltShift and haze; also spec-level "pitch").
 // "animate": {"opacity"|"fade"|"x"|"y"|"scale"|"reveal"|"draw"|"tracking"|...: [{"f":0,"v":0},{"f":18,"v":1,"ease":"outCubic"}]}
 // On staggered text, "opacity", "x" and "y" are delayed per glyph, so an exit written with them finishes late:
-// stagger x glyph count frames after its last key. Use "fade" (whole layer, not staggered) for exits.
+// stagger x glyph count frames after its last key. Use "fade" (whole layer, not staggered) for plain exits.
+// Choreographed text exits use "exitX", "exitY" (pixels, added) and "exitOpacity" (multiplied): they are delayed by
+// "exitStagger" frames per unit of "exitBy" (glyph|word|line, default staggerBy) in "exitOrder" (forward|reverse|
+// center|edges), independently of the entrance stagger, so an exit can be written to finish on its last key.
 // Eases: linear inCubic outCubic inOutCubic outQuart outExpo outBack, or "bezier(x1,y1,x2,y2)".
 // "stagger": frames of delay per glyph. "mask": true clips text to its resting box, so a y offset reveals it.
 // Each layer is drawn between save and restore, with text position and matrix reset afterwards, so nothing
@@ -94,6 +97,7 @@ struct Layer: Decodable {
     let color: String?; let position: [Double]?; let align: String?
     let stagger: Double?; let staggerBy: String?; let mask: Bool?; let maxWidth: Double?; let box: Box?
     let `case`: String?; let cursor: String?; let cursorBlink: Double?
+    let exitStagger: Double?; let exitBy: String?; let exitOrder: String?
     // line, rect, image
     let from: [Double]?; let to: [Double]?; let width: Double?
     let rect: [Double]?; let image: String?
@@ -402,14 +406,29 @@ func layoutText(_ l: Layer, _ i: Int, _ frame: Double) -> TLayout {
 // Glyphs to draw this frame, with their positions and alpha (one source for drawing and the safe-area check).
 func visibleGlyphs(_ l: Layer, _ lay: TLayout, _ frame: Double) -> [(GlyphInfo, CGPoint, Double)] {
     let shown = value(l, "chars", frame, 1e9), by = l.staggerBy ?? "glyph", st = l.stagger ?? 0
+    let xBy = l.exitBy ?? by, xSt = l.exitStagger ?? 0
+    func unitIndex(_ g: GlyphInfo, _ b: String) -> Int { b == "word" ? g.word : b == "line" ? g.line : g.ch }
+    let xLast = Double(lay.glyphs.map { unitIndex($0, xBy) }.max() ?? 0)
+    func exitRank(_ i: Double) -> Double {
+        switch l.exitOrder ?? "forward" {
+        case "reverse": return xLast - i
+        case "center": return abs(i - xLast / 2).rounded(.down)
+        case "edges": return (xLast / 2).rounded(.down) - abs(i - xLast / 2).rounded(.down)
+        case "forward": return i
+        default: fail("unknown exitOrder: \(l.exitOrder!) (forward, reverse, center, edges)")
+        }
+    }
     var out: [(GlyphInfo, CGPoint, Double)] = []
     for g in lay.glyphs {
         if Double(g.ch) + 1 > shown + 1e-9 { continue }
-        let index = Double(by == "word" ? g.word : by == "line" ? g.line : g.ch)
+        let index = Double(unitIndex(g, by))
         let local = frame - index * st
+        let xLocal = frame - exitRank(Double(unitIndex(g, xBy))) * xSt
         let alpha = value(l, "opacity", local, l.opacity ?? 1) * value(l, "fade", frame, 1)   // "fade" is never staggered
+            * value(l, "exitOpacity", xLocal, 1)
         if alpha > 0.001 {
-            out.append((g, CGPoint(x: g.px + value(l, "x", local, 0) * unit, y: g.py - value(l, "y", local, 0) * unit), alpha))
+            out.append((g, CGPoint(x: g.px + (value(l, "x", local, 0) + value(l, "exitX", xLocal, 0)) * unit,
+                                   y: g.py - (value(l, "y", local, 0) + value(l, "exitY", xLocal, 0)) * unit), alpha))
         }
     }
     return out

@@ -78,7 +78,39 @@ The renderer is compiled once into `FILM_EDITOR_HOME/cache/motion_render-<sha>` 
 
 ## Timing the kit already applies
 
-Reveal order on maps: base, highlight, markers, route, labels. A new element every 1.5-3 s (`motion.arrival_gap_s`). Eased arrivals use the style's `enter`/`settle`; exits fade. A slow push (`motion.push`, 3-8 %) on anything held; the creep is muted in the SFX stem (a push is felt, not heard), only a real camera move under 4 s gets `air-soft`. Route draw 2.5-6 s, scaled by length. Photos held 4-7 s with a 5-10 % push. Documents: zoom to the sentence in about 1 s, flat highlighter bars, the rest blurred and dimmed, a pen circle.
+Reveal order on maps: base, highlight, markers, route, labels. A new element every 1.5-3 s (`motion.arrival_gap_s`). Eased arrivals use the style's `enter`/`settle`; exits follow the lifecycle below. A slow push (`motion.push`, 3-8 %) on anything held; the creep is muted in the SFX stem (a push is felt, not heard), only a real camera move under 4 s gets `air-soft`. Route draw 2.5-6 s, scaled by length. Photos held 4-7 s with a 5-10 % push. Documents: zoom to the sentence in about 1 s, flat highlighter bars, the rest blurred and dimmed, a pen circle.
+
+## Lifecycle: entrance, hold, exit (`scripts/motion_lifecycle.py`)
+
+Every text layer and drawn rule of a graphic has an entrance, a hold and an exit, chosen together rather than an
+entrance followed by a fade. The **exit's relation to the entrance** carries meaning: *mirror* undoes it (rise → drop,
+type → unwrite, sweep → sweep-out, words → scatter, tracking → tracking-out): closed, calm, formal. *Pass-through*
+continues its direction (rise → lift; rules retract in their drawing direction): momentum, travel, energy. *Soft* is a
+plain fade: memory, restraint. *Hard* is a one-frame out on a beat or a joke, only for small labels unless asked.
+
+The **tone** decides tempo and the preferred relation: `calm` (0.85 s, mirror), `nostalgic` (1.0 s, soft), `neutral`
+(0.6 s, mirror), `energetic` (0.42 s, pass-through), `comedic` (0.32 s, pass-through; may cut a label hard), `tense`
+(0.9 s, mirror, letterspacing widens in the hold). Set it once per film in art-direction.json `motion.tone` (or
+`kit.tone`), or per graphic with content `"tone"`. Content `"exit"` forces an exit name or relation; `"exit": "legacy"`
+restores the old uniform fade. Content `"index"` (the graphic's place in the film) varies the choice deterministically:
+every third graphic takes the tone's second relation and every fourth reverses its stagger order.
+
+**Holds** longer than 3 s on a title get the tone's hold behaviour (breathe: a 1.8 % scale over the hold; widen:
+letterspacing opens 2 % of the size); labels always hold still. **Choreography**: mirror exits leave last-in first-out
+(subtitle and rule before the title), pass-through first-in first-out, 0.12 s apart; a stagger is shortened so the
+last word still has 45 % of the exit to move, and every layer is gone by the graphic's exit time. Text plates close
+after their text starts to leave.
+
+Checks: `motion_lifecycle.py audit spec.json` reports layers still on screen at the last frame, holds shorter than the
+reading time (1.0 s + 0.3 s a word), exits that overrun the graphic or start before the entrance ends; the result is
+also in each render's manifest (`lifecycle.audit`). `motion_lifecycle.py variety plan.json` reports an enter/exit pair
+used by more than 40 % of a film's graphics, or by two consecutive graphics of the same role.
+`motion_lifecycle.py choose --enter rise --tone calm --words 4 --hold-s 3` explains a choice.
+
+Renderer support: text layers take `exitX`/`exitY`/`exitOpacity`, staggered by `exitStagger` frames per `exitBy` unit
+(glyph, word, line) in `exitOrder` (forward, reverse, center, edges), independently of the entrance stagger.
+Status: **K** (kit tests and rendered frames, `tests/test_motion_lifecycle.py`); native After Effects equivalents
+are not yet written, and no production has used it.
 
 ## Honesty rules
 

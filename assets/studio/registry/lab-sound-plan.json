@@ -1,0 +1,17 @@
+{
+  "id": "lab-sound-plan",
+  "section": "sound",
+  "app": "none",
+  "status": "experimental",
+  "title": "Timeline-anchored sound-design plan",
+  "summary": "**Achieves:** a small sound-design plan where every cue names its picture event, purpose, lead/lag, gain, fades, filtering and pan, with location audio kept separate from designed sound. Unanchored cues are dropped with a reason; density, sync, dialogue protection and licences are checked. **Use when:** picture events (reveals, jokes, impacts, whips) need designed sound. **Not when:** the location sound already does the job. **Customise:** tone, density, per-cue timing.",
+  "requires": [
+    "ffmpeg (library cues)"
+  ],
+  "command": "python3 scripts/sound_plan.py from-events editing/events.json --tone comedic",
+  "evidence": "K: tests/test_sound_plan.py on synthetic plans and events (render to an exact-length stem, onsets near anchors). Not used in a production; nothing was listened to.",
+  "preview": {
+    "kind": "none"
+  },
+  "editable_source": "plan.json"
+}

@@ -36,6 +36,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import geodata  # noqa: E402
+import motion_lifecycle as life  # noqa: E402
 import resource_ledger  # noqa: E402
 import storage  # noqa: E402
 import storage_plan  # noqa: E402
@@ -514,6 +515,11 @@ class K:
         self.scrim_mode = "ink"
         self.tempo = float(self.mo.get("tempo", 1.0))
         self.hold_mult = float(self.mo.get("hold", 1.0))
+        # lifecycle (motion_lifecycle.py): exits are written at spec() time so a graphic's layers leave in order
+        self.tone = self.mo.get("tone") or self.kit("tone") or "neutral"
+        self.exit_pref = self.kit("exit")          # an exit name, a relation, or "fade" for the plain legacy fade
+        self.index = 0                              # the graphic's place in the film, varies choices deterministically
+        self._exits = []
 
     def use_ground_scrim(self):
         """scrim: "ground": a light, ground-coloured block behind dark type, for light families over dark footage."""
@@ -641,7 +647,8 @@ class K:
                 a["opacity"] = [{"f": 0, "v": 0}, {"f": f0, "v": 0}, {"f": f0 + 1, "v": 1}]
         else:
             raise KitError(f"unknown text reveal {reveal!r}")
-        if exit_t is not None:
+        pending = exit_t is not None and self.exit_pref != "legacy"
+        if exit_t is not None and not pending:
             a["fade"] = [{"f": self.f(exit_t) - self.f(0.55), "v": 1}, {"f": self.f(exit_t), "v": 0, "ease": self.ez("exit")}]
         if box:
             L["box"] = box
@@ -663,6 +670,10 @@ class K:
         if extra:
             L.update(extra)
         added = self.add(L, base)
+        if pending:
+            words = sum(len(s.split()) for s in lines)
+            self._exits.append({"layer": added, "kind": "text", "t": t, "exit_t": exit_t, "enter": reveal, "base": base,
+                                "words": words, "hold_s": max(0.0, exit_t - t - dur)})
         if not self.opaque and self.scrim and not box:
             self._pool.append({"layer": added, "group": group, "t": t, "exit": exit_t, "z": z})
         return added
@@ -673,9 +684,48 @@ class K:
              "animate": {"draw": [{"f": self.f(t), "v": 0}, {"f": self.f(t) + self.f(dur), "v": 1, "ease": self.ez("enter")}]}}
         if wobble:
             L["wobble"] = wobble
-        if exit_t is not None:
+        if exit_t is not None and self.exit_pref == "legacy":
             L["animate"]["opacity"] = [{"f": self.f(exit_t) - self.f(0.55), "v": 1}, {"f": self.f(exit_t), "v": 0, "ease": self.ez("exit")}]
-        return self.add(L, base)
+        added = self.add(L, base)
+        if exit_t is not None and self.exit_pref != "legacy":
+            self._exits.append({"layer": added, "kind": "rule", "t": t, "exit_t": exit_t, "base": base})
+        return added
+
+    def finish_exits(self):
+        """Choose and write every pending exit (motion_lifecycle.py). Layers sharing an exit time are one group:
+        the earliest text layer's lifecycle sets the group's relation, and the group leaves in choreographed order."""
+        if not self._exits:
+            return
+        groups = {}
+        for e in self._exits:
+            groups.setdefault(round(e["exit_t"], 3), []).append(e)
+        self.meta["lifecycle"] = []
+        for gi, (et, es) in enumerate(sorted(groups.items())):
+            texts = sorted([e for e in es if e["kind"] == "text"], key=lambda e: e["t"])
+            lead = None
+            for e in texts:
+                role = "title" if e is texts[0] else str(e["base"]).split("-")[0]
+                prefer = self.exit_pref if lead is None else (self.exit_pref if self.exit_pref in life.EXITS else lead["relation"])
+                e["life"] = life.choose(e["enter"], self.tone, role, self.index + gi, e["words"], e["hold_s"], prefer)
+                if lead is None:
+                    lead = e["life"]
+                e["enter_end_f"] = life._arrived_frame(e["layer"])
+            if lead is None:                    # rules only: undraw them like a mirror exit
+                lead = life.choose("sweep", self.tone, "rule", self.index + gi, prefer="mirror")
+            rule_exit = {"pass-through": "retract", "mirror": "undraw", "hard": "cut"}.get(lead["relation"], "fade")
+            for e in es:
+                if e["kind"] == "rule":
+                    e["life"] = {"enter": "draw", "hold": "still", "exit": rule_exit, "relation": lead["relation"],
+                                 "exit_s": lead["exit_s"], "ease": lead["ease"], "order": lead["order"]}
+            life.choreograph(es, self.f(et), self.fps)
+            probe = {"fps": self.fps, "frames": 0, "layers": [e["layer"] for e in es if e["kind"] == "text"]}
+            self.warnings += [f"lifecycle: {x['layer']} {x['detail']}" for x in life.audit(probe)
+                              if x["kind"] == "short-hold"]   # measured from the real exit start, after choreography
+            self.meta["lifecycle"].append({"exit_t": et, "tone": self.tone, "relation": lead["relation"],
+                                           "layers": [{"id": e["layer"].get("id"), "enter": e["life"].get("enter", e.get("enter")),
+                                                       "hold": e["life"].get("hold"), "exit": e["life"]["exit"],
+                                                       "order": e["life"].get("order")} for e in es]})
+        self._exits = []
 
     # ---- camera: a slow push on whatever is held
     def creep(self, t0, t1, amount=None, ease="inOutCubic", mute=True):
@@ -757,8 +807,11 @@ class K:
             rc = (x0, y - h / 2, x0 + w, y + h / 2)
             g["rect"] = rc if g["rect"] is None else (min(g["rect"][0], rc[0]), min(g["rect"][1], rc[1]), max(g["rect"][2], rc[2]), max(g["rect"][3], rc[3]))
             g["t"] = min(g["t"], r["t"])
-            if r["exit"] is not None:
-                g["exit"] = max(g["exit"] or 0, r["exit"])
+            gone = life._gone_frame(L)                 # the choreographed exit, not the nominal exit time
+            ex = gone / self.fps if gone is not None and r["exit"] is not None else r["exit"]
+            if ex is not None:
+                g["exit"] = ex if g.get("_set") is None else max(g["exit"], ex)
+                g["_set"] = True
         if self.scrim_mode == "ground":
             col, op = mix(self.pal["ground"], "#ffffff", 0.2), SCRIM_GROUND_OPACITY
         else:
@@ -778,6 +831,10 @@ class K:
         self.meta["scrim"] = {"opacity": op, "groups": len(groups), "mode": self.scrim_mode, "shape": "rounded-rect"}
 
     def spec(self):
+        try:
+            self.finish_exits()
+        except life.LifecycleError as e:
+            raise KitError(str(e)) from None
         self.add_pools()
         layers = self.ground_under() + self.layers + (self.ground_over() if self.opaque else [])
         sp = {"size": [self.W, self.H], "fps": self.fps, "frames": self.frames,
@@ -2648,6 +2705,11 @@ def build(component, style, content, size, fps, out):
         k.use_ground_scrim()
     k.out = Path(out)
     k.component = name
+    k.index = int(content.get("index", 0) or 0)
+    if content.get("tone"):
+        k.tone = content["tone"]
+    if content.get("exit"):
+        k.exit_pref = content["exit"]
     end = comp["fn"](k, content)
     k.end(end)
     return k
@@ -2869,6 +2931,7 @@ def render_component(component, style_path, content_path, out, size=(1920, 1080)
                                                       "hash": style_hash(style), "file": str(style_path)},
                "content": content, "honesty": k.meta.get("honesty", {}), "geodata_sources": k.meta.get("geodata_sources", []),
                "geodata_places": k.meta.get("geodata_places", []), "assets": k.meta.get("assets", []), "warnings": k.warnings + rm.get("warnings", []),
+               "lifecycle": {"graphic": k.meta.get("lifecycle"), "audit": life.audit(spec)},
                "timeline": k.meta.get("timeline"), "preview_t": k.meta.get("preview_t"), "window": {kk: vv for kk, vv in (win or {}).items() if kk != "matte"} or None,
                "attribution": geodata.ATTRIBUTION if k.meta.get("geodata_sources") else None,
                "renderer": {"layers": len(rm.get("layers", [])), "fonts": rm.get("fonts", [])},
