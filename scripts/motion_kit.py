@@ -1969,15 +1969,6 @@ def c_photo_card(k, ct):
     t0, land = 0.0, 0.75 * k.tempo                     # already arriving on frame 0
     room = photo_room(k, frm, 1)
     end = t0 + land + hold + room
-    fpt, pcap = ct.get("focus"), 0.10
-    if fpt and len(fpt) == 4:                          # a box: the card takes a window that holds it whole, push capped
-        iw_, ih_ = w - 2 * fr["border"], h - fr["border"] - fr["bottom"]
-        iw2, ih2, fpt, pcap = fit_focus(iw / ih, iw_, ih_, fpt, 0.10)
-        w, h = iw2 + 2 * fr["border"], ih2 + fr["border"] + fr["bottom"]
-    L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, cap, tilt, fpt)
-    e = k.ez("settle")
-    a = entrance_anim(k, frm, t0, land, cx, cy, w, h, tilt, e)
-    push = min(clamp(float(ct.get("push", max(k.mo.get("push", 0.06), 0.06))), 0.05, 0.10), pcap)
     if cap and not fr["caption_in"]:                   # a caption under the card needs time to arrive and leave first
         end = max(end, t0 + land + 0.5 + 0.9 + 1.2 + 0.6 * room)
     push = clamp(float(ct.get("push", max(k.mo.get("push", 0.06), 0.06))), 0.05, 0.10)
