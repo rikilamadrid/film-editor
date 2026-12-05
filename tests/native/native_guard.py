@@ -16,7 +16,10 @@ SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 
-def problems(project, run=None, others=None, port=None):
+_UNSET = object()
+
+
+def problems(project, run=None, others=_UNSET, port=_UNSET):
     """Why this native test may not run, as a list (empty: it may). `run`, `others`, `port` are injectable for tests."""
     out = []
     if os.environ.get("SPLICE87_NATIVE") != "1":
@@ -29,11 +32,11 @@ def problems(project, run=None, others=None, port=None):
     r = run("check", "--project", str(project), "--premiere")
     if r.returncode != 0:
         out.append("this session does not hold both the project and the Premiere lease: " + (r.stdout + r.stderr).strip()[-200:])
-    if others is None or port is None:
+    if others is _UNSET or port is _UNSET:
         import session
         env = session.environment(None)
-        others = session.other_sessions(project, env) if others is None else others
-        port = session.port_owner(env) if port is None else port
+        others = session.other_sessions(project, env) if others is _UNSET else others    # None: cannot be inspected
+        port = session.port_owner(env) if port is _UNSET else port
     if others is None:
         out.append("other sessions cannot be inspected from here, so exclusive ownership cannot be shown")
     elif others:
