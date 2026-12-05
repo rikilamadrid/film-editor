@@ -1821,6 +1821,217 @@
    "references": [],
    "validation": "Card and native level keyframes (D); judgement is the editor's.",
    "status": "working"
+  },
+  {
+   "id": "web.procedural-render",
+   "category": "graphics",
+   "title": "Procedural web page rendered as an editable graphic",
+   "purpose": "Generative or data-driven motion written as a small HTML page and rendered deterministically into ProRes (alpha when wanted), with its events and readability checked, when that is simpler than a kit spec or an After Effects project.",
+   "fit": {
+    "intents": [
+     "introduce",
+     "rhythm",
+     "reveal",
+     "contrast"
+    ],
+    "tones": [
+     "calm",
+     "nostalgic",
+     "neutral",
+     "energetic",
+     "comedic",
+     "tense"
+    ]
+   },
+   "needs": [],
+   "avoid": "Anything the motion kit or After Effects already does well; machines without Chrome and Node (optional backend).",
+   "source_conditions": "A page that honours the contract: window.READY, render(t) deterministic, DUR, EV, TEXTS(t).",
+   "parameters": {
+    "page": "folder with index.html, .html or URL",
+    "q": "page query string",
+    "size": "WxH (even)",
+    "fps": "30",
+    "alpha": "transparent ground -> ProRes 4444"
+   },
+   "routes": {
+    "kit": "none",
+    "native": "native_build package (graphics_layers, role gfx), like kit graphics",
+    "independent": "web_render.py render (headless local Chrome via playwright-core)"
+   },
+   "implements": [
+    "lab-web-render",
+    "script:scripts/web_render.py",
+    "script:scripts/web/render.mjs"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "medium",
+   "limits": "Optional backend: needs node + playwright-core + local Chrome (never downloaded). Software raster by default for identical pixels (slower; SPLICE_WEB_GPU=1 for speed). One browser, frames in sequence. No Premiere import recorded yet.",
+   "licensing": "original implementation (MIT); playwright-core Apache-2.0 installed on demand; page contract after the public lemo-opuscar idea, no code copied",
+   "references": [
+    "references/creative-lab/web-backend.md",
+    "references/creative-lab/timeline.md"
+   ],
+   "validation": "K: tests/test_web_render.py run on this Mac (determinism, alpha, events, readcheck); demonstration pages rendered at 640x360 and frames looked at. Optional backend: needs node + playwright-core + local Chrome; skipped on CI.",
+   "status": "working"
+  },
+  {
+   "id": "type.swiss-kinetic",
+   "category": "typography",
+   "title": "Swiss-grid kinetic typography (procedural)",
+   "purpose": "Flush-left type rising through masks on a 12-column grid, hard-cut colour fields between statements: a graphic, rhythmic way to state two or three short lines.",
+   "fit": {
+    "intents": [
+     "introduce",
+     "rhythm",
+     "contrast"
+    ],
+    "tones": [
+     "energetic",
+     "neutral",
+     "comedic"
+    ]
+   },
+   "needs": [],
+   "avoid": "Intimate or solemn moments, long sentences, films whose identity family is soft or handmade.",
+   "source_conditions": "Two or three statements of one to four words a line; reading time is built in (1.0 s + 0.3 s a word).",
+   "parameters": {
+    "words": "scenes split by ';', lines by '|'",
+    "alpha": "1: type only over footage",
+    "ink": "type colour with alpha",
+    "seed": "colour-field order"
+   },
+   "routes": {
+    "kit": "none (motion_kit kinetic type is title.lifecycle)",
+    "native": "After Effects: planned",
+    "independent": "web_render.py render assets/web/kinetic-swiss"
+   },
+   "implements": [
+    "lab-web-render",
+    "script:scripts/web_render.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Optional backend: needs node + playwright-core + local Chrome. System Helvetica Neue only; no art-direction file is read yet (colours are the page's own).",
+   "licensing": "original page (MIT); system fonts; no third-party assets",
+   "references": [
+    "references/creative-lab/web-backend.md"
+   ],
+   "validation": "K: rendered on this Mac (640x360 ProRes 422 HQ, 11.5 s; stills at 1.5 s and 4.2 s looked at); readcheck passes every line; tests/test_web_render.py. No production.",
+   "status": "working"
+  },
+  {
+   "id": "overlay.crt-scanlines",
+   "category": "graphics",
+   "title": "CRT / scanline overlay over footage (procedural, alpha)",
+   "purpose": "Scanlines, phosphor glow, vignette, a slow roll band, grain and optional tracking glitches as a transparent layer, so archive or home-video footage reads as watched on an old set.",
+   "fit": {
+    "intents": [
+     "memory",
+     "time-jump",
+     "contrast"
+    ],
+    "tones": [
+     "nostalgic",
+     "comedic",
+     "tense"
+    ]
+   },
+   "needs": [
+    "video|archive"
+   ],
+   "avoid": "Footage that is not meant to feel like a screen; long stretches (fatigue); over text that must be read cleanly.",
+   "source_conditions": "Footage on the track below; glitch times placed on real picture beats.",
+   "parameters": {
+    "scan": "0..1",
+    "pitch": "px per line at 1080",
+    "glow": "0..1",
+    "tint": "hex",
+    "vignette": "0..1",
+    "roll": "0..1",
+    "noise": "0..0.5",
+    "glitch": "times in s",
+    "osd": "label or empty",
+    "dur": "seconds"
+   },
+   "routes": {
+    "kit": "none",
+    "native": "Premiere: place the ProRes 4444 above the footage (normal blend)",
+    "independent": "web_render.py render assets/web/crt-overlay --alpha"
+   },
+   "implements": [
+    "lab-web-render",
+    "script:scripts/web_render.py"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "medium",
+   "limits": "Optional backend: needs node + playwright-core + local Chrome. An overlay cannot bend or shift the footage under it (no barrel distortion, no chroma bleed); grain makes ProRes 4444 large (about 24 MB/s at 640x360).",
+   "licensing": "original page (MIT); no third-party assets",
+   "references": [
+    "references/creative-lab/web-backend.md"
+   ],
+   "validation": "K: rendered on this Mac (640x360 ProRes 4444 with alpha, 3 s, power-on and a glitch), a frame composited over a gradient and looked at; readcheck passes the OSD label; tests/test_web_render.py. No production.",
+   "status": "working"
+  },
+  {
+   "id": "sound.av-timeline",
+   "category": "sound",
+   "title": "One audiovisual event timeline for picture and sound",
+   "purpose": "Page events, kit cue sheets, transition plans, music beats, sound plans and dialogue in one sorted list, turned into anchored sound cues and checked against the rendered audio.",
+   "fit": {
+    "intents": [
+     "rhythm",
+     "reveal",
+     "comic",
+     "place-change"
+    ],
+    "tones": [
+     "calm",
+     "nostalgic",
+     "neutral",
+     "energetic",
+     "comedic",
+     "tense"
+    ]
+   },
+   "needs": [],
+   "avoid": "",
+   "source_conditions": "Any of: window.EV, cues.json, transition_select plan, music_analysis .music.json, sound_plan plan, dialogue regions.",
+   "parameters": {
+    "palette": "paper|digital-minimal|silent|file",
+    "tolerance_ms": "20",
+    "dedupe_ms": "10"
+   },
+   "routes": {
+    "kit": "motion_kit cues.json in, sound_plan plan out",
+    "native": "export --to markers for Premiere markers",
+    "independent": "av_timeline.py merge / to-cues / verify"
+   },
+   "implements": [
+    "lab-sound-plan",
+    "script:scripts/av_timeline.py",
+    "card:SD1"
+   ],
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "limits": "Onset detection finds sharp attacks; slow swells and sounds under a loud bed may be missed or late. Nothing was listened to.",
+   "licensing": "original implementation; no third-party assets",
+   "references": [
+    "references/creative-lab/timeline.md"
+   ],
+   "validation": "K: tests/test_av_timeline.py (synthetic: conversions, merge provenance, motivated defaults, dialogue blocking, a 37 ms offset measured within 3 ms); one sound_plan stem rendered from two demo pages' events verified at 1.1 ms mean error. No production.",
+   "status": "experimental"
   }
  ]
 }

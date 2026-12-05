@@ -42,6 +42,9 @@ when choosing techniques for a film; do not load the recipe index whole.
 | Subject cut-out, type behind the subject, 2.5D depth | `scripts/subject_mask.py`, kit `type_behind` / `cutout_depth` | working (K; Vision on generated figures only) |
 | Map treatments (chosen per film, Natural Earth only) | `scripts/map_treatments.py`, `motion_kit.py treatments` | working (K); topographic experimental |
 | Style library (compose, borrow facets, style frames) | `references/creative-lab/styles/`, `scripts/creative_styles.py` | working (K); riso and light table experimental |
+| Shared audiovisual timeline (merge, to-cues, verify placement) | `scripts/av_timeline.py`, `references/creative-lab/timeline.md` | experimental (synthetic tests) |
+| Procedural web backend (optional: node + playwright-core + local Chrome) | `scripts/web_render.py`, `scripts/web/render.mjs`, `references/creative-lab/web-backend.md` | working (rendered on this Mac; skipped without the backend) |
+| Swiss-grid kinetic type, CRT / scanline overlay (web demonstrations) | `assets/web/kinetic-swiss/`, `assets/web/crt-overlay/` | working (rendered on this Mac) |
 | Research record | `references/research/creative-lab-2026-12.md` | — |
 
 Status words follow the recipe index: **verified** (native or production evidence), **working** (implemented and
