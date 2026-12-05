@@ -19,7 +19,13 @@ Kdenlive's total rises to about 6.9 if its GUI reopens reliably (reliability 7.5
 - **Primary editable backend: FableCut.** It has a direct project.json, the editable round trip is proven, and it is the fastest.
 - **Deterministic headless render and mature fallback: Kdenlive/MLT.** Its renders are bit-reproducible and it is a long-lived open-source project. Native editability waits on the GUI reopen fix, which needs an unlocked screen.
 - **Adobe stays** the backend for existing productions. No production is migrated.
-- **DaVinci Resolve Studio is not needed.** Free cannot be automated (no Python scripting since 21.1). Studio's scripting would add a third backend but no capability the benchmark shows is missing. Revisit only if both open backends fail a real production pilot.
+- **DaVinci Resolve Studio is not needed.** Resolve Free was *researched*, not tested: no Resolve build was installed or run. The routes investigated were these.
+  - External and in-app Python scripting: removed from Free in 21.1 (Blackmagic readme and Puget). External scripting and the official AI assistant/MCP are Studio-only.
+  - Lua in the Console or Workspace > Scripts: still present in Free 21.1.x. Whether it can reach the Resolve API is contradicted between community bridges (yes: kingjamesch, emircbngl via Accessibility typing; no: Aedelon, on 21.1.2). Not tested here.
+  - FCPXML/OTIO/EDL timeline import: available in Free, but needs a manual File > Import and Deliver.
+  - Fusion `.comp`/`.setting` text: can be generated, but loading is GUI-driven.
+
+  Verdict: no *supported, stable* route lets an agent build and render a Resolve Free project without UI automation. Free stays an optional manual import target. Studio (USD 295) would add official scripting, but no capability the benchmark shows is missing. Revisit only on real-production evidence of an unmet need.
 - **The creative gap is SPLICE 87's to close.** Both films are the same edit, so the next creative gains come from the creative layer, through recipes and the edit plan. The reviewer's priorities: paper-object title motion instead of fades, a collage paced to the beat, the planned silence before the impact, attribution kept on screen, and visible texture.
 
 ## Risks
