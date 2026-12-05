@@ -2,7 +2,7 @@
 
 Date: 2026-12-05. FableCut 1.23.1 (MIT), Node v26.5.0, macOS arm64, ffmpeg (Homebrew), Google Chrome 158.
 Tags: [RAN] executed here and observed; [NOT RUN] not attempted. Fixtures: synthetic `fixtures-w02` only.
-Outputs: `/Volumes/WORKPRINT87/04 - Production Scratch/SPLICE87 Independence/benchmark-001/w02-fablecut/`.
+Outputs: `<scratch volume>/SPLICE87 Independence/benchmark-001/w02-fablecut/`.
 
 ## Verdict: PASS (for the minimal connectivity test)
 

@@ -3,7 +3,7 @@
 Goal: close the creative gap of the wave-05 review in the shared edit plan (`tools/independence/fixtures/benchmark001_edit_v2.json`, v1 untouched),
 then let each generator map the new neutral fields natively. New fields: spec section 11 "v2 fields". No creative rating here; a fresh reviewer scores it.
 Code: `tools/independence/edit_v2.py` (shared semantics), `fablecut_project.py`, `kdenlive_bench001.py`.
-Renders (WORKPRINT87, one at a time, full quality): `.../SPLICE87 Independence/benchmark-001/w06-v2/{fablecut,kdenlive}/benchmark001_{h16x9,v9x16}.mp4`,
+Renders (the scratch volume, one at a time, full quality): `.../SPLICE87 Independence/benchmark-001/w06-v2/{fablecut,kdenlive}/benchmark001_{h16x9,v9x16}.mp4`,
 projects/reports beside them, QA images in `w06-v2/qa/`. FableCut 1.23.1 (own data dir, server stopped after each export, nothing listening on 7788/9333); Kdenlive 26.08.3 melt (GUI not opened).
 
 ## Changes per priority

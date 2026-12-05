@@ -1,7 +1,7 @@
 # Wave 02 - Kdenlive + MLT as an editing backend (minimal connectivity test)
 
 Date 2026-12-05. Verdict: **PARTIAL**. The render path passes. The editable-project path opens in the GUI but is unstable.
-Outputs: `/Volumes/WORKPRINT87/04 - Production Scratch/SPLICE87 Independence/benchmark-001/w02-kdenlive/`
+Outputs: `<scratch volume>/SPLICE87 Independence/benchmark-001/w02-kdenlive/`
 (w02.generated.kdenlive, w02.mp4, frames/, gui*.png, logs, w02.saved.kdenlive, w02_saved.mp4).
 Generator: `tools/independence/kdenlive_project.py` (stdlib, one write). Input: the shared `tools/independence/fixtures/w02_edit.json` (other agent's file, used unchanged).
 

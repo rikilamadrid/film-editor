@@ -1,7 +1,7 @@
 # Wave 03 - FableCut builds Creative Benchmark 001 (16:9 and 9:16)
 
 Date 2026-12-05. FableCut 1.23.1, Node v26.5.0, Chrome 158 headless, macOS arm64. Server and CDP bound to 127.0.0.1 only, both stopped at the end.
-Outputs: `/Volumes/WORKPRINT87/04 - Production Scratch/SPLICE87 Independence/benchmark-001/w03-fablecut/` (`benchmark001_h16x9.mp4`, `benchmark001_v9x16.mp4`, `project/`, `qa/`, `evidence/`, `renders/`).
+Outputs: `<scratch volume>/SPLICE87 Independence/benchmark-001/w03-fablecut/` (`benchmark001_h16x9.mp4`, `benchmark001_v9x16.mp4`, `project/`, `qa/`, `evidence/`, `renders/`).
 Tools (this commit): `tools/independence/fablecut_project.py` (edit list to project, `--variant h16x9|v9x16`), `fablecut_driver.py` (REST, CDP, font metrics, semantic compare), `fablecut_qa.py`.
 This is a build report, not a creative verdict; an independent reviewer judges the film.
 

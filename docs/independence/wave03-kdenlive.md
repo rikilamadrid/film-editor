@@ -1,7 +1,7 @@
 # Wave 03 - Creative Benchmark 001 on Kdenlive 26.08.3 / MLT 7.43.0
 
 Direct project construction, one `.kdenlive` per aspect ratio. No creative-quality claim is made here; an independent reviewer judges.
-Outputs: `/Volumes/WORKPRINT87/04 - Production Scratch/SPLICE87 Independence/benchmark-001/w03-kdenlive/`
+Outputs: `<scratch volume>/SPLICE87 Independence/benchmark-001/w03-kdenlive/`
 (`benchmark001_h16x9|v9x16.kdenlive` + `.mp4`, `render.sh`, `render_*.log`, `*.build.json`, `contact_*.png`).
 Generator: `tools/independence/kdenlive_bench001.py` (called by `kdenlive_project.py --variant`). Rebuild: `kdenlive_bench001.py EDIT OUT --variant v9x16 --media-dir SOURCES --gain-db 4.2`.
 

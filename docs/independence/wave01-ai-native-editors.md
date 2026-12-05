@@ -1,6 +1,6 @@
 # Wave 01 - AI-native editors: OpenChatCut and FableCut
 
-Date: 2026-12-05. Method: shallow clones in `/Volumes/WORKPRINT87/04 - Production Scratch/SPLICE87 Independence/upstream/{openchatcut,fablecut}` (nothing installed or run), plus `gh api` and Remotion's pricing page.
+Date: 2026-12-05. Method: shallow clones in `<scratch volume>/SPLICE87 Independence/upstream/{openchatcut,fablecut}` (nothing installed or run), plus `gh api` and Remotion's pricing page.
 Tags: [V] verified in source/docs (path cited), [C] claimed by README/marketing, [U] unknown.
 
 ## Comparison

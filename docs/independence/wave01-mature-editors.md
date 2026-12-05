@@ -1,7 +1,7 @@
 # Wave 01 - Mature editors (Specialist 02): DaVinci Resolve Free, Kdenlive + MLT
 
 Date: 2026-12-05. Feasibility research only; nothing installed or run. Upstream repos shallow-cloned (read-only) to
-`/Volumes/WORKPRINT87/04 - Production Scratch/SPLICE87 Independence/upstream/<owner>_<repo>` (and `mlt`).
+`<scratch volume>/SPLICE87 Independence/upstream/<owner>_<repo>` (and `mlt`).
 Tags: VERIFIED = read in source/primary page by me; CLAIMED = stated by a secondary source or a README, not reproduced; UNKNOWN.
 Note: that volume writes AppleDouble `._*` files that corrupt git pack indexes; I deleted `._pack*` inside the clones only.
 

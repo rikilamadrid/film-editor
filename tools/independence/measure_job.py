@@ -46,7 +46,7 @@ def tree_rss(root):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--label", required=True); ap.add_argument("--out", required=True)
-    ap.add_argument("--disk", default="/Volumes/WORKPRINT87"); ap.add_argument("--min-free", type=int, default=50)
+    ap.add_argument("--disk", required=True); ap.add_argument("--min-free", type=int, default=50)
     ap.add_argument("cmd", nargs=argparse.REMAINDER); a = ap.parse_args()
     cmd = a.cmd[1:] if a.cmd and a.cmd[0] == "--" else a.cmd
     t0 = time.time()
