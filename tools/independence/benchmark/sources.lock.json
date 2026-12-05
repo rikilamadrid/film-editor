@@ -1,0 +1,44 @@
+{
+ "photos": {
+  "photo_cabo": {
+   "file": "Cabo da Roca, Portugal 2024.jpg",
+   "sha256": "66f8a05b673230a91a712f6cbefc37a5491eb8064288021579289caf208be908",
+   "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Cabo%20da%20Roca%2C%20Portugal%202024.jpg?width=2000"
+  },
+  "photo_lisbon": {
+   "file": "Tram on Largo de Santo Ant\u00f3nio da S\u00e9, Lisbon, 2010.jpg",
+   "sha256": "b463cdff91c6499d5086857259141c673d9cd2e2691793214971492a193f2bf6",
+   "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Tram%20on%20Largo%20de%20Santo%20Ant%C3%B3nio%20da%20S%C3%A9%2C%20Lisbon%2C%202010.jpg?width=2000"
+  },
+  "photo_monserrate": {
+   "file": "Palast Monserrate Sintra.jpg",
+   "sha256": "5c45dc8f034d9c53cec53081dc8150f26d4e6604a931c139c9a57ca5523f0437",
+   "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Palast%20Monserrate%20Sintra.jpg?width=2000"
+  },
+  "photo_pena": {
+   "file": "Image of Pena Palace, Sintra, Portugal.jpg",
+   "sha256": "dc3555e9f532d4907f37d1b11f7e4580e85c00295a542672b90e98c4935cfe80",
+   "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Image%20of%20Pena%20Palace%2C%20Sintra%2C%20Portugal.jpg?width=2000"
+  },
+  "photo_regaleira": {
+   "file": "Quinta da Regaleira Sintra.jpg",
+   "sha256": "3f75e6f43292075a0870c946a2305378d9904c9672c5a25fe5c11ce050544e9d",
+   "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Quinta%20da%20Regaleira%20Sintra.jpg?width=2000"
+  },
+  "photo_sunset_a": {
+   "file": "Portugal Sonnenuntergang.jpg",
+   "sha256": "c9f19500d7a2613fbccd87563963b06c9a9301a8b60f81868dee15d1fb030d7e",
+   "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Portugal%20Sonnenuntergang.jpg?width=2000"
+  },
+  "photo_sunset_b": {
+   "file": "Portugal Sun goes Down.jpg",
+   "sha256": "aa2bf33416c14bb65d2ae54571825c406f8132044b793dc687e3dd77a903a3d6",
+   "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Portugal%20Sun%20goes%20Down.jpg?width=2000"
+  },
+  "photo_vale_roca": {
+   "file": "Quinta Vale da Roca vineyard and Atlantic coast 1.jpg",
+   "sha256": "1bc330f98dd6e1dcdcad84fbcfd2e1beeb0aff4fac54d0aa44933b25e9fce6c2",
+   "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Quinta%20Vale%20da%20Roca%20vineyard%20and%20Atlantic%20coast%201.jpg?width=2000"
+  }
+ }
+}
