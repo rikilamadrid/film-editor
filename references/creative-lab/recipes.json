@@ -347,7 +347,7 @@
   {
    "id": "photo.accumulate",
    "category": "photography",
-   "title": "Accumulating photographs (stack, grid, strip, fan)",
+   "title": "Accumulating photographs (pile, grid, strip, fan)",
    "purpose": "Many photographs of one tradition or trip build up into a whole, instead of a slideshow.",
    "fit": {
     "intents": [
@@ -368,7 +368,8 @@
    "source_conditions": "Three to twelve photographs with a shared subject or event; varied orientation helps.",
    "parameters": {
     "layout": "pile|grid|strip|fan",
-    "index": "film order, so stacks vary"
+    "index": "film order, so stacks vary",
+    "tone": "chooses the cards' entrance-matched exits"
    },
    "routes": {
     "kit": "motion_kit.py render photo_stack",
@@ -386,11 +387,196 @@
     "vertical"
    ],
    "resources": "light",
-   "limits": "Consecutive stills must not share one treatment.",
+   "limits": "Consecutive stills must not share one treatment: check with motion_lifecycle.py variety --photos.",
    "licensing": "original implementation; no third-party assets",
    "references": [],
-   "validation": "K: kit tests; Photoshop layouts experimental.",
+   "validation": "K: kit tests; cards leave by entrance-matched exits in choreographed order (tests/test_photo_compositions.py); Photoshop layouts experimental.",
    "status": "working"
+  },
+  {
+   "category": "photography",
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "status": "working",
+   "id": "photo.editorial",
+   "title": "Editorial spread (hero and supporting crops)",
+   "purpose": "One photograph leads and two crops support it, with negative space and no borders: a magazine page, not a slideshow.",
+   "fit": {
+    "intents": [
+     "memory",
+     "introduce",
+     "reveal"
+    ],
+    "tones": [
+     "calm",
+     "neutral",
+     "nostalgic"
+    ]
+   },
+   "needs": [
+    "photos>=2"
+   ],
+   "avoid": "Photographs of equal weight; low-resolution scans that cannot take a large hero crop.",
+   "source_conditions": "A clear lead photograph and one or two details; give each a focus box so every crop keeps its subject.",
+   "parameters": {
+    "layout": "editorial",
+    "images": "2-3, hero first, each {image, focus: [x, y, w, h]}",
+    "caption": "one line in the negative space"
+   },
+   "routes": {
+    "kit": "motion_kit.py render photo_stack layout editorial",
+    "native": "none",
+    "independent": "motion_kit"
+   },
+   "implements": [
+    "motion.photo_stack",
+    "card:PH4"
+   ],
+   "limits": "Two or three images only; flat ground by default.",
+   "validation": "K: kit tests in 16:9 and 9:16, focus boxes never cropped, lifecycle audit and a transparent last frame (tests/test_photo_compositions.py)."
+  },
+  {
+   "category": "photography",
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "status": "working",
+   "id": "photo.then-now",
+   "title": "Then and now split",
+   "purpose": "Two photographs of one place or person, years apart, side by side (stacked when vertical) so the change is the story.",
+   "fit": {
+    "intents": [
+     "time-jump",
+     "reveal",
+     "memory"
+    ],
+    "tones": [
+     "calm",
+     "neutral",
+     "nostalgic",
+     "energetic"
+    ]
+   },
+   "needs": [
+    "photos>=2"
+   ],
+   "avoid": "Photographs that do not share a subject or viewpoint; more than two moments.",
+   "source_conditions": "Two photographs of the same subject; the dates are known (labels are the editor's claim, verify them).",
+   "parameters": {
+    "layout": "split",
+    "labels": "[then, now]",
+    "images": "exactly 2, with focus boxes"
+   },
+   "routes": {
+    "kit": "motion_kit.py render photo_stack layout split",
+    "native": "none",
+    "independent": "motion_kit"
+   },
+   "implements": [
+    "motion.photo_stack"
+   ],
+   "limits": "Exactly two images; no wipe between them (use photo.video-match for a dissolve).",
+   "validation": "K: kit tests in 16:9 and 9:16, focus boxes never cropped, lifecycle audit (tests/test_photo_compositions.py)."
+  },
+  {
+   "category": "photography",
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "status": "working",
+   "id": "photo.scrapbook",
+   "title": "Scrapbook page with a handwritten note",
+   "purpose": "Taped prints at slight angles and a handwritten note: a personal, made-by-hand page for family and trip memories.",
+   "fit": {
+    "intents": [
+     "memory",
+     "emotion"
+    ],
+    "tones": [
+     "nostalgic",
+     "calm",
+     "comedic"
+    ]
+   },
+   "needs": [
+    "photos>=2"
+   ],
+   "avoid": "Formal or tense films; documentary evidence that must read as neutral.",
+   "source_conditions": "Two to five snapshots of one occasion; the note is a short line in the family's voice, never an invented quote.",
+   "parameters": {
+    "layout": "scrapbook",
+    "note": "a short line",
+    "images": "2-5"
+   },
+   "routes": {
+    "kit": "motion_kit.py render photo_stack layout scrapbook",
+    "native": "none",
+    "independent": "motion_kit"
+   },
+   "implements": [
+    "motion.photo_stack",
+    "card:PH4"
+   ],
+   "limits": "At most five prints; overlapping cards are moved off each other's focus boxes.",
+   "validation": "K: kit tests (no card or note covers an earlier card's focus box, tape peels before its print, lifecycle audit, render check) in tests/test_photo_compositions.py."
+  },
+  {
+   "category": "photography",
+   "formats": [
+    "horizontal",
+    "vertical"
+   ],
+   "resources": "light",
+   "licensing": "original implementation; no third-party assets",
+   "references": [],
+   "status": "working",
+   "id": "photo.polaroid-row",
+   "title": "Polaroid row with caption cards",
+   "purpose": "Polaroids develop one after another in a row, each with its own typed caption card: names, places or days.",
+   "fit": {
+    "intents": [
+     "memory",
+     "introduce",
+     "rhythm"
+    ],
+    "tones": [
+     "nostalgic",
+     "calm",
+     "neutral"
+    ]
+   },
+   "needs": [
+    "photos>=2"
+   ],
+   "avoid": "Captions that are guesses; more than five moments.",
+   "source_conditions": "Two to five photographs with short, verified captions; square crops keep each focus box whole.",
+   "parameters": {
+    "layout": "polaroid-row",
+    "images": "2-5 {image, focus?, caption?}"
+   },
+   "routes": {
+    "kit": "motion_kit.py render photo_stack layout polaroid-row",
+    "native": "none",
+    "independent": "motion_kit"
+   },
+   "implements": [
+    "motion.photo_stack"
+   ],
+   "limits": "Square crops only; leaves by fade-to-paper (or a fade).",
+   "validation": "K: kit tests in 16:9 and 9:16, focus boxes never cropped, lifecycle audit and a transparent last frame (tests/test_photo_compositions.py)."
   },
   {
    "id": "photo.contact-sheet",

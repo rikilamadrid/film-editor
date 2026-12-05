@@ -520,6 +520,8 @@ class K:
         self.exit_pref = self.kit("exit")          # an exit name, a relation, or "fade" for the plain legacy fade
         self.index = 0                              # the graphic's place in the film, varies choices deterministically
         self._exits = []
+        self.photo_exit_pref = None                 # content "photo_exit": a photo exit name or a relation
+        self.flat_ground = False                    # an opaque ground without the family's paper texture
 
     def use_ground_scrim(self):
         """scrim: "ground": a light, ground-coloured block behind dark type, for light families over dark footage."""
@@ -699,7 +701,7 @@ class K:
         groups = {}
         for e in self._exits:
             groups.setdefault(round(e["exit_t"], 3), []).append(e)
-        self.meta["lifecycle"] = []
+        self.meta.setdefault("lifecycle", [])
         for gi, (et, es) in enumerate(sorted(groups.items())):
             texts = sorted([e for e in es if e["kind"] == "text"], key=lambda e: e["t"])
             lead = None
@@ -764,7 +766,7 @@ class K:
     def ground_under(self):
         tx = self.st.get("texture", {})
         lay = []
-        if self.opaque and tx.get("paper", 0) > 0 and not getattr(self, "paper_over", False):
+        if self.opaque and tx.get("paper", 0) > 0 and not getattr(self, "paper_over", False) and not self.flat_ground:
             lay.append({"id": "paper", "type": "texture", "kind": "paper", "color": self.pal["ground"], "amount": tx["paper"],
                         "seed": int(self.st.get("seed", 0)) + 3})
         return lay
@@ -1602,10 +1604,10 @@ def tape(k, cx, cy, rot, t, end=None, w=150, h=46):
     op = [{"f": 0, "v": 0}, {"f": k.f(t), "v": 0}, {"f": k.f(t) + k.f(0.25), "v": 1, "ease": "outCubic"}]
     if end is not None:
         op += [{"f": k.f(end) - k.f(0.5), "v": 1}, {"f": k.f(end), "v": 0}]
-    k.add({"type": "rect", "rect": [round(k.fx(cx - w / 2), 5), round(k.fy(cy - h / 2), 5), round(k.fx(w), 5), round(k.fy(h), 5)], "color": c,
-           "rotation": rot, "blend": "multiply", "z": 1, "radius": 2,
-           "animate": {"opacity": op, "scale": [{"f": k.f(t), "v": 1.6}, {"f": k.f(t) + k.f(0.25), "v": 1.0, "ease": "outBack"}],
-                       "y": [{"f": k.f(t), "v": -36}, {"f": k.f(t) + k.f(0.25), "v": 0, "ease": "outCubic"}]}}, "tape")
+    return k.add({"type": "rect", "rect": [round(k.fx(cx - w / 2), 5), round(k.fy(cy - h / 2), 5), round(k.fx(w), 5), round(k.fy(h), 5)], "color": c,
+                  "rotation": rot, "blend": "multiply", "z": 1, "radius": 2,
+                  "animate": {"opacity": op, "scale": [{"f": k.f(t), "v": 1.6}, {"f": k.f(t) + k.f(0.25), "v": 1.0, "ease": "outBack"}],
+                              "y": [{"f": k.f(t), "v": -36}, {"f": k.f(t) + k.f(0.25), "v": 0, "ease": "outCubic"}]}}, "tape")
 
 
 ENTRANCES = ("drop", "slide", "fade-up", "tape", "develop", "none")
@@ -1652,9 +1654,11 @@ def entrance_anim(k, mode, t0, land, cx, cy, w, h, tilt, e):
 
 
 def entrance_extras(k, mode, t0, land, cx, cy, w, h, tilt, fr, end=None):
+    """The tape strip or the developing wash of an entrance. Returns the layers that must leave with the card (tape);
+    the wash is gone by itself once the picture has come up."""
     if mode == "tape":
-        tape(k, cx, cy - h / 2 + 6, tilt * 0.6 - 3 + (6 if (int(cx) % 2) else 0), t0 + land + 0.15 * k.tempo, end)
-    elif mode == "develop":
+        return [tape(k, cx, cy - h / 2 + 6, tilt * 0.6 - 3 + (6 if (int(cx) % 2) else 0), t0 + land + 0.15 * k.tempo, end)]
+    if mode == "develop":
         wash = alpha(mix("#f3dfb4", k.pal["ground"], 0.15), 1.0)
         f0 = k.f(t0)
         d = 1.9 * k.tempo
@@ -1662,6 +1666,118 @@ def entrance_extras(k, mode, t0, land, cx, cy, w, h, tilt, fr, end=None):
                "rotation": tilt, "z": 1, "sfx": {"cue": "none"},
                "animate": {"opacity": [{"f": 0, "v": 0}, {"f": f0, "v": 0}, {"f": f0 + 3, "v": 0.92}, {"f": f0 + k.f(0.4), "v": 0.92},
                                        {"f": f0 + k.f(0.4 + d), "v": 0, "ease": "inOutCubic"}]}}, "wash")
+    return []
+
+
+# ---- photo lifecycle: every card leaves by its own entrance (motion_lifecycle.choose_photo), in choreographed order
+def _photo_pref(k):
+    if k.photo_exit_pref:
+        return k.photo_exit_pref
+    return k.exit_pref if k.exit_pref in ("mirror", "pass-through", "soft", "hard") else None
+
+
+def _photo_legacy(k):
+    return k.exit_pref == "legacy" and not k.photo_exit_pref
+
+
+def photo_room(k, enter, n):
+    """Seconds a graphic needs after its hold for n cards to leave."""
+    if _photo_legacy(k):
+        return 0.6
+    try:
+        lead = life.choose_photo(enter, k.tone, k.index, _photo_pref(k))
+    except life.LifecycleError as e:
+        raise KitError(str(e)) from None
+    return lead["exit_s"] + life.photo_spread_s(lead, n) + 2.0 / k.fps
+
+
+def card_geom(k, cx, cy, w, h, rot=0.0, side=-1, **kw):
+    return dict(cx=cx, cy=cy, w=w, h=h, wu=k.wu, hu=k.hu, rot=rot, side=side, **kw)
+
+
+def photo_exits(k, cards, end, exit_map=None):
+    """cards: [{layer, enter, t, land, geom, last?, extras?}] of one graphic. Writes every card's exit so the last one is
+    gone on the graphic's final frame, tape coming off first and a fade-to-paper wash rising over the picture; records
+    the choice in meta lifecycle. Returns the lead lifecycle (None for the legacy fade)."""
+    f_gone = k.f(end) - 1                                # gone on the last rendered frame, not one after it
+    if _photo_legacy(k):
+        for c in cards:
+            for L in [c["layer"]] + c.get("extras", []):
+                life._append(L.setdefault("animate", {}), "opacity",
+                             [{"f": f_gone - k.f(0.5), "v": 1}, {"f": f_gone, "v": 0, "ease": k.ez("exit")}])
+        k.meta["photo_exit"] = ["fade"]
+        return None
+    pref = _photo_pref(k)
+    try:
+        lead = life.choose_photo(cards[0]["enter"], k.tone, k.index, pref)
+        for c in cards:
+            ex = pref if pref in life.PHOTO_EXITS else life.photo_exit_for(c["enter"], lead["relation"])
+            c["life"] = dict(lead, enter=c["enter"], exit=(exit_map or {}).get(ex, ex))
+            c["arrived_f"] = k.f(c["t"] + c["land"])
+        done = life.choreograph_photos(cards, f_gone, k.fps)
+    except life.LifecycleError as e:
+        raise KitError(str(e)) from None
+    rec = []
+    for rank, (c, f0, f1) in enumerate(done):
+        ex = c["life"]["exit"]
+        for x in c.get("extras", []):
+            a = x.setdefault("animate", {})
+            if ex == "cut":
+                life._append(a, "opacity", [{"f": f1 - 1, "v": 1}, {"f": f1, "v": 0}])
+            else:
+                off = f0 + max(2, (f1 - f0) // 3)          # the tape comes off before the card moves much
+                life._append(a, "opacity", [{"f": f0, "v": 1}, {"f": off, "v": 0, "ease": "inCubic"}])
+                life._append(a, "y", [{"f": f0, "v": 0}, {"f": off, "v": -24, "ease": "inCubic"}])
+        if ex == "fade-to-paper":
+            g, L = c["geom"], c["layer"]
+            top = f0 + int((f1 - f0) * 0.55)
+            wash = {"id": k.lid("wash"), "type": "rect", "rect": list(L["rect"]), "rotation": g["rot"], "z": 1, "sfx": {"cue": "none"},
+                    "color": alpha(mix("#f6ead0", k.pal["ground"], 0.25), 1.0),
+                    "animate": {"opacity": [{"f": 0, "v": 0}, {"f": f0, "v": 0}, {"f": top, "v": 0.92, "ease": "outCubic"},
+                                            {"f": f1, "v": 0, "ease": "inCubic"}]}}
+            k.layers.insert(k.layers.index(L) + 1, wash)
+        rec.append({"id": c["layer"]["id"], "enter": c["enter"], "hold": "still", "exit": ex, "order": rank,
+                    "last": bool(c.get("last"))})
+    k.meta.setdefault("lifecycle", []).append({"kind": "photo", "exit_t": round(f_gone / k.fps, 3), "tone": k.tone,
+                                               "relation": lead["relation"], "layers": rec})
+    k.meta["photo_exit"] = sorted({r["exit"] for r in rec})
+    return lead
+
+
+def record_treatment(k, component, layout, entrances, border):
+    """What a viewer sees of this photo graphic, for motion_lifecycle.py variety --photos (also in the manifest)."""
+    paper = k.st.get("texture", {}).get("paper", 0) > 0
+    bg = "transparent" if not k.opaque else ("flat" if k.flat_ground or not paper else "paper")
+    k.meta["treatment"] = {"component": component, "layout": layout, "entrance": "+".join(sorted(set(entrances))),
+                           "exit": "+".join(k.meta.get("photo_exit") or ["fade"]), "border": border, "background": bg}
+
+
+def fit_focus(aspect, w, h, focus, push=0.0):
+    """A cover crop that keeps the subject: returns (w, h, renderer focus point, push) for an image of this aspect in a
+    w x h window. focus [fx, fy] is a point (as photo_card); [x, y, w, h] a box (fractions of the image), which is kept
+    whole: a window that would cut it is narrowed or shortened, and the push is capped so it never crops it later."""
+    if not focus:
+        return w, h, None, push
+    f = [float(v) for v in focus]
+    if len(f) == 2:
+        return w, h, [clamp(f[0], 0, 1), clamp(f[1], 0, 1)], push
+    if len(f) != 4:
+        raise KitError("focus must be [fx, fy] or [x, y, w, h] fractions of the image")
+    bx, by = clamp(f[0], 0, 0.99), clamp(f[1], 0, 0.99)
+    bw, bh = clamp(f[2], 0.01, 1 - bx), clamp(f[3], 0.01, 1 - by)
+    s = min(1.0 + max(0.0, push), 1.0 / (max(bw, bh) * 1.005))
+    m = s * 1.005                                       # a hair of slack so rounding never shaves the box's edge
+    lo, hi = aspect * bw * m, aspect / (bh * m)          # window aspects whose crop still holds the box at full push
+    if w / h > hi:
+        w = h * hi
+    elif w / h < lo:
+        h = w / lo
+    cell = w / h
+    vw, vh = min(1.0, cell / aspect) / m, min(1.0, aspect / cell) / m
+
+    def anchor(c, v):
+        return 0.5 if v >= 1 else clamp((c - v / 2) / (1 - v), 0, 1)
+    return w, h, [round(anchor(bx + bw / 2, vw), 4), round(anchor(by + bh / 2, vh), 4)], round(s - 1, 4)
 
 
 def c_photo_card(k, ct):
@@ -1679,19 +1795,22 @@ def c_photo_card(k, ct):
     w, h = card_geometry(k, iw / ih, box_w, box_h, fr["border"], fr["bottom"])
     cx, cy = k.wu / 2, k.hu * (0.47 if k.vertical else 0.5)
     t0, land = 0.0, 0.75 * k.tempo                     # already arriving on frame 0
-    end = t0 + land + hold + 0.6
+    room = photo_room(k, frm, 1)
+    end = t0 + land + hold + room
     L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, cap, tilt, ct.get("focus"))
     e = k.ez("settle")
     a = entrance_anim(k, frm, t0, land, cx, cy, w, h, tilt, e)
     push = clamp(float(ct.get("push", max(k.mo.get("push", 0.06), 0.06))), 0.05, 0.10)
     a["scale"] = [{"f": k.f(t0 + land), "v": 1.0}, {"f": k.f(end), "v": round(1 + push, 3), "ease": "inOutCubic"}]
-    a["opacity"] = a["opacity"] + [{"f": k.f(end) - k.f(0.5), "v": 1}, {"f": k.f(end), "v": 0, "ease": k.ez("exit")}]
     L["animate"] = a
-    k.add(L, "photo")
-    entrance_extras(k, frm, t0, land, cx, cy, w, h, tilt, fr, end)
+    L = k.add(L, "photo")
+    extras = entrance_extras(k, frm, t0, land, cx, cy, w, h, tilt, fr)
+    photo_exits(k, [{"layer": L, "enter": frm, "t": t0, "land": land, "geom": card_geom(k, cx, cy, w, h, tilt, -1), "extras": extras}], end)
     if cap and not fr["caption_in"]:
-        k.text("label", cap, cy + h / 2 + 50, size=34, color=k.sub_ink, t=t0 + land + 0.5, reveal="fade", dur=0.9, exit_t=end, maxw=0.8, base="caption", case="upper")
+        k.text("label", cap, cy + h / 2 + 50, size=34, color=k.sub_ink, t=t0 + land + 0.5, reveal="fade", dur=0.9,
+               exit_t=max(t0 + land + 3.0, end - 0.6 * room), maxw=0.8, base="caption", case="upper")
     k.meta["entrance"] = frm
+    record_treatment(k, "photo_card", "single", [frm], fr["kind"])
     return end
 
 
@@ -1760,15 +1879,36 @@ def layout_cards(k, n, layout, aspects, fr, seed):
     return out
 
 
+def stack_items(ct):
+    """images: paths, or {image, focus?: [fx, fy] | [x, y, w, h], caption?} records."""
+    items = []
+    for it in need(ct, "images", list):
+        if isinstance(it, str):
+            items.append({"image": it})
+        elif isinstance(it, dict) and isinstance(it.get("image"), str):
+            items.append(it)
+        else:
+            raise KitError("images entries must be paths or {image, focus?, caption?}")
+    return items
+
+
+COMPOSITIONS = {"editorial": (2, 3), "scrapbook": (2, 5), "split": (2, 2), "polaroid-row": (2, 5)}
+
+
 def c_photo_stack(k, ct):
-    imgs = need(ct, "images", list)
-    if len(imgs) > 12:
+    items = stack_items(ct)
+    if len(items) > 12:
         raise KitError("photo_stack takes at most 12 images")
     layout = ct.get("layout") or k.kit("stack_layout", "stack")
-    order = ct.get("order") or list(range(len(imgs)))
-    if sorted(order) != list(range(len(imgs))):
+    order = ct.get("order") or list(range(len(items)))
+    if sorted(order) != list(range(len(items))):
         raise KitError("order must be a permutation of the image indices")
-    assets = [asset_image(k, imgs[i], 1800, "stack") for i in order]
+    if layout in COMPOSITIONS:
+        lo, hi = COMPOSITIONS[layout]
+        if not lo <= len(items) <= hi:
+            raise KitError(f"layout {layout} takes {lo}-{hi} images" if lo != hi else f"layout {layout} takes {lo} images")
+        return compose(k, ct, layout, [items[i] for i in order])
+    assets = [asset_image(k, items[i]["image"], 1800, "stack") for i in order]
     fr = frame_spec(k)
     n = len(assets)
     geo = layout_cards(k, n, layout, [a[1] / a[2] for a in assets], fr, int(k.st.get("seed", 0)) + n)
@@ -1778,30 +1918,37 @@ def c_photo_stack(k, ct):
     land = 0.75 * k.tempo
     t_last = t_first + gap * (n - 1)
     focus = ct.get("focus")
-    end = t_last + land + (3.6 if focus is None else 1.2 + 1.0 + 3.4) * k.hold_mult + 0.6
+    first_enter = {"grid": "scale", "row": "scale", "strip": "slide", "fan": "swing"}.get(layout)
+    if first_enter is None:
+        first_enter = pick_entrance(k, ct, "", 0) if ct.get("from") in (None, "auto") else pick_entrance(k, ct, "")
+    end = t_last + land + (3.6 if focus is None else 1.2 + 1.0 + 3.4) * k.hold_mult + photo_room(k, first_enter, n + (focus is not None))
     e = k.ez("settle")
     if layout == "strip":                                # the film strip the frames sit on
         x0, x1 = min(g[0] - g[2] / 2 for g in geo), max(g[0] + g[2] / 2 for g in geo)
         y0, y1 = min(g[1] - g[3] / 2 for g in geo), max(g[1] + g[3] / 2 for g in geo)
         pad = 34
-        k.add({"type": "rect", "rect": [round(k.fx(x0 - pad), 5), round(k.fy(y0 - pad), 5), round(k.fx(x1 - x0 + 2 * pad), 5), round(k.fy(y1 - y0 + 2 * pad), 5)],
-               "color": mix(k.pal["ground"], "#000000", 0.55 if not k.light_ground else 0.82), "radius": 6, "z": 1, "sfx": {"cue": "none"},
-               "animate": {"reveal": [{"f": 0, "v": 0}, {"f": k.f(0.7), "v": 1, "ease": k.ez("enter")}]}}, "strip")
-    drops = []
+        strip = k.add({"type": "rect", "rect": [round(k.fx(x0 - pad), 5), round(k.fy(y0 - pad), 5), round(k.fx(x1 - x0 + 2 * pad), 5), round(k.fy(y1 - y0 + 2 * pad), 5)],
+                       "color": mix(k.pal["ground"], "#000000", 0.55 if not k.light_ground else 0.82), "radius": 6, "z": 1, "sfx": {"cue": "none"},
+                       "animate": {"reveal": [{"f": 0, "v": 0}, {"f": k.f(0.7), "v": 1, "ease": k.ez("enter")}]}}, "strip")
+    cards, entrances = [], []
     pivot = k.meta.get("fan", {}).get("pivot")
     for i, (asset, aw, ah) in enumerate(assets):
         cx, cy, w, h, rot = geo[i]
         t = t_first + gap * i
         f0, f1 = k.f(t), k.f(t + land)
-        mode = "none"
+        mode, side, extra_geo = "none", -1, {}
         if layout in ("grid", "row"):
+            mode = "scale"
             a = {"cardScale": [{"f": f0, "v": 0.9}, {"f": f1, "v": 1, "ease": k.ez("enter")}],
                  "opacity": [{"f": 0, "v": 0}, {"f": f0, "v": 0}, {"f": k.f(t + land * 0.6), "v": 1, "ease": "outCubic"}]}
         elif layout == "strip":
+            mode, side = "slide", 1
             a = {"cardX": [{"f": f0, "v": round(k.wu * 0.5 + w, 1)}, {"f": f1, "v": 0, "ease": k.ez("enter")}],
                  "opacity": [{"f": 0, "v": 0}, {"f": f0, "v": 0}, {"f": f0 + 2, "v": 1}]}
         elif layout == "fan":
+            mode = "swing"
             R = k.meta["fan"]["radius"]
+            extra_geo = {"pivot": pivot, "radius": R}
             th0 = -42.0                                  # every card swings in from the left on the shared pivot
             x0_, y0_ = pivot[0] + R * math.sin(math.radians(th0)), pivot[1] - R * math.cos(math.radians(th0))
             a = {"cardX": [{"f": f0, "v": round(x0_ - cx, 1)}, {"f": f1, "v": 0, "ease": e}],
@@ -1814,32 +1961,267 @@ def c_photo_stack(k, ct):
             if mode in ("drop", "slide"):
                 a["rot"] = [{"f": f0, "v": round(rot - (9 if mode == "drop" else 5), 2)}, {"f": f1, "v": round(rot, 2), "ease": e}]
             if mode == "slide" and i % 2:
+                side = 1
                 a["cardX"] = [{"f": f0, "v": round(k.wu * 0.5 + w / 2 + 20, 1)}, {"f": f1, "v": 0, "ease": e}]
-        L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, None, rot)
+        L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, None, rot, items[order[i]].get("focus"))
         L["animate"] = a
-        drops.append(k.add(L, "card"))
-        if mode in ("tape", "develop"):
-            entrance_extras(k, mode, t, land, cx, cy, w, h, rot, fr)
+        L = k.add(L, "card")
+        extras = entrance_extras(k, mode, t, land, cx, cy, w, h, rot, fr) if mode in ("tape", "develop") else []
+        cards.append({"layer": L, "enter": mode, "t": t, "land": land, "geom": card_geom(k, cx, cy, w, h, rot, side, **extra_geo),
+                      "extras": extras})
+        entrances.append(mode)
+    dim = None
     if focus is not None:
         if not isinstance(focus, int) or not 0 <= focus < n:
             raise KitError("focus must be an image index")
         fi = order.index(focus)
         t_f = t_last + land + 1.2
-        k.add({"type": "rect", "rect": [0, 0, 1, 1], "color": alpha(k.pal["ground"], 0.7), "z": 0,
-               "animate": {"opacity": [{"f": 0, "v": 0}, {"f": k.f(t_f), "v": 0}, {"f": k.f(t_f) + k.f(0.9), "v": 1, "ease": "outCubic"}]}}, "dim")
+        dim = k.add({"type": "rect", "rect": [0, 0, 1, 1], "color": alpha(k.pal["ground"], 0.7), "z": 0,
+                     "animate": {"opacity": [{"f": 0, "v": 0}, {"f": k.f(t_f), "v": 0}, {"f": k.f(t_f) + k.f(0.9), "v": 1, "ease": "outCubic"}]}}, "dim")
         asset, aw, ah = assets[fi]
         cx, cy, w, h, rot = geo[fi]
         box_w, box_h = k.wu * (0.88 if k.vertical else 0.60), k.hu * (0.66 if k.vertical else 0.84)
         W2, H2 = card_geometry(k, aw / ah, box_w, box_h, fr["border"], fr["border"] if fr["kind"] != "polaroid" else fr["bottom"])
-        L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, None, rot)
+        L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, None, rot, items[focus].get("focus"))
+        sc = round(W2 / w, 3)
         L["animate"] = {"opacity": [{"f": 0, "v": 0}, {"f": k.f(t_f), "v": 0}, {"f": k.f(t_f) + 1, "v": 1}],
-                        "cardScale": [{"f": k.f(t_f), "v": 1}, {"f": k.f(t_f) + k.f(1.0), "v": round(W2 / w, 3), "ease": k.ez("enter")}],
+                        "cardScale": [{"f": k.f(t_f), "v": 1}, {"f": k.f(t_f) + k.f(1.0), "v": sc, "ease": k.ez("enter")}],
                         "cardX": [{"f": k.f(t_f), "v": 0}, {"f": k.f(t_f) + k.f(1.0), "v": round(k.wu / 2 - cx, 1), "ease": k.ez("enter")}],
                         "cardY": [{"f": k.f(t_f), "v": 0}, {"f": k.f(t_f) + k.f(1.0), "v": round(k.hu * 0.5 - cy, 1), "ease": k.ez("enter")}],
                         "rot": [{"f": k.f(t_f), "v": round(rot, 2)}, {"f": k.f(t_f) + k.f(1.0), "v": 0, "ease": k.ez("enter")}]}
-        k.add(L, "focus")
+        L = k.add(L, "focus")
         k.meta["focus_note"] = "the focused card is drawn twice (in place, then lifted over a dimmed ground)"
+        # it leaves last, from where it was lifted to (centred, upright, scaled): "recede" or a plain fade reads right there
+        cards.append({"layer": L, "enter": "scale", "t": t_f, "land": 1.0, "last": True,
+                      "geom": card_geom(k, k.wu / 2, k.hu / 2, W2, H2, 0.0, -1)})
+    photo_exits(k, cards, end)
+    if dim is not None:                                  # the dim lifts as the last card starts to leave
+        x0 = cards[-1]["layer"]["exitFrom"]
+        life._append(dim["animate"], "opacity", [{"f": max(k.f(t_f) + k.f(0.9), x0 - k.f(0.4)), "v": 1}, {"f": x0 + 2, "v": 0, "ease": "outCubic"}])
+    if layout == "strip":                                # the strip retracts once its frames have gone
+        gone = max(life._gone_frame(c["layer"]) or 0 for c in cards)
+        life._append(strip["animate"], "reveal", [{"f": max(k.f(0.7), gone - k.f(0.5)), "v": 1}, {"f": gone, "v": 0, "ease": "inCubic"}])
     k.creep(t_first, end, 0.025)
+    record_treatment(k, "photo_stack", layout, entrances, fr["kind"])
+    return end
+
+
+# ---- compositions: designed layouts with fixed crops, each crop holding its subject (fit_focus)
+def _cell_photo(k, item, asset, aw, ah, cell, fr, rot=0.0, push=0.0, shadow=True, align=(0.5, 0.5)):
+    """A photo layer filling a cell (x, y, w, h units) with a cover crop that keeps the item's focus whole; the window
+    shrinks inside the cell (aligned by `align`) only when the focus needs it. Returns (layer, cx, cy, w, h, push)."""
+    x, y, cw, ch = cell
+    b, bb = fr["border"], fr["bottom"]
+    iw, ih, fpt, push = fit_focus(aw / ah, cw - 2 * b, ch - b - bb, item.get("focus"), push)
+    w, h = iw + 2 * b, ih + b + bb
+    x += (cw - w) * align[0]
+    y += (ch - h) * align[1]
+    L = photo_layer(k, asset, (x, y, w, h), fr, None, rot, fpt)
+    if not shadow:
+        L.pop("shadow", None)
+    return L, x + w / 2, y + h / 2, w, h, push
+
+
+def _rects_overlap(a, b):
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def keep_subjects_clear(k, boxes, focus_of):
+    """boxes: [[cx, cy, w, h]] in stacking order (later on top), moved in place so no later box covers an earlier card's
+    focus box (focus_of(i) -> [x0, y0, x1, y1] units or None). Returns the subjects still covered (none in practice)."""
+    m = 0.02 * k.wu
+    for _ in range(4):
+        moved = False
+        for i in range(len(boxes)):
+            fb = focus_of(i)
+            if not fb:
+                continue
+            for j in range(i + 1, len(boxes)):
+                cx, cy, w, h = boxes[j]
+                pad = 0.07 * max(w, h)                  # rotated corners reach past the unrotated rectangle
+                r = (cx - w / 2 - pad, cy - h / 2 - pad, cx + w / 2 + pad, cy + h / 2 + pad)
+                if not _rects_overlap(r, fb):
+                    continue
+                moves = [(fb[2] - r[0], 0), (fb[0] - r[2], 0), (0, fb[3] - r[1]), (0, fb[1] - r[3])]
+                moves.sort(key=lambda d: abs(d[0]) + abs(d[1]))
+                for dx, dy in moves:
+                    nx, ny = cx + dx, cy + dy
+                    if w / 2 + m <= nx <= k.wu - w / 2 - m and h / 2 + m <= ny <= k.hu - h / 2 - m:
+                        boxes[j] = [nx, ny, w, h]
+                        moved = True
+                        break
+        if not moved:
+            break
+    return [(i, j) for i in range(len(boxes)) for j in range(i + 1, len(boxes)) if focus_of(i) and _rects_overlap(
+        (boxes[j][0] - boxes[j][2] / 2, boxes[j][1] - boxes[j][3] / 2, boxes[j][0] + boxes[j][2] / 2, boxes[j][1] + boxes[j][3] / 2), focus_of(i))]
+
+
+def compose(k, ct, layout, items):
+    assets = [asset_image(k, it["image"], 1800, "stack") for it in items]
+    n = len(items)
+    gap = clamp(float(ct.get("gap_s", k.mo.get("arrival_gap_s", 2.0))), 1.5, 3.0)
+    land = 0.75 * k.tempo
+    hold = 3.6 * k.hold_mult
+    e = k.ez("settle")
+    cards, layers_meta = [], {}
+    if layout == "editorial":
+        # an asymmetric hero and up to two supporting crops, no borders, no shadows, flat ground and negative space
+        if ct.get("ground") is None:
+            k.flat_ground = True
+        fr = {"kind": "none", "border": 0.0, "bottom": 0.0, "color": k.pal["ground"], "caption_in": False}
+        hero_aspect = assets[0][1] / assets[0][2]
+        if k.vertical:
+            cells, cap_at = [(0.08, 0.07, 0.84, 0.42), (0.08, 0.54, 0.40, 0.24), (0.54, 0.60, 0.38, 0.26)], (0.08, 0.83)
+        elif hero_aspect >= 1.15:
+            cells, cap_at = [(0.06, 0.12, 0.50, 0.62), (0.62, 0.12, 0.22, 0.36), (0.70, 0.54, 0.22, 0.30)], (0.06, 0.83)
+        else:
+            cells, cap_at = [(0.08, 0.08, 0.34, 0.72), (0.50, 0.14, 0.24, 0.34), (0.60, 0.55, 0.28, 0.31)], (0.08, 0.875)
+        t_last = gap * (n - 1) * 0.6                     # supports follow the hero closely: one composition, not a queue
+        end = t_last + land + hold + photo_room(k, "fade-up", n)
+        for i, ((asset, aw, ah), it) in enumerate(zip(assets, items)):
+            cell = (k.X(cells[i][0]), k.Y(cells[i][1]), k.X(cells[i][2]), k.Y(cells[i][3]))
+            L, cx, cy, w, h, push = _cell_photo(k, it, asset, aw, ah, cell, fr, push=0.04 if i == 0 else 0.0, shadow=False,
+                                                align=(0.0, 0.5) if i == 0 else (0.5, 0.0))
+            t = gap * i * 0.6
+            mode = "fade-up" if i == 0 else "scale"
+            a = entrance_anim(k, mode, t, land, cx, cy, w, h, 0.0, e)
+            if mode == "scale":
+                a = {"cardScale": [{"f": k.f(t), "v": 0.92}, {"f": k.f(t + land), "v": 1, "ease": k.ez("enter")}],
+                     "opacity": [{"f": 0, "v": 0}, {"f": k.f(t), "v": 0}, {"f": k.f(t + land * 0.7), "v": 1, "ease": "outCubic"}]}
+            if push:
+                a["scale"] = [{"f": k.f(t + land), "v": 1.0}, {"f": k.f(end), "v": round(1 + push, 3), "ease": "inOutCubic"}]
+            L["animate"] = a
+            L = k.add(L, "hero" if i == 0 else "support")
+            cards.append({"layer": L, "enter": mode, "t": t, "land": land, "geom": card_geom(k, cx, cy, w, h, 0.0, -1)})
+        if ct.get("caption"):
+            k.text("label", ct["caption"], k.Y(cap_at[1]), x=k.X(cap_at[0]), size=34, align="left", color=k.sub_ink,
+                   t=t_last + land + 0.3, reveal="fade", dur=0.9, exit_t=end - 0.5, maxw=0.42, base="caption", case="upper")
+        border = "none"
+    elif layout == "split":
+        # then and now: two photographs side by side (stacked when vertical), each crop holding its subject
+        fr = {"kind": "none", "border": 0.0, "bottom": 0.0, "color": k.pal["ground"], "caption_in": False}
+        if k.vertical:
+            cells, labs = [(0.08, 0.06, 0.84, 0.36), (0.08, 0.50, 0.84, 0.36)], [0.455, 0.895]
+        else:
+            cells, labs = [(0.06, 0.12, 0.425, 0.66), (0.515, 0.12, 0.425, 0.66)], [0.86, 0.86]
+        labels = ct.get("labels") or [it.get("caption") for it in items]
+        end = gap + land + hold + photo_room(k, "slide", 2)
+        for i, ((asset, aw, ah), it) in enumerate(zip(assets, items)):
+            cell = (k.X(cells[i][0]), k.Y(cells[i][1]), k.X(cells[i][2]), k.Y(cells[i][3]))
+            L, cx, cy, w, h, _ = _cell_photo(k, it, asset, aw, ah, cell, fr, shadow=False)
+            t, side = gap * i, -1 if i == 0 else 1
+            a = entrance_anim(k, "slide", t, land, cx, cy, w, h, 0.0, e)
+            a["rot"] = [{"f": k.f(t), "v": -3.0 * side}, {"f": k.f(t + land), "v": 0.0, "ease": e}]
+            if side > 0:
+                a["cardX"] = [{"f": k.f(t), "v": round(k.wu - cx + w / 2 + 40, 1)}, {"f": k.f(t + land), "v": 0, "ease": e}]
+            L["animate"] = a
+            L = k.add(L, "then" if i == 0 else "now")
+            cards.append({"layer": L, "enter": "slide", "t": t, "land": land, "geom": card_geom(k, cx, cy, w, h, 0.0, side)})
+            if i < len(labels) and labels[i]:
+                k.text("label", str(labels[i]), k.Y(labs[i]), x=cx, size=36, color=k.sub_ink, t=t + land + 0.2, reveal="fade",
+                       dur=0.8, exit_t=end - 0.5, maxw=0.4 if not k.vertical else 0.8, base="label", case="upper")
+        layers_meta["exit_map"] = {"slide-through": "lift-away"}   # carrying on would drive one photograph across the other
+        border = "none"
+    elif layout == "scrapbook":
+        # prints taped down at slight angles, overlapping, with a handwritten note; no card covers another's subject
+        fr = frame_spec(k)
+        if fr["kind"] == "none":
+            fr = dict(fr, kind="print", border=14.0, bottom=14.0, color="#efeae0", caption_in=True)
+        else:
+            fr = dict(fr, bottom=fr["border"] if fr["kind"] != "polaroid" else fr["bottom"])
+        if k.vertical:
+            slots = {2: [(0.40, 0.30), (0.60, 0.58)], 3: [(0.36, 0.24), (0.64, 0.44), (0.40, 0.66)],
+                     4: [(0.33, 0.22), (0.67, 0.30), (0.35, 0.50), (0.65, 0.62)],
+                     5: [(0.32, 0.20), (0.68, 0.27), (0.34, 0.46), (0.66, 0.55), (0.36, 0.72)]}[n]
+            bw, bh, note_at = 0.50, 0.27, (0.62, 0.86)
+        else:
+            slots = {2: [(0.33, 0.46), (0.58, 0.42)], 3: [(0.24, 0.42), (0.47, 0.36), (0.66, 0.50)],
+                     4: [(0.22, 0.36), (0.44, 0.30), (0.64, 0.38), (0.36, 0.68)],
+                     5: [(0.20, 0.34), (0.42, 0.30), (0.64, 0.34), (0.30, 0.68), (0.53, 0.68)]}[n]
+            bw, bh, note_at = 0.25, 0.40, (0.79, 0.76)
+        boxes, rots = [], []
+        for i, (asset, aw, ah) in enumerate(assets):
+            w, h = card_geometry(k, aw / ah, k.X(bw), k.Y(bh), fr["border"], fr["bottom"])
+            boxes.append([k.X(slots[i][0]), k.Y(slots[i][1]), w, h])
+            rots.append(round((3.0 + (i * 2.3) % 4.0) * (1 if i % 2 else -1), 2))
+        note = ct.get("note")
+        note_size = 46
+        if note:
+            font = k.font("hand")
+            note_lines = wrap_lines(str(note), font, note_size, 0, False, k.X(0.26 if not k.vertical else 0.56), 3)
+            nw = max(est_width(ln, font, note_size) for ln in note_lines) + 56
+            nh = len(note_lines) * note_size * 1.15 + 40
+            boxes.append([k.X(note_at[0]), k.Y(note_at[1]), nw, nh])
+
+        def focus_units(i):
+            if i >= n or not items[i].get("focus") or len(items[i]["focus"]) != 4:
+                return None
+            cx, cy, w, h = boxes[i]
+            x0, y0 = cx - w / 2 + fr["border"], cy - h / 2 + fr["border"]
+            iw, ih = w - 2 * fr["border"], h - fr["border"] - fr["bottom"]
+            fx, fy, fw, fh = (float(v) for v in items[i]["focus"])
+            return (x0 + fx * iw, y0 + fy * ih, x0 + (fx + fw) * iw, y0 + (fy + fh) * ih)
+        covered = keep_subjects_clear(k, boxes, focus_units)
+        if covered:
+            k.warnings.append(f"scrapbook: subjects still covered by a later card or the note: {covered}")
+        t_last = gap * (n - 1)
+        end = t_last + land + hold + (1.4 if note else 0) + photo_room(k, "tape", n)
+        for i, ((asset, aw, ah), it) in enumerate(zip(assets, items)):
+            cx, cy, w, h = boxes[i]
+            t = gap * i
+            L = photo_layer(k, asset, (cx - w / 2, cy - h / 2, w, h), fr, None, rots[i], it.get("focus") if it.get("focus") and len(it["focus"]) == 2 else None)
+            L["animate"] = entrance_anim(k, "tape", t, land, cx, cy, w, h, rots[i], e)
+            L = k.add(L, "print")
+            extras = entrance_extras(k, "tape", t, land, cx, cy, w, h, rots[i], fr)
+            cards.append({"layer": L, "enter": "tape", "t": t, "land": land, "geom": card_geom(k, cx, cy, w, h, rots[i], -1), "extras": extras})
+        if note:
+            cx, cy, nw, nh = boxes[-1]
+            ink = k.pal["ink"] if k.light_ground else "#2b2620"
+            paper = mix(k.pal["ground"], "#ffffff", 0.7) if k.light_ground else "#efe7d6"
+            k.text("hand", str(note), cy, x=cx, size=note_size, lines=note_lines, color=ink, t=t_last + land + 0.6, reveal="sweep",
+                   dur=1.1, exit_t=end - 0.5, shadow={}, case="none", base="note",
+                   box={"color": paper, "padding": [28, 20], "radius": 2, "revealFrom": "left"}, extra={"rotation": -2.5})
+        border = fr["kind"] + "+tape"
+    else:                                                # polaroid-row: polaroids in a row, each with its own typed caption card
+        b_frac, bb_frac = 0.06, 0.24
+        paper = mix(k.pal["ground"], "#ffffff", 0.75) if k.light_ground else "#ecebe6"
+        caps = [it.get("caption") for it in items]
+        cap_room = 96 if any(caps) else 0
+        cols = n if not k.vertical else (1 if n <= 2 else 2)
+        rows = math.ceil(n / cols)
+        area_w, area_h, top = k.wu * 0.88, k.hu * 0.80, k.hu * (0.11 if rows == 1 else 0.08)
+        cell_w, cell_h = area_w / cols, area_h / rows
+        w0 = min(cell_w * 0.86, (cell_h * 0.92 - cap_room) / (1 - 2 * b_frac + b_frac + bb_frac))
+        t_last = gap * (n - 1) * 0.75
+        end = t_last + land + hold + 0.6 + photo_room(k, "develop", n)
+        for i, ((asset, aw, ah), it) in enumerate(zip(assets, items)):
+            r, c = divmod(i, cols)
+            nin = cols if r < rows - 1 else n - (rows - 1) * cols
+            ccx = k.wu / 2 - area_w / 2 + (cols - nin) * cell_w / 2 + cell_w * (c + 0.5)
+            ccy = top + cell_h * (r + 0.5) - cap_room / 2 + (k.hu * 0.018) * (1 if i % 2 else -1)
+            b, bb = w0 * b_frac, w0 * bb_frac
+            fr = {"kind": "polaroid", "border": round(b, 1), "bottom": round(bb, 1), "color": paper, "caption_in": False}
+            side = w0 - 2 * b
+            iw, ih, fpt, _ = fit_focus(aw / ah, side, side, it.get("focus"))
+            w, h = iw + 2 * b, ih + b + bb
+            rot = round((2.5 + 1.5 * (i % 2)) * (1 if i % 2 else -1), 2)
+            L = photo_layer(k, asset, (ccx - w / 2, ccy - h / 2, w, h), fr, None, rot, fpt)
+            t = gap * i * 0.75
+            L["animate"] = entrance_anim(k, "develop", t, land, ccx, ccy, w, h, rot, e)
+            L = k.add(L, "polaroid")
+            entrance_extras(k, "develop", t, land, ccx, ccy, w, h, rot, fr)
+            cards.append({"layer": L, "enter": "develop", "t": t, "land": land, "geom": card_geom(k, ccx, ccy, w, h, rot, -1)})
+            if caps[i]:
+                k.text("mono", str(caps[i]), ccy + h / 2 + 52, x=ccx, size=30, color=k.pal["ink"] if k.light_ground else "#2b2620",
+                       t=t + land + 0.9, reveal="type", exit_t=end - 0.5, maxw=min(0.9, cell_w * 0.92 / k.wu), shadow={}, base="caption",
+                       box={"color": mix(paper, "#000000", 0.04), "padding": [20, 12], "radius": 2, "revealFrom": "left"},
+                       extra={"rotation": round(-rot * 0.4, 2)})
+        border = "polaroid"
+    photo_exits(k, cards, end, layers_meta.get("exit_map"))
+    if layout in ("scrapbook", "polaroid-row"):
+        k.creep(0.0, end, 0.02)
+    k.meta["composition"] = {"layout": layout, "images": n}
+    record_treatment(k, "photo_stack", layout, [c["enter"] for c in cards], border)
     return end
 
 
@@ -2668,9 +3050,14 @@ COMPONENTS = {
         "circle_rect?": "[x, y, w, h]", "label?": "typed caption"}},
     "photo_card": {"fn": c_photo_card, "opaque": True, "job": "hold one photograph", "schema": {
         "image": "path", "caption?": "text", "focus?": "[fx, fy] kept in view", "from?": "auto (default: the family's list, rotated by index) | drop | slide | fade-up | tape | develop | none",
-        "index?": "the card's number in the film (0, 1, 2...): drives the from:auto rotation", "hold_s?": "5.5"}},
+        "index?": "the card's number in the film (0, 1, 2...): drives the from:auto rotation", "hold_s?": "5.5",
+        "ground?": "flat | paper", "photo_exit?": "a photo exit or relation (motion_lifecycle.py vocabulary)"}},
     "photo_stack": {"fn": c_photo_stack, "opaque": True, "job": "build a set of photographs one by one", "schema": {
-        "images": "[paths] (up to 12)", "layout?": "pile (alias scatter) | stack | grid | row | strip (contact strip) | fan (the family's default)", "from?": "pile only: auto | drop | slide | fade-up | tape | develop", "order?": "[indices]", "focus?": "index to lift at the end",
+        "images": "[paths or {image, focus?: [fx, fy] | [x, y, w, h] kept whole, caption?}] (up to 12)",
+        "layout?": "pile (alias scatter) | stack | grid | row | strip (contact strip) | fan (the family's default) | editorial (2-3: hero and supporting crops, no borders) | split (2: then and now) | scrapbook (2-5: taped prints and a note) | polaroid-row (2-5: polaroids with caption cards)",
+        "from?": "pile only: auto | drop | slide | fade-up | tape | develop", "order?": "[indices]", "focus?": "index to lift at the end (pile, grid...)",
+        "caption?": "editorial: one line in the negative space", "labels?": "split: [then, now] (else the images' captions)", "note?": "scrapbook: a handwritten note",
+        "ground?": "flat | paper (editorial defaults to flat)", "photo_exit?": "a photo exit or relation (motion_lifecycle.py vocabulary)",
         "gap_s?": "seconds between arrivals (1.5-3)"}},
     "map_window": {"fn": c_map_window, "opaque": True, "job": "open a window in a map onto the footage below", "schema": {
         "map": "route_map content (places) or region_highlight content (regions)", "window?": "circle | rounded", "window_rect?": "[x, y, w, h] fractions",
@@ -2710,6 +3097,11 @@ def build(component, style, content, size, fps, out):
         k.tone = content["tone"]
     if content.get("exit"):
         k.exit_pref = content["exit"]
+    k.photo_exit_pref = content.get("photo_exit")
+    if content.get("ground") in ("flat", "paper"):
+        k.flat_ground = content["ground"] == "flat"
+    elif content.get("ground") is not None:
+        raise KitError("ground must be flat or paper")
     end = comp["fn"](k, content)
     k.end(end)
     return k
@@ -2932,6 +3324,7 @@ def render_component(component, style_path, content_path, out, size=(1920, 1080)
                "content": content, "honesty": k.meta.get("honesty", {}), "geodata_sources": k.meta.get("geodata_sources", []),
                "geodata_places": k.meta.get("geodata_places", []), "assets": k.meta.get("assets", []), "warnings": k.warnings + rm.get("warnings", []),
                "lifecycle": {"graphic": k.meta.get("lifecycle"), "audit": life.audit(spec)},
+               "treatment": k.meta.get("treatment"),
                "timeline": k.meta.get("timeline"), "preview_t": k.meta.get("preview_t"), "window": {kk: vv for kk, vv in (win or {}).items() if kk != "matte"} or None,
                "attribution": geodata.ATTRIBUTION if k.meta.get("geodata_sources") else None,
                "renderer": {"layers": len(rm.get("layers", [])), "fonts": rm.get("fonts", [])},

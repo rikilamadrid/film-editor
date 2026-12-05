@@ -8,6 +8,10 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 
 ## Unreleased
 
+### Added (Creative Lab)
+
+- Photographs are no longer a slideshow: `photo_stack` gains four compositions, `editorial` (an asymmetric hero and two borderless supporting crops on a flat ground), `split` (then and now), `scrapbook` (taped prints at slight angles and a handwritten note) and `polaroid-row` (polaroids with typed caption cards); every crop keeps an image's `focus` box whole (`fit_focus`) and scrapbook cards are moved off each other's subjects. Photo cards and stacks leave by entrance-matched exits chosen by tone (drop → lift-away or fall, slide → slide-back or slide-through, develop → fade-to-paper, tape → peel, fan → swing), in choreographed order with a focused card last, gone by the last frame and recorded in the manifest (`lifecycle`, `treatment`). `motion_lifecycle.py variety --photos` reports consecutive or dominant photo treatments; four recipes are registered (`photo.editorial`, `photo.then-now`, `photo.scrapbook`, `photo.polaroid-row`); `tests/test_photo_compositions.py`.
+
 ### Added (media presence, command status, creative approval and brief compliance)
 
 - `scripts/media_presence.py`: source preflight (progressive, CMYK, lossless and truncated JPEGs, empty or undecodable files, judged by their bytes, with the fix), timeline presence (every planned picture is a picture clip of its own media covering its span, enabled and online; audio kept without its picture is reported as such) and sampled exported frames. `native_build.py` runs the preflight before any import and the presence check at every checkpoint and the final readback; a placement that returns only linked audio stops as "the picture is missing". Regression tests cover linked media, overwrites, offline media and targeted repairs.

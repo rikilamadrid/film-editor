@@ -17,6 +17,7 @@
 | The sentence that matters in a scan | `document` | zoom to it, highlighter bars, pen circle, typed label |
 | Hold one photograph | `photo_card` | lands with a settle, slow 5-10 % push |
 | Build a set of photographs | `photo_stack` (alias `contact_sheet`) | one card every 1.5-3 s; optional lift of one |
+| Compose photographs as a page | `photo_stack` layout `editorial`, `split`, `scrapbook`, `polaroid-row` | see Photo compositions |
 | Open a window in a map onto footage | `map_window` | the movie has a transparent hole; footage on the track below shows |
 | Start a part | `chapter` | ghost number, title, rule, sub |
 | Land a number | `counter` | roll with an expo ease, unit, label |
@@ -111,6 +112,39 @@ Renderer support: text layers take `exitX`/`exitY`/`exitOpacity`, staggered by `
 (glyph, word, line) in `exitOrder` (forward, reverse, center, edges), independently of the entrance stagger.
 Status: **K** (kit tests and rendered frames, `tests/test_motion_lifecycle.py`); native After Effects equivalents
 are not yet written, and no production has used it.
+
+## Photo compositions and photo lifecycle
+
+A film's photographs should not all get the same paper, border and push. Besides pile, grid, strip and fan,
+`photo_stack` has four designed layouts (images as paths or `{image, focus, caption}`):
+
+| Layout | Images | Look | Entrance → exit (mirror / pass-through) |
+|---|---|---|---|
+| `editorial` | 2-3, hero first | asymmetric hero and supporting crops, no borders or shadows, flat ground, optional `caption` in the negative space; only the hero pushes (4 %), no camera move | fade-up and scale → sink and recede (lift-away) |
+| `split` | 2 | then and now side by side (stacked when vertical), `labels` or the images' captions | slide in from each side → slide-back (lift-away) |
+| `scrapbook` | 2-5 | prints at 3-7° with tape, overlapping, a handwritten `note` | tape → peel (tape off first) |
+| `polaroid-row` | 2-5 | square polaroids developing in turn, each caption on its own typed card | develop → fade-to-paper |
+
+**Subject focus.** An image's `focus` box `[x, y, w, h]` (fractions of the image, e.g. a face from `reframe.py`) is
+kept whole in every crop, also at the end of a push: a window that would cut it is narrowed or shortened and the push
+is capped (`fit_focus`). Scrapbook cards and the note are moved off earlier cards' focus boxes. `[fx, fy]` is the
+photo_card point. Content `ground` (`flat`, `paper`) overrides a layout's ground; `bg: transparent` works as before.
+
+**Photo lifecycle.** Cards leave by their own entrance and the graphic's tone (`motion_lifecycle.py vocabulary`
+lists `photo_exits`): drop → lift-away (mirror) or fall (pass-through), slide → slide-back or slide-through,
+fade-up → sink, scale → recede, fan swing → swing-back or swing-out, tape → peel, develop → fade-to-paper, soft →
+fade; a cut only when asked (`photo_exit`). Stack cards leave last-in first-out (pass-through first-in first-out),
+a lifted `focus` card last, the whole stack within 1.2 s, and every card is gone on the last rendered frame.
+`"exit": "legacy"` restores the plain fade. The choice is in the manifest (`lifecycle.graphic`, `kind: photo`) and
+the audit reports photographs still on screen at the end or leaving after the graphic.
+
+**Treatment variety.** Every photo render's manifest carries `treatment` (component, layout, entrance, exit,
+border, background). A production keeps the list in film order, either as `editing/photo-treatments.json`
+(`{"photos": [{"id": "...", "component": ..., ...}]}`) or simply the render folders, and runs
+`motion_lifecycle.py variety --photos` on the JSON list or the manifests in film order (a shell glob sorts by
+name) before review: it reports two
+consecutive identical treatments and any treatment used by more than 40 % of the photo graphics (at least three).
+Status: **K** (`tests/test_photo_compositions.py`, rendered stills checked); no production has used it yet.
 
 ## Honesty rules
 

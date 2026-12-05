@@ -624,7 +624,7 @@ class RenderTests(unittest.TestCase):
             first = [L for L in spec["layers"] if L["type"] == "photo"][0]
             keys = (first["animate"].get("cardY") or first["animate"].get("cardX") or first["animate"].get("cardScale"))
             self.assertEqual(keys[0]["f"], 0, name)
-            self.assertLessEqual(keys[-1]["f"] / spec["fps"], 0.8, name)
+            self.assertLessEqual(keys[1]["f"] / spec["fps"], 0.8, name)        # keys[1]: landed (later keys are the exit)
 
     def test_pile_cards_are_big_and_overlap(self):
         for size, lo, hi in (((640, 360), 0.27, 0.37), ((360, 640), 0.54, 0.66)):
@@ -643,7 +643,7 @@ class RenderTests(unittest.TestCase):
         spec = json.loads((out / "spec.json").read_text())
         foc = [L for L in spec["layers"] if L.get("id", "").startswith("focus")][0]
         w0 = foc["rect"][2]
-        self.assertGreaterEqual(w0 * foc["animate"]["cardScale"][-1]["v"], 0.55)
+        self.assertGreaterEqual(w0 * max(k["v"] for k in foc["animate"]["cardScale"]), 0.55)
 
     def test_long_text_never_clips_in_vertical(self):
         out = fresh("long_v")

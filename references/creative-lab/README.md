@@ -24,6 +24,8 @@ when choosing techniques for a film; do not load the recipe index whole.
 5. **Graphics leave on purpose.** Every kit title, lower third, chapter and location card has a lifecycle chosen by
    tone and graphic index (`references/motion-kit.md`, Lifecycle). `motion_lifecycle.py variety` on the film's
    graphics list catches monotony before review.
+   Photographs vary too: compositions (editorial, split, scrapbook, polaroid-row) and entrance-matched photo exits;
+   `motion_lifecycle.py variety --photos` on the film's photo treatments catches a slideshow.
 
 ## What is here
 
@@ -31,6 +33,7 @@ when choosing techniques for a film; do not load the recipe index whole.
 |---|---|---|
 | Recipe index (progressive disclosure) | `references/creative-lab/recipes.json`, `scripts/creative_recipes.py` | working (K) |
 | Title lifecycle | `scripts/motion_lifecycle.py`, renderer exit properties | working (K) |
+| Photo compositions and photo lifecycle | `photo_stack` layouts, `motion_lifecycle.py` photo exits and `variety --photos` | working (K) |
 | Transition selection | `scripts/transition_select.py` | working (K) |
 | Sound cue planning | `scripts/sound_plan.py` | experimental (synthetic tests) |
 | Research record | `references/research/creative-lab-2026-12.md` | — |
