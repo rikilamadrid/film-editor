@@ -6,7 +6,12 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - **MINOR**: new backward-compatible capabilities and integrations.
 - **MAJOR**: breaking changes, with migration instructions.
 
-## Unreleased
+## 1.18.0 — 2026-12-05
+
+### Changed (behaviour to know)
+
+- Definitive delivery needs a `factual_integrity` block or a documented `not_applicable` (reason, approved_by, at).
+- Photo cards and stacks leave by their own exits; `"exit": "legacy"` restores the old fade.
 
 ### Added (Studio Experience)
 
@@ -41,8 +46,6 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 - `story_review.py qa` applies `motion_lifecycle.reading_time` to the readable hold (on screen minus entrance and exit), so plan QA and the kit share one reading-time rule; `--min-dwell-wps` remains as an override.
 - Second research record (`references/research/creative-lab-2026-12-pass2.md`): Johnny Harris's own map workflow read from transcripts; sound-envelope, visual-lead and build-order techniques from accessible generic sources; what remains unverifiable stated plainly.
 
-## 1.17.0 — 2026-12-05
-
 ### Added (factual integrity as a production gate)
 
 - `fact_check.py` classes every finding (contradiction, unresolved, illustrative, exception). `native_build.py` checks claims against `facts-inventory.json` (or `--facts`) before assembly: a contradiction stops the build before any native call, unresolved evidence is journaled. `delivery.py` definitive delivery needs `factual_integrity` (plan and inventory, checked at the definitive stage where unresolved evidence also fails) or a documented `not_applicable`; per-item `fact_exceptions` waive one finding and are listed as exceptions, never passes.
@@ -50,6 +53,8 @@ All notable changes to SPLICE 87 (formerly Film Editor), by Lamadrid Labs. The f
 ### Added (increment 04, contextual media and factual integrity)
 
 - `scripts/fact_check.py`: plan claims (dates, places, people, counts) and media context checked against capture time, GPS and confirmed people; undisclosed stock or generated material; chronology. Unknown stays unknown: no evidence is a warning, never a pass or a guess.
+
+## 1.17.0 — 2026-12-05
 
 ### Added (media presence, command status, creative approval and brief compliance)
 
