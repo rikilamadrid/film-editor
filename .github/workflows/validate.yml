@@ -59,6 +59,8 @@ jobs:
         run: python3 splice87/tests/test_skill.py
       - name: "Studio Experience: router, onboarding, status and resume"
         run: python3 splice87/tests/test_studio_experience.py
+      - name: "Production model: exact time, validation, ops, incremental diff"
+        run: python3 splice87/tests/test_production_model.py
       - name: End-to-end smoke test on synthetic media
         run: python3 splice87/tests/test_smoke.py
       - name: Audio scripts
