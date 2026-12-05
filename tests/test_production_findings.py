@@ -86,6 +86,14 @@ class AudioKeys(tb.Base):
         self.assertEqual(self.removals(), [], "the guarded clip must not be removed or placed again")
         self.assertEqual(self.song_ids(), before)
 
+    def test_update_after_an_automatic_guard_keeps_the_guarded_clip_and_succeeds(self):
+        rc, out, err = self.build(FAKE_KEY_BOUNDARY="yes")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("key-guard-auto", [r["ev"] for r in self.journal("Test v01")])
+        rc, out, err = self.build("--update", plan=self.plan, FAKE_KEY_BOUNDARY="yes")
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("existing Volume keys differ", out + err)
+
     def test_a_half_configured_audio_clip_with_foreign_keys_needs_repair_and_gets_it(self):
         rc, out, err = self.build()
         self.assertEqual(rc, 0, out + err)

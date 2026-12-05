@@ -1664,7 +1664,7 @@ class Builder:
             self.step(f"{key}:fx:{cid}", {"clipId": cid}, lambda: self.lumetri(v, cid))
         return res
 
-    def guard_frames(self, key):
+    def guard_frames(self, key, journal=None):
         """Frames the Volume keys of audio item KEY stay inside its clip. An explicit --key-guard-frames applies to
         every clip. The automatic guard is read back from the journal (`key-guard-auto`), so a resume knows which
         clips were keyed under it: the clip that triggered it, and every clip completed after it. A clip completed
@@ -1672,7 +1672,7 @@ class Builder:
         explicit = int(getattr(self.a, "key_guard_frames", 0) or 0)
         if explicit or key is None:
             return explicit
-        recs = self.j.records
+        recs = (journal or self.j).records
         events = [(i, r) for i, r in enumerate(recs) if r.get("ev") == "key-guard-auto"]
         if not events:
             return 0
@@ -1683,10 +1683,10 @@ class Builder:
             return 0
         return int(events[0][1].get("frames") or 1)
 
-    def audio_levels(self, item, clip, key=None):
+    def audio_levels(self, item, clip, key=None, journal=None):
         gain, fin, fout, envelope = audio_automation_values(item)
         keys = audio_volume_keys(gain, fin, fout, envelope, clip["start"], clip["end"], self.fps,
-                                 self.guard_frames(key))
+                                 self.guard_frames(key, journal))
         return gain, keys
 
     def audio_levels_inconsistent(self, item, clip, key=None):
@@ -2082,7 +2082,9 @@ class Builder:
             if k in diff["same"]:
                 self.placement_evidence[cid] = want
                 if k[0] == "audio":
-                    gain, keys = self.audio_levels(new[k][0], live[cid])
+                    # the unchanged clip was keyed by the source build: its journal says whether under the automatic guard
+                    gain, keys = self.audio_levels(new[k][0], live[cid], f"a:{k[1]}",
+                                                   Journal(journal_path(a.project, upd["source"])))
                     self.verify_audio_levels(cid, gain, keys)
 
         # Refuse an unsafe surgical placement before removing anything from the clone.
