@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Backend discovery and planning (SPLICE 87). Standard library only; launches nothing.
 
-  backend_plan.py discover [--json]                          which backends are installed (paths, cheap --version)
+Discovery, `plan` and `select` execute no program at all: they use shutil.which and path checks. Versions are run
+only on request (`discover --versions`, `splice.py doctor --deep`), cached per resolved path, and never through the
+macOS /usr/bin Command Line Tools shims (running one can open the installer).
+
+  backend_plan.py discover [--json] [--versions]             which backends are installed (paths; --versions runs `--version`)
   backend_plan.py plan --production EDIT.json [--prefer ID] [--change-backend REASON] [--project ROOT]
                        [--assume ID,ID] [--min-validation STATUS] [--json]
   backend_plan.py select ID [--project ROOT] [--production EDIT.json] [--change-backend REASON]
@@ -12,6 +16,11 @@ element it can realise itself; the rest go to the best available engine (kit-swi
 as an overlay the primary places; whatever nobody can do is refused with a reason. Capabilities come from
 references/backends/*.json and an element is only offered at or above --min-validation (default `implemented`;
 `researched` means nothing was ever run).
+
+Only an editor (role `editor`) can be the primary or recorded backend. Engines (kit-swift, web-render), the
+compositor (ffmpeg-composite) and the manual import target (resolve-import) only take the elements an editor hands off.
+An element's own `backend` is honoured, or refused with a reason when that backend cannot do it. A status below
+synthetic-tested resolves (ok stays true) with a warning.
 
 Nothing here ever changes a production's recorded backend. `plan` is read-only; only `select` writes
 <project>/editing/backend.json, and a different recorded backend needs --change-backend REASON.
@@ -27,6 +36,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import fcntl
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -40,8 +50,11 @@ CHOICE_SCHEMA = "splice87.backend-choice/1"
 VALIDATION = ("researched", "implemented", "synthetic-tested", "render-validated", "native-tested", "production-proven")
 VRANK = {v: i for i, v in enumerate(VALIDATION)}
 KINDS = ("editor", "compositor", "creative-engine", "exporter")
-PRIMARY_KINDS = ("editor", "compositor")
-ENGINE_KINDS = ("creative-engine", "compositor")
+ROLES = ("editor", "engine", "compositor", "import")
+ROLE_OF_KIND = {"editor": "editor", "creative-engine": "engine", "compositor": "compositor", "exporter": "import"}
+PRIMARY_ROLES = ("editor",)                     # only an editor can be the production's backend
+ENGINE_ROLES = ("engine", "compositor")
+WARN_BELOW = VRANK["synthetic-tested"]
 METADATA_OPS = ("marker",)                      # not rendered: an unsupported marker is skipped, not refused
 VERSION_TIMEOUT = 3
 
@@ -76,6 +89,10 @@ def validate_manifest(m):
         probs.append(f"schema must be {SCHEMA}")
     if m.get("kind") not in KINDS:
         probs.append(f"kind must be one of {', '.join(KINDS)}")
+    if m.get("role") not in ROLES:
+        probs.append(f"role must be one of {', '.join(ROLES)}")
+    elif m.get("kind") in ROLE_OF_KIND and ROLE_OF_KIND[m["kind"]] != m["role"]:
+        probs.append(f"role {m['role']} does not match kind {m['kind']} (expected {ROLE_OF_KIND[m['kind']]})")
     for k in ("id", "name", "summary"):
         if not isinstance(m.get(k), str) or not m[k]:
             probs.append(f"{k} must be a non-empty string")
@@ -121,8 +138,24 @@ def _app_dirs(env):
     return ["/Applications", str(Path(env.get("HOME") or "~").expanduser() / "Applications")]
 
 
+_VERSION_CACHE = {}
+SHIM_DIRS = ("/usr/bin/",)          # macOS Command Line Tools shims: running one can open the installer GUI
+
+
 def _version(path, args, env):
-    """First line of `path ARGS`, bounded and never through a shell. Only for command line binaries."""
+    """First line of `path ARGS`, bounded, never through a shell, cached per resolved path. Only for command line
+    binaries, and never a /usr/bin shim. Called only when versions were asked for."""
+    real = os.path.realpath(str(path))
+    key = (real, tuple(args))
+    if key in _VERSION_CACHE:
+        return _VERSION_CACHE[key]
+    if any(str(path).startswith(d) or real.startswith(d) for d in SHIM_DIRS):
+        return None
+    _VERSION_CACHE[key] = ver = _run_version(path, args, env)
+    return ver
+
+
+def _run_version(path, args, env):
     try:
         r = subprocess.run([str(path), *args], capture_output=True, text=True, timeout=VERSION_TIMEOUT,
                            stdin=subprocess.DEVNULL, env={"PATH": env.get("PATH", ""), "HOME": env.get("HOME", ""),
@@ -133,7 +166,7 @@ def _version(path, args, env):
     return lines[0][:120] if lines else None
 
 
-def detect(spec, env, versions=True):
+def detect(spec, env, versions=False):
     """-> {"found": bool, "path": str|None, "version": str|None}. Launches no application."""
     t, hit = spec.get("type"), None
     if t == "binary":
@@ -179,8 +212,9 @@ def detect(spec, env, versions=True):
     return {"found": False, "path": None, "version": None}
 
 
-def discover(env=None, manifests=None, versions=True):
-    """Installed state of every backend. Reads PATH, the application folders and the environment; launches nothing."""
+def discover(env=None, manifests=None, versions=False):
+    """Installed state of every backend. Reads PATH, the application folders and the environment; runs no program
+    unless versions=True (then only `--version` of a command line binary)."""
     env = dict(os.environ if env is None else env)
     out = {}
     for bid, m in (manifests or load_manifests()).items():
@@ -250,6 +284,13 @@ def _now():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _need_editor(bid, m):
+    if m["role"] not in PRIMARY_ROLES:
+        raise PlanError(f"{bid} is a {m['role']}, not an editor: it cannot be the primary or recorded backend; "
+                        + ("it is a manual import target only" if m["role"] == "import"
+                           else "it is used automatically for the elements an editor cannot do itself"))
+
+
 def select(root, backend, disc, manifests, reason=None, change_reason=None, production=None):
     """Record `backend` as the production's. The only writer. Refuses a different recorded backend without a reason."""
     root = Path(root)
@@ -258,33 +299,60 @@ def select(root, backend, disc, manifests, reason=None, change_reason=None, prod
     m = manifests.get(backend)
     if m is None:
         raise PlanError(f"unknown backend {backend!r} (known: {', '.join(manifests)})")
-    if m["kind"] not in PRIMARY_KINDS:
-        raise PlanError(f"{backend} is a {m['kind']}, not a backend a production is built in: "
-                        + ("it is a manual import target only" if m["kind"] == "exporter"
-                           else "it is used automatically as an engine for the elements a builder cannot do"))
+    _need_editor(backend, m)
     row = disc.get(backend)
     if not row or row["status"] != "available":
         raise PlanError(f"{backend} is not usable here: missing " + ", ".join((row or {}).get("missing") or ["it"]))
-    cur = read_choice(root)
-    hist = list(cur.get("history", [])) if cur else []
-    if cur and cur["backend"] != backend:
-        if not change_reason:
-            raise PlanError(f"this production already records {cur['backend']} (since {cur.get('selected_at', '?')}): "
-                            f"refusing to switch to {backend} without --change-backend \"reason\"")
-        hist.append({"backend": cur["backend"], "selected_at": cur.get("selected_at"), "reason": cur.get("reason"),
-                     "replaced_at": _now(), "change_reason": change_reason})
-    if cur and cur["backend"] == backend:
-        return cur, False
-    doc = {"schema": CHOICE_SCHEMA, "backend": backend, "selected_at": _now(),
-           "reason": change_reason or reason or "selected", "production": production, "history": hist}
     p = choice_path(root)
     p.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=".backend-", suffix=".tmp")
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(doc, f, indent=1)
-        f.write("\n")
-    os.replace(tmp, p)
+    with open(p.parent / ".backend.lock", "a") as lock:          # held across the whole read-check-write
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        cur = read_choice(root)
+        _AFTER_READ()                                             # test hook: a competing writer would run here
+        hist = list(cur.get("history", [])) if cur else []
+        if cur and cur["backend"] != backend:
+            if not change_reason:
+                raise PlanError(f"this production already records {cur['backend']} (since {cur.get('selected_at', '?')}): "
+                                f"refusing to switch to {backend} without --change-backend \"reason\"")
+            hist.append({"backend": cur["backend"], "selected_at": cur.get("selected_at"), "reason": cur.get("reason"),
+                         "replaced_at": _now(), "change_reason": change_reason})
+        if cur and cur["backend"] == backend:
+            return cur, False
+        doc = {"schema": CHOICE_SCHEMA, "backend": backend, "selected_at": _now(),
+               "reason": change_reason or reason or "selected", "production": production, "history": hist}
+        _write_atomic(p, doc)
     return doc, True
+
+
+def _AFTER_READ():
+    pass
+
+
+def _write_atomic(p, doc):
+    """Temp file in the same folder, fsync, replace, mode 0644; the temp is removed on any error."""
+    fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=".backend-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            os.fchmod(f.fileno(), 0o644)
+            json.dump(doc, f, indent=1)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    try:
+        dfd = os.open(p.parent, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
 
 
 # ---------------------------------------------------------------- planning
@@ -308,7 +376,7 @@ def _eligible(manifest, op, min_rank, floor_rank):
     if not e:
         return None, _why_not(manifest, op)
     if VRANK[e["validation"]] < min_rank:
-        return None, f"only {e['validation']} (needs {VALIDATION[min_rank]}): {e['note'] or e['evidence'][0]}"
+        return None, f"only {e['validation']} (needs {VALIDATION[min_rank]}): {e.get('note') or e['evidence'][0]}"
     if floor_rank is not None and pm.EDITABILITY_RANK[e["editability"]] > floor_rank:
         return None, f"would reduce the recorded editability to {e['editability']}"
     return e, ""
@@ -319,37 +387,57 @@ def _best(cands):
     return min(cands, key=lambda c: (pm.EDITABILITY_RANK[c[1]["editability"]], -VRANK[c[1]["validation"]], c[0]))
 
 
+def _warn(e):
+    return (f"only {e['validation']}: " + (e.get("note") or e["evidence"][0])) if VRANK[e["validation"]] < WARN_BELOW else None
+
+
 def resolve(rows, manifests, avail, primary, min_validation="implemented"):
     min_rank = VRANK[min_validation]
-    engines = [b for b in sorted(avail) if manifests[b]["kind"] in ENGINE_KINDS and b != primary]
+    engines = [b for b in sorted(avail) if manifests[b]["role"] in ENGINE_ROLES and b != primary]
     pm_m = manifests[primary]
     places = _entry(pm_m, "clip") is not None
     res, refused, skipped = [], [], []
+
+    def done(base, backend, placed_by, e, note):
+        res.append({**base, "backend": backend, "placed_by": placed_by, "editability": e["editability"],
+                    "validation": e["validation"], "note": note, "warning": _warn(e)})
+
     for r in rows:
         floor = pm.EDITABILITY_RANK.get(r["editability"]) if r["editability"] else None
-        e, why = _eligible(pm_m, r["op"], min_rank, floor)
         base = {"id": r["id"], "scope": r["scope"], "op": r["op"]}
-        if e:
-            res.append({**base, "backend": primary, "placed_by": None, "editability": e["editability"],
-                        "validation": e["validation"], "note": e["note"]})
+        want = r.get("backend")
+        if want and want != primary and want not in engines:
+            why = ("is not a known backend" if want not in manifests else
+                   "is not available here" if want not in avail else
+                   f"is a {manifests[want]['role']}, not an engine: only the primary editor ({primary}) or an engine can take an element")
+            refused.append({**base, "reason": f"element asks for backend {want}, which {why}",
+                            "tried": {want: why}})
+            continue
+        e, why = _eligible(pm_m, r["op"], min_rank, floor)
+        if e and want in (None, primary):
+            done(base, primary, None, e, e.get("note", ""))
             continue
         reasons = {primary: why}
         cands = []
-        for b in engines:
+        for b in ([want] if want and want != primary else engines):
             ee, w = _eligible(manifests[b], r["op"], min_rank, floor)
             if ee:
                 cands.append((b, ee))
             else:
                 reasons[b] = w
-        if cands and places:
+        if want == primary:
+            refused.append({**base, "reason": f"element asks for backend {primary}, which cannot: {why}", "tried": reasons})
+        elif cands and places:
             b, ee = _best(cands)
-            note = ee["note"] + ("; " if ee["note"] else "") + (
+            note = ee.get("note", "") + ("; " if ee.get("note") else "") + (
                 "keep the editable_source with the overlay" if ee["editability"] == "rendered-overlay" else "")
-            res.append({**base, "backend": b, "placed_by": primary, "editability": ee["editability"],
-                        "validation": ee["validation"], "note": note})
+            done(base, b, primary, ee, note)
         elif cands:
             reasons[primary] += f"; {primary} cannot place the overlay an engine would render"
             refused.append({**base, "reason": reasons[primary], "tried": reasons})
+        elif want:
+            refused.append({**base, "reason": f"element asks for backend {want}, which cannot: {reasons[want]}",
+                            "tried": reasons})
         elif r["op"] in METADATA_OPS:
             skipped.append({**base, "reason": f"{primary} has no native {r['op']}: dropped, not a picture or sound element"})
         else:
@@ -371,6 +459,9 @@ def plan(doc, disc, manifests, prefer=None, recorded=None, change_reason=None, a
     probs = pm.validate(doc)
     if probs:
         raise PlanError("the production is not valid: " + "; ".join(probs[:3]) + " (run production_model.py validate)")
+    unknown = sorted(set(assume) - set(manifests))
+    if unknown:
+        raise PlanError(f"--assume names unknown backend(s) {', '.join(unknown)} (known: {', '.join(manifests)})")
     avail = available(disc, assume)
     rec = recorded["backend"] if recorded else None
     if prefer and rec and prefer != rec and not change_reason:
@@ -384,17 +475,16 @@ def plan(doc, disc, manifests, prefer=None, recorded=None, change_reason=None, a
         m = manifests.get(primary)
         if m is None:
             raise PlanError(f"unknown backend {primary!r} (known: {', '.join(manifests)})")
-        if m["kind"] not in PRIMARY_KINDS:
-            raise PlanError(f"{primary} is a {m['kind']} and cannot be the primary backend"
-                            + (": a manual import target only" if m["kind"] == "exporter" else ""))
+        _need_editor(primary, m)
         if primary not in avail:
             row = disc.get(primary) or {}
             raise PlanError(f"{primary} is not available here (missing: {', '.join(row.get('missing') or ['it'])}); "
                             "plan will not fall back to another backend on its own")
     else:
-        cands = [b for b in sorted(avail) if manifests[b]["kind"] in PRIMARY_KINDS]
+        cands = [b for b in sorted(avail) if manifests[b]["role"] in PRIMARY_ROLES]
         if not cands:
-            raise PlanError("no editor or compositor is available (run discover)")
+            raise PlanError("no editor is available (run discover): engines and compositors only take the elements an "
+                            "editor hands off, they are never the production's backend")
         primary = max(cands, key=lambda b: _score(rows, manifests, avail, b, min_validation))
         source = "auto (best coverage; nothing recorded)"
     res, refused, skipped = resolve(rows, manifests, avail, primary, min_validation)
@@ -406,7 +496,13 @@ def plan(doc, disc, manifests, prefer=None, recorded=None, change_reason=None, a
     by_b = {}
     for x in res:
         by_b[x["backend"]] = by_b.get(x["backend"], 0) + 1
-    return {"production": doc.get("name"), "primary": {"backend": primary, "source": source,
+    wgroups = {}
+    for x in res:
+        if x.get("warning"):
+            wgroups.setdefault((x["backend"], x["op"], x["warning"]), []).append(x["id"])
+    warnings = [{"backend": b, "op": op, "count": len(ids), "ids": ids, "warning": w}
+                for (b, op, w), ids in sorted(wgroups.items())]
+    return {"production": doc.get("name"), "warnings": warnings, "primary": {"backend": primary, "source": source,
                                                        "validation": manifests[primary]["validation"]["overall"]},
             "assumed": sorted(set(assume)), "min_validation": min_validation, "elements": res, "refused": refused,
             "skipped": skipped, "manual_interventions": manual,
@@ -435,6 +531,9 @@ def _print_plan(p):
         groups.setdefault((r["op"], r["reason"]), []).append(f"{r['id']}" + (f"@{r['scope']}" if r["scope"] != "default" else ""))
     for (op, why), ids in sorted(groups.items()):
         print(f"REFUSED {op} x{len(ids)} ({', '.join(ids[:4])}{'...' if len(ids) > 4 else ''}): {why}")
+    for w in p.get("warnings", []):
+        print(f"WARNING {w['backend']} {w['op']} x{w['count']} ({', '.join(map(str, w['ids'][:4]))}"
+              f"{'...' if w['count'] > 4 else ''}): {w['warning']}")
     for r in p["skipped"][:1]:
         print(f"skipped {r['op']} x{len(p['skipped'])}: {r['reason']}")
     for m in p["manual_interventions"]:
@@ -446,7 +545,7 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="verb", required=True)
     d = sub.add_parser("discover")
     d.add_argument("--json", action="store_true")
-    d.add_argument("--no-version", action="store_true", help="do not run any --version")
+    d.add_argument("--versions", action="store_true", help="also run `--version` of command line tools (never a /usr/bin shim)")
     p = sub.add_parser("plan")
     p.add_argument("--production", required=True)
     p.add_argument("--prefer")
@@ -467,7 +566,7 @@ def main(argv=None):
     try:
         manifests = load_manifests()
         if a.verb == "discover":
-            disc = discover(versions=not a.no_version)
+            disc = discover(versions=a.versions)
             if a.json:
                 print(json.dumps({"backends": disc, "strategy": strategy(disc)}, indent=1))
                 return 0

@@ -3,6 +3,7 @@
  "id": "web-render",
  "name": "Procedural web graphics (Chrome, frame by frame)",
  "kind": "creative-engine",
+ "role": "engine",
  "summary": "A page that draws any moment t is rendered frame by frame in the user's Chrome by scripts/web_render.py into an alpha movie plus events.",
  "evidence_basis": [
   "references/creative-lab/web-backend.md",

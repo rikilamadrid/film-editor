@@ -3,6 +3,7 @@
  "id": "premiere-native",
  "name": "Adobe Premiere Pro via the SPLICE 87 connector",
  "kind": "editor",
+ "role": "editor",
  "summary": "The established editable-timeline backend: native_build.py builds a native sequence through the Premiere connector; edit_build.py writes FCP7 XML.",
  "evidence_basis": [
   "references/capability-matrix.md (evidence keys P, X)",
@@ -113,7 +114,7 @@
    {
     "op": "audio.duck",
     "editability": "native",
-    "validation": "native-tested",
+    "validation": "implemented",
     "evidence": [
      "edit_build.py ducks music 13 dB under sync shots as volume keyframes (capability-matrix.md volume keyframes)"
     ],
@@ -122,7 +123,7 @@
    {
     "op": "audio.sfx",
     "editability": "native",
-    "validation": "native-tested",
+    "validation": "implemented",
     "evidence": [
      "capability-matrix.md: SFX stems placed as audio clips"
     ],

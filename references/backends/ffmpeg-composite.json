@@ -3,6 +3,7 @@
  "id": "ffmpeg-composite",
  "name": "ffmpeg rendered joins, previews and audio stems",
  "kind": "compositor",
+ "role": "compositor",
  "summary": "transition_render.py renders joins, plan_preview.py renders previews, sfx_cues.py/sfx_synth.py build SFX stems; all plain ffmpeg. A whole-film ffmpeg composite is not built.",
  "evidence_basis": [
   "scripts/transition_render.py",

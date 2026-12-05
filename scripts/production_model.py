@@ -327,7 +327,7 @@ def element_ops(doc, variant=None):
 
     def add(el, sec, op):
         out.append({"id": el.get("id"), "section": sec, "op": op, "scope": scope,
-                    "editability": el.get("editability")})
+                    "editability": el.get("editability"), "backend": el.get("backend")})
 
     for el in sc.get("clips", []):
         add(el, "clips", "clip")

@@ -32,15 +32,23 @@ manual interventions, resources, portability and licence notes. An operation a m
 
 Validation status, used per capability and never claimed without evidence: `researched` (read about, nothing run),
 `implemented` (code exists, not exercised), `synthetic-tested` (passes on generated fixtures), `render-validated`
-(produced pixels or audio, measured independently), `native-tested` (opened, read back and edited in the real app),
-`production-proven` (used in a delivered film and reviewed). No capability is production-proven yet.
+(a rendered output that was checked), `native-tested` (a real-application test on production-like work),
+`production-proven` (used in a delivered film and reviewed). A round trip on synthetic media is at most
+`synthetic-tested`; when in doubt a status is downgraded. No capability is production-proven yet.
+
+Every manifest has a `role`: `editor` (premiere-native, fablecut, kdenlive-mlt), `engine` (kit-swift, web-render),
+`compositor` (ffmpeg-composite) or `import` (resolve-import), consistent with its `kind`. Only an editor can be the
+primary or recorded backend; the rest take the elements an editor hands off (`role` is validated).
 
 What the evidence supports today (details in each manifest):
 
-- **premiere-native**: the only native-tested editor (capability matrix, live sandbox validation). No native text or
+- **premiere-native**: the only native-tested editor (capability matrix, live sandbox validation); the duck and SFX
+  placement are only implemented. No native text or
   shape layers: titles and maps are overlays rendered by an engine.
-- **fablecut**: render-validated on the 45 s benchmark in 16:9 and 9:16 (native titles, shapes, transitions, matte,
-  audio; project round-trips through the editor). Hand editing in the UI and bit-reproducibility are not demonstrated.
+- **fablecut**: render-validated on the 45 s synthetic benchmark in 16:9 and 9:16 (native titles, shapes, transitions,
+  matte, audio). Opening the project in the editor and the UI save round trip are synthetic-tested only, as are
+  markers, the route polyline, the counter and SFX sync. Hand editing in the UI and bit-reproducibility are not
+  demonstrated.
 - **kdenlive-mlt**: the headless `melt` render is render-validated. Opening the project for hand editing is not
   reliable (the GUI crashed in the audio path in 3 of 5 opens); treat it as a render recipe. The duck was never
   confirmed audible.
@@ -52,31 +60,39 @@ What the evidence supports today (details in each manifest):
 ## Discovery and planning (`scripts/backend_plan.py`)
 
 ```sh
-python3 scripts/backend_plan.py discover [--json]
+python3 scripts/backend_plan.py discover [--json] [--versions]
 python3 scripts/backend_plan.py plan --production EDIT.json [--prefer ID] [--change-backend "reason"] [--assume ID,ID]
 python3 scripts/backend_plan.py select ID --project ROOT [--change-backend "reason"]
 python3 scripts/backend_plan.py show --project ROOT
 ```
 
 `discover` reads PATH, the application folders (`/Applications`, `~/Applications`, or `SPLICE87_APP_DIRS`) and the
-environment (`SPLICE_WEB_BROWSER`, `SPLICE87_FABLECUT_DIR`). It launches no application and runs only a bounded
-`--version` on command line tools (a GUI app's own executable is never run; Kdenlive's bundled `melt` is). It cannot
-tell whether the Premiere connector is up: `session.py preflight` does that, and launches Premiere.
+environment (`SPLICE_WEB_BROWSER`, `SPLICE87_FABLECUT_DIR`) with `shutil.which` and path checks: it runs no program.
+Plain `discover`, `plan`, `select` and `splice.py doctor` execute nothing (a test patches `subprocess` to fail).
+Versions are opt-in (`discover --versions`, `doctor --deep`): a bounded `--version` on command line tools, cached per
+resolved path, never a `/usr/bin` Command Line Tools shim (running one can open the installer) and never a GUI app's own
+executable (Kdenlive's bundled `melt` is). `doctor --deep` also asks which Adobe apps run (`pgrep`), walks the process
+tree (`ps`) and starts the browser probe. It cannot tell whether the Premiere connector is up: `session.py
+preflight` does that, and launches Premiere.
 
-`plan` is negotiation, not a lowest common denominator. The primary backend (an editor or compositor) takes every
+`plan` is negotiation, not a lowest common denominator. The primary backend (an editor) takes every
 operation it can realise itself; the rest go to the best available engine as an overlay the primary places; whatever
 no one can do is refused with the reason each backend gave. Operations below `--min-validation` (default
 `implemented`) are not offered, and an element whose recorded `editability` would drop is refused rather than
-degraded. Exit 0 all resolved, 4 some refused, 3 refused outright. `--assume` plans for a backend you have not
-installed yet and says so.
+degraded. An element's own `backend` is honoured (the primary, or an engine that can do it) or refused with the reason.
+A status below `synthetic-tested` still resolves (exit 0) with a `warnings` entry, printed as `WARNING`. Exit 0 all
+resolved, 4 some refused, 3 refused outright. `--assume` plans for a backend you have not installed yet and says so;
+an unknown id is refused.
 
 A production's backend is recorded in `editing/backend.json`, written only by `select`. `plan` never writes. A
 different recorded backend is never replaced silently: `select` and `plan --prefer` both refuse unless
-`--change-backend "reason"` is given, and the reason and the old choice are kept in `history`. If the recorded backend is
+`--change-backend "reason"` is given, and the reason and the old choice are kept in `history`. `select` holds an
+`fcntl.flock` on `editing/.backend.lock` across the whole read-check-write, writes a temp file in the same folder
+(mode 0644, fsync, replace, removed on error), so two concurrent selects cannot both pass the check. If the recorded backend is
 not installed, `plan` refuses; it does not fall back to another.
 
 `splice.py doctor` shows the discovered backends in plain words (ready, not installed and why it matters, a recommended
-strategy) and stays read-only; `splice.py status` shows the production's selected backend when one is recorded.
+strategy) and runs no program unless `--deep` (without it, "running" is reported as unknown and a live lease holder shows as held); `splice.py status` shows the production's selected backend when one is recorded.
 
 ## Not in this change
 

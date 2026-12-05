@@ -7,6 +7,8 @@ changed silently, and splice.py doctor/status show the result. No app, no networ
 """
 import json
 import os
+import threading
+from unittest import mock
 import shutil
 import subprocess
 import sys
@@ -69,8 +71,8 @@ class Fake(unittest.TestCase):
     def env(self):
         return {"PATH": str(self.bin), "HOME": str(self.tmp), "SPLICE87_APP_DIRS": str(self.apps)}
 
-    def disc(self):
-        return bp.discover(self.env)
+    def disc(self, versions=False):
+        return bp.discover(self.env, versions=versions)
 
     def production(self, **over):
         return json.loads(FIXTURE.read_text()) | over
@@ -102,6 +104,7 @@ class Manifests(unittest.TestCase):
     def test_resolve_is_a_manual_import_target_only(self):
         m = bp.load_manifests()["resolve-import"]
         self.assertEqual(m["kind"], "exporter")
+        self.assertEqual(m["role"], "import")
         self.assertEqual(m["validation"]["overall"], "researched")
         self.assertTrue(any("21.1" in o["reason"] for o in m["ops"]["unsupported"]))
 
@@ -130,6 +133,8 @@ class Discovery(Fake):
         for t in ("ffmpeg", "ffprobe", "swiftc"):
             self.tool(t, "9.9")
         d = self.disc()
+        self.assertIsNone(next(x for x in d["ffmpeg-composite"]["dependencies"] if x["name"] == "ffmpeg")["version"])
+        d = self.disc(versions=True)
         self.assertEqual(d["ffmpeg-composite"]["status"], "available")
         self.assertEqual(d["kit-swift"]["status"], "available")
         ff = next(x for x in d["ffmpeg-composite"]["dependencies"] if x["name"] == "ffmpeg")
@@ -142,7 +147,7 @@ class Discovery(Fake):
         self.app("Adobe Premiere Pro 2026/Adobe Premiere Pro 2026.app")
         self.app("Kdenlive.app", with_melt=True)
         self.tool("python3")
-        d = self.disc()
+        d = self.disc(versions=True)
         self.assertEqual(d["premiere-native"]["status"], "available")
         pre = next(x for x in d["premiere-native"]["dependencies"] if x["name"] == "Adobe Premiere Pro")
         self.assertIsNone(pre["version"])               # a GUI app's version is never queried
@@ -327,6 +332,231 @@ class Recorded(Fake):
         with self.assertRaises(bp.PlanError):
             self.sel("premiere-native")
         self.assertEqual(bp.choice_path(self.root).read_text(), "{not json")
+
+
+class NoProgramRuns(Fake):
+    """Plain discovery, doctor, plan and select execute no program (a /usr/bin shim can open an installer)."""
+
+    def boom(self, *a, **k):
+        self.calls.append(a[0] if a else k)
+        raise AssertionError("a program was executed: %r" % (a[:1],))
+
+    def setUp(self):
+        super().setUp()
+        self.calls = []
+        for t in ("ffmpeg", "ffprobe", "swiftc", "node", "python3"):
+            self.tool(t)
+        self.app("Kdenlive.app", with_melt=True)
+        bp._VERSION_CACHE.clear()
+
+    def patched(self):
+        import contextlib
+        st = contextlib.ExitStack()
+        for n in ("run", "Popen", "check_output", "call", "check_call"):
+            st.enter_context(mock.patch.object(subprocess, n, self.boom))
+        st.enter_context(mock.patch.object(os, "system", self.boom))
+        return st
+
+    def test_discover_plan_select_run_nothing(self):
+        root = self.tmp / "film"
+        (root / "editing").mkdir(parents=True)
+        with self.patched():
+            d = self.disc()
+            bp.strategy(d)
+            bp.plan(self.production(), d, self.manifests)
+            bp.select(root, "kdenlive-mlt", d, self.manifests)
+        self.assertEqual(self.calls, [])
+
+    def test_plain_doctor_runs_nothing(self):
+        sys.path.insert(0, str(SKILL / "scripts"))
+        import splice
+        with mock.patch.dict(os.environ, self.env | {"FILM_EDITOR_HOME": str(self.tmp / "data")}), self.patched():
+            seen = []
+            real = bp._run_version
+            with mock.patch.object(bp, "_run_version", lambda *a: seen.append(a[0]) or "v"):
+                try:
+                    splice.doctor(deep=False)
+                except AssertionError:
+                    self.fail("plain doctor executed a program: %r" % self.calls)
+            self.assertEqual(seen, [])
+            self.assertEqual(self.calls, [])
+
+    def test_versions_are_cached_per_resolved_path_and_skip_usr_bin_shims(self):
+        n = []
+        with mock.patch.object(bp, "_run_version", lambda *a: n.append(a[0]) or "v1"):
+            self.disc(versions=True)
+            self.disc(versions=True)
+        self.assertTrue(n and len(n) == len(set(n)), n)
+        n.clear()
+        with mock.patch.object(bp, "_run_version", lambda *a: n.append(a[0]) or "v1"):
+            self.assertIsNone(bp._version("/usr/bin/swiftc", ["--version"], self.env))
+        self.assertEqual(n, [])
+
+
+class Hardening(Fake):
+    def setUp(self):
+        super().setUp()
+        for t in ("ffmpeg", "ffprobe", "swiftc", "node", "python3"):
+            self.tool(t)
+        self.app("Adobe Premiere Pro 2026/Adobe Premiere Pro 2026.app")
+        self.app("Kdenlive.app", with_melt=True)
+        self.root = self.tmp / "film"
+        (self.root / "editing").mkdir(parents=True)
+        self.d = self.disc()
+
+    def test_select_race_second_writer_must_refuse(self):
+        """B passes its read-check while A is writing: B's read happens only after A released the lock."""
+        errs, order = [], []
+        started = threading.Event()
+        a_hook_ran = threading.Event()
+
+        def hook():
+            if threading.current_thread().name == "A":
+                started.set()
+                a_hook_ran.wait(0.5)         # B would race in here without the lock
+                order.append("A-between-read-and-write")
+        orig = bp._AFTER_READ
+        bp._AFTER_READ = hook
+        self.addCleanup(setattr, bp, "_AFTER_READ", orig)
+
+        def run(name, backend):
+            try:
+                bp.select(self.root, backend, self.d, self.manifests)
+                order.append(name + "-wrote")
+            except bp.PlanError as e:
+                errs.append((name, str(e)))
+        ta = threading.Thread(target=run, args=("A", "premiere-native"), name="A")
+        tb = threading.Thread(target=run, args=("B", "kdenlive-mlt"), name="B")
+        ta.start()
+        started.wait(5)
+        tb.start()
+        a_hook_ran.set()
+        ta.join(10)
+        tb.join(10)
+        self.assertEqual(bp.read_choice(self.root)["backend"], "premiere-native")
+        self.assertEqual([n for n, _ in errs], ["B"])
+        self.assertIn("--change-backend", errs[0][1])
+
+    def test_select_file_mode_temp_cleanup_and_lock(self):
+        bp.select(self.root, "premiere-native", self.d, self.manifests)
+        ed = self.root / "editing"
+        self.assertEqual(oct(bp.choice_path(self.root).stat().st_mode & 0o777), "0o644")
+        self.assertEqual(sorted(x.name for x in ed.iterdir()), [".backend.lock", "backend.json"])
+        with mock.patch.object(os, "replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                bp.select(self.root, "kdenlive-mlt", self.d, self.manifests, change_reason="x")
+        self.assertEqual(sorted(x.name for x in ed.iterdir()), [".backend.lock", "backend.json"])
+        self.assertEqual(bp.read_choice(self.root)["backend"], "premiere-native")
+
+    def test_per_element_backend_is_honoured_or_refused(self):
+        doc = self.production()
+        t0, t1, s0 = doc["titles"][0], doc["titles"][1], doc["shapes"][0]
+        t0["backend"] = "kit-swift"                 # an engine that can do titles
+        t1["backend"] = "ffmpeg-composite"          # a compositor that cannot do titles
+        s0["backend"] = "web-render"                # an engine that does not declare shapes
+        p = bp.plan(doc, self.d, self.manifests, prefer="premiere-native")
+        got = next(e for e in p["elements"] if e["id"] == t0["id"] and e["op"] == "title")
+        self.assertEqual((got["backend"], got["placed_by"]), ("kit-swift", "premiere-native"))
+        r1 = next(r for r in p["refused"] if r["id"] == t1["id"] and r["op"] == "title")
+        self.assertIn("asks for backend ffmpeg-composite", r1["reason"])
+        r2 = next(r for r in p["refused"] if r["id"] == s0["id"])
+        self.assertIn("asks for backend web-render", r2["reason"])
+        doc2 = self.production()
+        doc2["titles"][0]["backend"] = "fablecut"   # an editor that is not the primary
+        p2 = bp.plan(doc2, self.d, self.manifests, prefer="premiere-native")
+        r3 = next(r for r in p2["refused"] if r["id"] == doc2["titles"][0]["id"] and r["op"] == "title")
+        self.assertIn("fablecut", r3["reason"])
+
+    def test_unknown_assume_is_a_plan_error(self):
+        with self.assertRaises(bp.PlanError) as cm:
+            bp.plan(self.production(), self.d, self.manifests, assume=["nope"])
+        self.assertIn("nope", str(cm.exception))
+
+    def test_note_is_optional(self):
+        ms = {k: json.loads(json.dumps(v)) for k, v in self.manifests.items()}
+        for m in ms.values():
+            for o in m["ops"]["supported"]:
+                o.pop("note", None)
+        self.assertTrue(all(bp.validate_manifest(m) == [] for m in ms.values()))
+        p = bp.plan(self.production(), self.d, ms, prefer="premiere-native")
+        self.assertTrue(p["elements"])
+        strict = bp.plan(self.production(), self.d, ms, prefer="premiere-native", min_validation="production-proven")
+        self.assertTrue(strict["refused"])
+
+    def test_statuses_below_synthetic_tested_resolve_with_warnings(self):
+        p = bp.plan(self.production(), self.d, self.manifests, prefer="premiere-native")
+        warned = [w for w in p["warnings"] if w["backend"] == "premiere-native" and w["op"] == "audio.duck"]
+        pre = [e for e in p["elements"] if e["backend"] == "premiere-native" and e["op"] == "audio.duck"]
+        if pre:
+            self.assertTrue(warned and warned[0]["warning"].startswith("only implemented"))
+        r = bp.plan(self.production(), self.d, self.manifests, prefer="kdenlive-mlt")
+        self.assertTrue(any(w["op"] == "audio.duck" for w in r["warnings"]) or not
+                        any(e["op"] == "audio.duck" for e in r["elements"]))
+        self.assertTrue(r["ok"] or r["refused"])
+        self.assertTrue(all(isinstance(w["warning"], str) for w in r["warnings"]))
+        for e in r["elements"]:
+            if bp.VRANK[e["validation"]] < bp.VRANK["synthetic-tested"]:
+                self.assertTrue(e["warning"])
+
+    def test_warnings_are_printed_and_keep_ok_true(self):
+        import io
+        import contextlib
+        doc = {"schema": "x"}
+        m = json.loads(json.dumps(self.manifests["fablecut"]))
+        for o in m["ops"]["supported"]:
+            if o["op"] == "audio.sfx":
+                o["validation"] = "implemented"
+        ms = dict(self.manifests, fablecut=m)
+        p = bp.plan(self.production(), self.d, ms, prefer="fablecut", assume=["fablecut"], min_validation="implemented")
+        self.assertTrue(p["warnings"])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            bp._print_plan(p)
+        self.assertIn("WARNING fablecut audio.sfx", buf.getvalue())
+        self.assertTrue(p["ok"])
+
+    def test_only_editors_can_be_primary_or_recorded(self):
+        for bid in ("ffmpeg-composite", "web-render", "kit-swift", "resolve-import"):
+            self.assertNotEqual(self.manifests[bid]["role"], "editor", bid)
+            with self.assertRaises(bp.PlanError, msg=bid):
+                bp.plan(self.production(), self.d, self.manifests, prefer=bid, assume=[bid])
+            with self.assertRaises(bp.PlanError, msg=bid):
+                bp.select(self.root, bid, self.d, self.manifests)
+        self.assertFalse(bp.choice_path(self.root).exists())
+
+    def test_auto_never_picks_a_compositor(self):
+        d = bp.discover({"PATH": str(self.bin), "HOME": str(self.tmp), "SPLICE87_APP_DIRS": str(self.tmp / "none")})
+        self.assertEqual(d["ffmpeg-composite"]["status"], "available")
+        with self.assertRaises(bp.PlanError) as cm:
+            bp.plan(self.production(), d, self.manifests)
+        self.assertIn("no editor", str(cm.exception))
+        p = bp.plan(self.production(), self.d, self.manifests)
+        self.assertEqual(self.manifests[p["primary"]["backend"]]["role"], "editor")
+
+    def test_role_is_validated(self):
+        m = json.loads(json.dumps(self.manifests["kit-swift"]))
+        m["role"] = "editor"
+        self.assertTrue(any("does not match kind" in x for x in bp.validate_manifest(m)))
+        del m["role"]
+        self.assertTrue(any("role must be" in x for x in bp.validate_manifest(m)))
+        self.assertEqual({k: v["role"] for k, v in self.manifests.items()},
+                         {"premiere-native": "editor", "fablecut": "editor", "kdenlive-mlt": "editor",
+                          "kit-swift": "engine", "web-render": "engine", "ffmpeg-composite": "compositor",
+                          "resolve-import": "import"})
+
+    def test_evidence_rules_for_reviewed_claims(self):
+        fc, kd, kit = (self.manifests[k] for k in ("fablecut", "kdenlive-mlt", "kit-swift"))
+        v = lambda m, op: next(o["validation"] for o in m["ops"]["supported"] if o["op"] == op)  # noqa: E731
+        self.assertEqual(v(fc, "marker"), "synthetic-tested")
+        self.assertEqual(v(kit, "title.plate"), "implemented")
+        self.assertEqual(v(kd, "audio.duck"), "implemented")
+        caps = {c["capability"]: c["validation"] for c in fc["native_editing"]}
+        self.assertEqual(caps["project opens in the editor"], "synthetic-tested")
+        self.assertEqual(caps["UI save round trip"], "synthetic-tested")
+        for m in self.manifests.values():           # synthetic media never earns native-tested outside Premiere
+            if m["id"] != "premiere-native":
+                for o in m["ops"]["supported"]:
+                    self.assertNotEqual(o["validation"], "native-tested", (m["id"], o["op"]))
 
 
 class Cli(Fake):

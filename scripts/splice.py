@@ -300,22 +300,30 @@ def tool_versions():
     return out
 
 
-def lease_of(app, env):
+def lease_of(app, env, deep=True):
     """free | mine | held | stale for an Adobe application lease (read-only; session.lease_state)."""
     import session
     path = data_home() / ("premiere-lease.json" if app == "premiere" else f"leases/{app}.json")
-    state, lease = session.lease_state(path, env)
+    if deep:
+        state, lease = session.lease_state(path, env)
+    else:                                   # no ps: a live pid is "held" (its start time is only checked with --deep)
+        lease = session.load(path)
+        holder = (lease or {}).get("holder") or {}
+        state = ("free" if not lease else "stale" if not (holder.get("pid") and session.exists(holder["pid"]))
+                 else "mine" if env.get("pid") and holder.get("pid") == env["pid"] else "held")
     holder = (lease or {}).get("holder") or {}
     return state, (f"{holder.get('harness')} pid {holder.get('pid')}" if state == "held" else None)
 
 
-def adobe_report():
+def adobe_report(deep=False):
+    """deep=False runs no program: whether an app is running is unknown (None) and the session is taken to be the
+    parent process; --deep asks pgrep and walks the process tree with ps."""
     import app_lifecycle as al
     host_pid = None
     try:
         import session
-        anc = session.harness_ancestor(os.getppid())
-        host_pid = anc[0] if anc else None
+        anc = session.harness_ancestor(os.getppid()) if deep else None
+        host_pid = anc[0] if anc else host_pid
     except Exception:                                        # noqa: BLE001
         pass
     found, out = al.discover(), {}
@@ -324,11 +332,11 @@ def adobe_report():
         row = {"installed": bool(rec), "version": (rec or {}).get("version"), "running": False}
         if rec:
             try:
-                row["running"] = bool(al.running(rec))
+                row["running"] = bool(al.running(rec)) if deep else None
             except Exception:                                # noqa: BLE001 - no pgrep: unknown, not an error
                 row["running"] = None
         try:
-            row["lease"], row["held_by"] = lease_of(app, {"pid": host_pid})
+            row["lease"], row["held_by"] = lease_of(app, {"pid": host_pid}, deep)
         except Exception as e:                               # noqa: BLE001
             row["lease"], row["held_by"] = f"unreadable ({e.__class__.__name__})", None
         out[app] = row
@@ -414,18 +422,18 @@ def install_report():
 
 
 def doctor(deep=False):
-    host, basis = detect_host()
-    tools, adobe = tool_versions(), adobe_report()
+    host, basis = detect_host(ancestor=None if deep else False)     # process ancestry needs ps: only with --deep
+    tools, adobe = tool_versions(), adobe_report(deep)
     try:
         import web_render
-        web = web_render.check_env(launch=deep)
+        web = web_render.check_env(launch=deep, run=deep)
         web["probed_browser"] = deep
     except Exception as e:                                   # noqa: BLE001
         web = {"ok": False, "problems": [str(e)]}
     store = storage_report()
     try:
         import backend_plan
-        plan_backends = backend_plan.strategy(backend_plan.discover())     # read-only: PATH and app folders, no launch
+        plan_backends = backend_plan.strategy(backend_plan.discover(versions=deep))   # no program runs unless --deep
     except Exception as e:                                   # noqa: BLE001 - never breaks doctor
         plan_backends = {"ready": [], "missing": [], "recommended": f"unavailable ({e})"}
     missing = [{"what": t, "meaning": MEANING[t]} for t in ("python", "ffmpeg", "ffprobe", "swiftc")
@@ -455,7 +463,7 @@ def cmd_doctor(a):
         print("tools: " + ", ".join(f"{k} {'ok' if v['ok'] else 'missing'}" for k, v in t.items())
               + f" (Python {t['python']['version']})")
         for app, row in rep["adobe"].items():
-            state = (f"{row['version']}, {'running' if row['running'] else 'not running'}" if row["installed"]
+            state = (f"{row['version']}, {'running' if row['running'] else 'not running' if row['running'] is False else 'running state unknown (doctor --deep checks)'}" if row["installed"]
                      else "not installed")
             lease = f"; held by another session ({row['held_by']})" if row["lease"] == "held" else ""
             print(f"{app}: {state}{lease}")

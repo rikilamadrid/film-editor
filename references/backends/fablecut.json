@@ -3,6 +3,7 @@
  "id": "fablecut",
  "name": "FableCut (browser editor, headless render)",
  "kind": "editor",
+ "role": "editor",
  "summary": "Generate one project.json, load it in the FableCut editor, render headless to MP4. Proven on the 45 s Benchmark 001 in 16:9 and 9:16.",
  "evidence_basis": [
   "docs/independence/wave02-fablecut.md (branch feat/project-independence)",
@@ -138,7 +139,7 @@
    {
     "op": "title.counter",
     "editability": "native",
-    "validation": "render-validated",
+    "validation": "synthetic-tested",
     "evidence": [
      "wave03-fablecut report: counter as 35 stepped text clips"
     ],
@@ -147,9 +148,9 @@
    {
     "op": "shape.polyline",
     "editability": "native",
-    "validation": "render-validated",
+    "validation": "synthetic-tested",
     "evidence": [
-     "wave03-fablecut report: route as a path with trimEnd 0..100"
+     "wave03-fablecut report: route as a path with trimEnd 0..100; read back from the project and seen in contact sheets, no frame measurement of the route"
     ],
     "note": ""
    },
@@ -255,7 +256,7 @@
    {
     "op": "marker",
     "editability": "native",
-    "validation": "render-validated",
+    "validation": "synthetic-tested",
     "evidence": [
      "wave03-fablecut report: 24 ruler markers from the edit list"
     ],
@@ -276,7 +277,7 @@
  "native_editing": [
   {
    "capability": "project opens in the editor",
-   "validation": "native-tested",
+   "validation": "synthetic-tested",
    "note": "138/138 clips, no dialogs, fonts ok (headless Chrome over CDP)",
    "evidence": [
     "wave03-fablecut report"
@@ -284,7 +285,7 @@
   },
   {
    "capability": "UI save round trip",
-   "validation": "native-tested",
+   "validation": "synthetic-tested",
    "note": "generated vs UI-saved: 0 diffs, byte-identical on reopen; the editor only reordered tracks and added defaults",
    "evidence": [
     "wave02-fablecut report",

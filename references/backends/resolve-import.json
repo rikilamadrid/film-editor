@@ -3,6 +3,7 @@
  "id": "resolve-import",
  "name": "DaVinci Resolve (manual import target only)",
  "kind": "exporter",
+ "role": "import",
  "summary": "Resolve is a place to hand a finished timeline, not a backend SPLICE 87 drives. Free-edition scripting has been unavailable since Resolve 21.1, so there is no automated path; import by hand.",
  "evidence_basis": [
   "maintainer decision recorded for this PR: free-edition scripting unavailable since 21.1",

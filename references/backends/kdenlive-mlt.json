@@ -3,6 +3,7 @@
  "id": "kdenlive-mlt",
  "name": "Kdenlive project + MLT melt render",
  "kind": "editor",
+ "role": "editor",
  "summary": "Generate a .kdenlive, render headless with the bundled melt. The render path is proven; opening the project for hand editing is NOT reliable (GUI crashed in the audio path).",
  "evidence_basis": [
   "docs/independence/wave02-kdenlive.md (branch feat/project-independence)",
@@ -124,7 +125,7 @@
    {
     "op": "shape.polyline",
     "editability": "native",
-    "validation": "render-validated",
+    "validation": "synthetic-tested",
     "evidence": [
      "wave03-kdenlive report: route as 2 keyframed colour clips; solid only, dashes need a non-native avfilter"
     ],
@@ -133,7 +134,7 @@
    {
     "op": "shape.ellipse",
     "editability": "native",
-    "validation": "render-validated",
+    "validation": "synthetic-tested",
     "evidence": [
      "wave03-kdenlive report: markers as title ellipse items"
     ],
@@ -142,7 +143,7 @@
    {
     "op": "map",
     "editability": "native",
-    "validation": "render-validated",
+    "validation": "synthetic-tested",
     "evidence": [
      "wave03-kdenlive report: basemap push, route legs, markers and labels"
     ],
